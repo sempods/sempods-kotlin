@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.net.URI
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
 import org.sempods.pods.PodId
 import org.sempods.pods.contexts.persist.PodContextsDao
@@ -284,6 +285,42 @@ class PodGrantsFacade @Inject constructor(
           "apps=${result.affectedApps.sorted()}, revokedRefreshTokens=${result.revokedRefreshTokens}"
     }
     return result
+  }
+
+  /**
+   * Makes [grants] the grants one person holds anchored at [contextUri], and returns what they held
+   * there before. [webIds] are the WebIDs the person holds grants under, and [writeAs] the one a new
+   * grant is written under: one they hold grants under already, so a person keeps one key.
+   *
+   * What is dropped goes from every alias, and cascades into the apps acting for them over
+   * [subjectUris], as [withdrawWebIdGrantsOn] does. What is added widens no app: an app reaches a
+   * grant the person gained only when they delegate it in a fresh consent ([addWebIdGrants]).
+   * Removals run first, so a run that dies in between under-grants.
+   */
+  internal fun setWebIdGrantsOn(
+    pod: HostedPod,
+    webIds: Collection<String>,
+    writeAs: String,
+    subjectUris: Set<String>,
+    contextUri: String,
+    grants: Set<String>,
+    grantedBy: String,
+  ): Set<String> {
+    require(grants.all { it in anchoredAt(contextUri) }) { "grants anchored at '$contextUri' only" }
+    val aliases = (webIds + writeAs).flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
+    val before = podWebIdGrantsDao.fetchGrantStrings(pod.id.objectId(), aliases).intersect(anchoredAt(contextUri).toSet())
+    val dropped = before - grants
+    if (dropped.isNotEmpty()) {
+      aliases.forEach { podWebIdGrantsDao.deleteGrants(pod.id.objectId(), it, dropped) }
+      cascadeToAppGrants(pod, aliases + subjectUris)
+    }
+    val added = grants - before
+    if (added.isNotEmpty()) podWebIdGrantsDao.addGrants(pod.id.objectId(), writeAs, added, grantedBy)
+    logger.info {
+      "[grants/set] pod='${pod.name}', context='$contextUri', webId='${LogSafeText.of(writeAs)}', " +
+          "before=${before.size}, after=${grants.size}, by='$grantedBy'"
+    }
+    return before
   }
 
   /**

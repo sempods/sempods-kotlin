@@ -1,6 +1,7 @@
 package org.sempods
 
 import org.sempods.api.PodBearerRoutes
+import org.sempods.api.ServiceAuditResponseFilter
 import org.sempods.auth.core.HttpTransport
 import org.sempods.auth.core.SempodsAuthCoreModule
 import org.sempods.auth.core.SigningKeyStore
@@ -297,6 +298,8 @@ class SempodsModule : BaseModule() {
       // A provider rather than an endpoint: it puts the registry's cache isolation on the answers
       // no registry method builds (`SPS-CTX-036`).
       ContextRegistryCacheFilter::class.java,
+      // Writes a service client's audit row once its answer is known (`ServiceRequestAudit`).
+      ServiceAuditResponseFilter::class.java,
       PodAuthEndpoint::class.java,
       PodOAuthMetadataEndpoint::class.java,
       RootOAuthMetadataEndpoint::class.java,

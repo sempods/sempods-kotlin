@@ -8,17 +8,25 @@ import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.sempods.ExperimentalSempodsServerApi
 import org.sempods.api.PodBearerRoutes
+import org.sempods.api.ServiceRequestAudit
+import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.utils.UriEncodingUtil
 import org.sempods.pods.HostedPod
 import org.sempods.pods.grants.AppHolder
+import org.sempods.pods.grants.PersonHolder
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PodContextPermissionResolver
 import org.sempods.pods.grants.ReachingGrant
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.oauth.serviceclients.persist.AuditedGrantChange
+import org.sempods.pods.oauth.flows.GrantChange
 import org.sempods.pods.oauth.flows.PodGrantManagement
 import org.sempods.pods.oauth.flows.PodGrantManagementRefusal
 import org.sempods.pods.oauth.flows.PodGrantManagementResult
+import java.net.URI
+import java.net.URISyntaxException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
@@ -55,14 +63,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
   ): Response = answer(pod, requestContext, { p, caller -> management.holders(p, caller, decode(context, "context")) }) { holders ->
     ok(linkedMapOf(
       "context_iri" to holders.contextUri,
-      "people" to holders.people.map { person ->
-        linkedMapOf(
-          "web_id" to person.webId,
-          "permissions" to permissions(person.grants),
-          "grants" to grants(person.grants),
-          "delegations" to person.delegations.map(::app),
-        )
-      },
+      "people" to holders.people.map(::person),
       "apps" to holders.ownerApps.map(::app),
       "services" to holders.services.map { service ->
         linkedMapOf<String, Any?>("client_id" to service.clientId).apply {
@@ -77,15 +78,48 @@ class PodGrantManagementRoutes @Inject internal constructor(
     ))
   }
 
+  /**
+   * Makes the permissions in [body], `{"permissions": ["read", "write"]}`, the person's direct grants
+   * on the context, and answers their entry as [holders] does. `400` for a body that names none or
+   * another, and for a WebID that is not an absolute `http` or `https` IRI.
+   */
+  fun setPerson(
+    pod: String,
+    context: String,
+    webId: String,
+    body: String?,
+    requestContext: ContainerRequestContext,
+  ): Response {
+    val podDbo = bearerRoutes.fetchPodOrThrow(pod)
+    val caller = bearerRoutes.requireBearerOrThrow(podDbo, requestContext)
+    val contextUri = decode(context, "context")
+    val subject = decode(webId, "WebID").takeIf(::isWebId)
+      ?: return error(400, "the WebID segment is not an absolute http or https IRI")
+    val permissions = permissionsOf(body)
+      ?: return error(400, """the body is {"permissions": [...]} naming one or more of read, write and manage""")
+    return answer(podDbo, management.setPerson(bearerRoutes.hosted(podDbo), caller, contextUri, subject, permissions)) {
+      val after = permissions.mapTo(mutableSetOf()) { permission -> "$contextUri#${permission.value}" }
+      ServiceRequestAudit.change(requestContext, AuditedGrantChange(subject, contextUri, it.before, after))
+      ok(person(it.value))
+    }
+  }
+
   /** Withdraws a person's direct grants on the context, with the apps acting for them there. */
   fun withdrawPerson(
     pod: String,
     context: String,
     webId: String,
     requestContext: ContainerRequestContext,
-  ): Response = answer(pod, requestContext, { p, caller ->
-    management.withdrawPerson(p, caller, decode(context, "context"), decode(webId, "WebID"))
-  }) { Response.noContent().build() }
+  ): Response {
+    // Decoded once the pod and the bearer stood, as on every route here.
+    lateinit var contextUri: String
+    lateinit var subject: String
+    return answer(pod, requestContext, { p, caller ->
+      contextUri = decode(context, "context")
+      subject = decode(webId, "WebID")
+      management.withdrawPerson(p, caller, contextUri, subject)
+    }) { withdrawn(requestContext, subject, contextUri, it) }
+  }
 
   /** Withdraws one of the owner's own delegations on the context. */
   fun withdrawApp(
@@ -93,9 +127,15 @@ class PodGrantManagementRoutes @Inject internal constructor(
     context: String,
     clientId: String,
     requestContext: ContainerRequestContext,
-  ): Response = answer(pod, requestContext, { p, caller ->
-    management.withdrawOwnerApp(p, caller, decode(context, "context"), decode(clientId, "client_id"))
-  }) { Response.noContent().build() }
+  ): Response {
+    lateinit var contextUri: String
+    lateinit var app: String
+    return answer(pod, requestContext, { p, caller ->
+      contextUri = decode(context, "context")
+      app = decode(clientId, "client_id")
+      management.withdrawOwnerApp(p, caller, contextUri, app)
+    }) { withdrawn(requestContext, app, contextUri, it) }
+  }
 
   /**
    * Withdraws a service's direct grants on the context, at the grants version `If-Match` names —
@@ -112,13 +152,19 @@ class PodGrantManagementRoutes @Inject internal constructor(
     val caller = bearerRoutes.requireBearerOrThrow(podDbo, requestContext)
     // A missing or malformed If-Match is refused only once the bearer's authority stood, so a bearer
     // without one is answered with its 403 challenge rather than a precondition it could not use.
-    val result = management.withdrawService(
-      bearerRoutes.hosted(podDbo), caller, decode(context, "context"), decode(clientId, "client_id"), ifMatch?.let(::grantsVersionOf),
-    )
+    val contextUri = decode(context, "context")
+    val service = decode(clientId, "client_id")
+    val result = management.withdrawService(bearerRoutes.hosted(podDbo), caller, contextUri, service, ifMatch?.let(::grantsVersionOf))
     if (ifMatch != null && result is PodGrantManagementResult.Refused && result.reason == PodGrantManagementRefusal.VERSION_REQUIRED) {
       return error(400, "If-Match is one strong ETag holding the grants_version the listing answered")
     }
-    return answer(podDbo, result) { Response.noContent().build() }
+    return answer(podDbo, result) { withdrawn(requestContext, service, contextUri, it) }
+  }
+
+  /** `204` for a withdrawal, with what it removed from [recipient] on [contextUri] in the audit row. */
+  private fun withdrawn(requestContext: ContainerRequestContext, recipient: String, contextUri: String, change: GrantChange<Unit>): Response {
+    ServiceRequestAudit.change(requestContext, AuditedGrantChange(recipient, contextUri, change.before, after = emptySet()))
+    return Response.noContent().build()
   }
 
   /** Reads the pod and the bearer, runs [operation], and words a refusal; [done] renders the rest. */
@@ -143,6 +189,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
 
   private fun refused(refusal: PodGrantManagementResult.Refused): Response = when (refusal.reason) {
     PodGrantManagementRefusal.UNKNOWN_CONTEXT -> error(404, "no context is registered at this IRI on this pod")
+    PodGrantManagementRefusal.OWNER -> error(400, "this WebID owns the pod, which holds every permission on it already")
     PodGrantManagementRefusal.NOT_HELD -> error(404, "this holder holds no grant reaching this context")
     PodGrantManagementRefusal.INHERITED -> Response.status(409)
       .entity(linkedMapOf(
@@ -154,6 +201,13 @@ class PodGrantManagementRoutes @Inject internal constructor(
     PodGrantManagementRefusal.VERSION_MISMATCH -> error(412, "the grants changed since the version If-Match names; read them again")
     PodGrantManagementRefusal.VERSION_REQUIRED -> error(428, "send If-Match with the grants_version the listing answered, as a strong ETag")
   }
+
+  private fun person(person: PersonHolder): Map<String, Any?> = linkedMapOf(
+    "web_id" to person.webId,
+    "permissions" to permissions(person.grants),
+    "grants" to grants(person.grants),
+    "delegations" to person.delegations.map(::app),
+  )
 
   private fun app(app: AppHolder): Map<String, Any?> = linkedMapOf<String, Any?>("client_id" to app.clientId).apply {
     app.name?.let { put("client_name", it) }
@@ -179,6 +233,27 @@ class PodGrantManagementRoutes @Inject internal constructor(
     throw WebApplicationException(error(400, "the $role segment is not base64url: ${e.message}"))
   }
 
+  /** Whether [uri] can name a person: an absolute `http` or `https` IRI with a host. */
+  private fun isWebId(uri: String): Boolean = try {
+    val parsed = URI(uri)
+    parsed.isAbsolute && parsed.scheme in WEB_ID_SCHEMES && !parsed.host.isNullOrEmpty()
+  } catch (_: URISyntaxException) {
+    false
+  }
+
+  /** The permissions in `{"permissions": [...]}`, one or more of read, write and manage; `null` for any other body. */
+  private fun permissionsOf(body: String?): Set<ScopePermission>? {
+    val raw = body?.takeIf { it.isNotBlank() } ?: return null
+    val node = try {
+      JsonMappers.strict().readTree(raw)
+    } catch (_: Exception) {
+      return null
+    }
+    val listed = node.takeIf { it.isObject && it.size() == 1 }?.get("permissions")?.takeIf { it.isArray }?.values() ?: return null
+    val permissions = listed.map { element -> element.takeIf { it.isString }?.let { ScopePermission.of(it.stringValue()) } ?: return null }
+    return permissions.toSet().takeIf { it.isNotEmpty() }
+  }
+
   /** The version in an `If-Match` of one strong tag; `null` for anything else. */
   private fun grantsVersionOf(ifMatch: String): Long? =
     GRANTS_VERSION_TAG.matchEntire(ifMatch.trim())?.groupValues?.get(1)?.toLongOrNull()
@@ -192,5 +267,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
   private companion object {
     /** A strong entity tag holding a grants version: `"3"`. */
     val GRANTS_VERSION_TAG = Regex(""""(\d{1,18})"""")
+
+    val WEB_ID_SCHEMES = setOf("http", "https")
   }
 }

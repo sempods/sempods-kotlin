@@ -22,7 +22,13 @@ import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.oauth.PodRefreshTokenStore
+import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDao
+import org.sempods.pods.oauth.serviceclients.persist.AuditedGrantChange
+import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
+import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
+import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import java.net.URI
+import java.time.Instant
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -31,8 +37,9 @@ import kotlin.test.assertTrue
 
 /**
  * The owner's grant management under `{pod}/_system/auth/grants`, through the management authority
- * a service client holds for the owner: the grants on each context, grouped by person, and the
- * withdrawal of one direct grant, which holds on the holder's next request.
+ * a service client holds for the owner: the grants on each context, grouped by person, the
+ * withdrawal of one direct grant, which holds on the holder's next request, and setting the grants
+ * a person holds on one context.
  */
 class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
 
@@ -62,6 +69,12 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var podGrantsDao: PodGrantsDao
+
+  @Inject
+  private lateinit var serviceClientStore: PodServiceClientStore
+
+  @Inject
+  private lateinit var auditLog: PodServiceAuditLogDao
 
 
   // ── Authorization ───────────────────────────────────────────────────────────
@@ -528,6 +541,125 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
   /** One request to every route, for the authorization cases. */
+  // ── Setting a person's grants ──────────────────────────────────────────────
+
+  @Test
+  fun `setting a person's grants answers their entry, and they hold them`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+
+    val set = put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["write","read"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertEquals(bob, json(set)["web_id"])
+    assertEquals(listOf("read", "write"), json(set)["permissions"])
+    assertEquals(setOf("$notes#read", "$notes#write"), podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)).toSet())
+    assertEquals(json(set), list(holders(owned, notes, token)["people"]).single(), "the entry the listing shows")
+  }
+
+  @Test
+  fun `setting fewer grants narrows the person's apps, and setting more widens none`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read", "$notes#write"), grantedBy = owned.webId)
+    mintScopedToken(owned.pod.name, listOf("$notes#read", "$notes#write"), webId = bob)
+    fun delegated() = list(list(holders(owned, notes, token)["people"]).single()["delegations"]).single()["permissions"]
+
+    assertEquals(200, put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read"]}""").statusCode)
+    assertEquals(listOf("read"), delegated(), "write is gone from the app too")
+
+    assertEquals(200, put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read","write"]}""").statusCode)
+    assertEquals(listOf("read"), delegated(), "the app gains write only from Bob's own consent")
+  }
+
+  @Test
+  fun `setting leaves a grant from an ancestor's manage as it is`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val work = owned.context("notes/work")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#manage"), grantedBy = owned.webId)
+
+    val set = put("${grantsOf(owned, work)}/people/${b64(bob)}", token, """{"permissions":["read"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertTrue(list(json(set)["grants"]).any { it["inherited_from"] == notes }, "${json(set)}")
+    assertTrue("$notes#manage" in podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)))
+  }
+
+  @Test
+  fun `the owner, a WebID that is no http IRI, a body naming no permission and an unregistered context are refused`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    fun set(webId: String, body: String, context: String = notes) = put("${grantsOf(owned, context)}/people/${b64(webId)}", token, body)
+
+    assertEquals(400, set(owned.webId, """{"permissions":["read"]}""").statusCode, "the owner")
+    assertEquals(400, set("urn:example:bob", """{"permissions":["read"]}""").statusCode, "no http IRI")
+    for (body in listOf("""{"permissions":[]}""", """{"permissions":["append"]}""", """["read"]""", """{"permissions":["read"],"x":1}""", "")) {
+      assertEquals(400, set(bob, body).statusCode, body)
+    }
+    assertEquals(404, set(bob, """{"permissions":["read"]}""", context = owned.contextIri("nowhere")).statusCode)
+    assertTrue(podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)).isEmpty(), "nothing was granted")
+  }
+
+  @Test
+  fun `an authority approved before it could share lists and withdraws, and sets only once approved again`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val service = DidWebServiceFixture.newService()
+    serviceClientStore.registerDidWeb(
+      owned.hosted(), service.did, label = "Console", redirectUris = emptyList(), provisional = false,
+      management = ServiceManagementAuthority(
+        grantedBy = owned.webId,
+        subjectUris = setOf(owned.webId),
+        grantedAt = Instant.now(),
+        scopes = setOf(GRANTS_MANAGE_SCOPE),
+        consent = PrivilegedAuthorityRows.FIRST_CONSENT,
+      ),
+    )
+    val bob = person()
+    val token = didWeb.accessToken(owned.pod, service)
+
+    assertEquals(200, get(grantsOf(owned, notes), token).statusCode, "listing stays")
+    val refused = put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read"]}""")
+    assertEquals(403, refused.statusCode, refused.responseBody)
+    assertTrue("approved before it covered this" in refused.responseBody, refused.responseBody)
+
+    val page = openManagement(owned, service.did)
+    assertTrue("Allow again" in page.responseBody && "share your data with others" in page.responseBody, page.responseBody)
+    val renewed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet())
+    assertEquals(200, renewed.statusCode, renewed.responseBody)
+
+    val set = put("${grantsOf(owned, notes)}/people/${b64(bob)}", didWeb.accessToken(owned.pod, service), """{"permissions":["read"]}""")
+    assertEquals(200, set.statusCode, set.responseBody)
+  }
+
+  @Test
+  fun `the audit log records each answer, and what a change changed`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val service = managing(owned)
+    val token = didWeb.accessToken(owned.pod, service)
+    val bob = person()
+
+    assertEquals(200, put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read"]}""").statusCode)
+    assertEquals(204, delete("${grantsOf(owned, notes)}/people/${b64(bob)}", token).statusCode)
+    assertEquals(404, get(grantsOf(owned, owned.contextIri("nowhere")), token).statusCode)
+
+    val rows = auditLog.findRecent(checkNotNull(owned.pod.id)).filter { it.clientId == service.did }.reversed()
+    assertEquals(listOf(200, 204, 404), rows.map { it.statusCode })
+    assertEquals(AuditedGrantChange(bob, notes, before = emptySet(), after = setOf("$notes#read")), rows[0].grantChange)
+    assertEquals(AuditedGrantChange(bob, notes, before = setOf("$notes#read"), after = emptySet()), rows[1].grantChange)
+    assertNull(rows[2].grantChange, "a read changes nothing")
+  }
+
   private fun everyRoute(owned: Owned, context: String, bearer: String?): List<TestHttpResponse> {
     fun auth(request: org.sempods.commons.okhttp.TestHttpRequest) = request.apply { bearer?.let { addHeader("Authorization", "Bearer $it") } }
     val base = grantsOf(owned, context)
@@ -535,6 +667,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
       auth(http.prepareGet("${podBase(owned)}/_system/auth/grants")).execute(),
       auth(http.prepareGet(base)).execute(),
       auth(http.prepareDelete("$base/people/${b64(person())}")).execute(),
+      auth(http.preparePut("$base/people/${b64(person())}").setBody("""{"permissions":["read"]}""")).execute(),
       auth(http.prepareDelete("$base/apps/${b64("dyn:x")}")).execute(),
       auth(http.prepareDelete("$base/services/${b64("svc:x")}").addHeader("If-Match", "\"1\"")).execute(),
       // The precondition is asked about only once the authority stood.
@@ -548,6 +681,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     val service = didWeb.registered(owned.pod, DidWebServiceFixture.newService())
     val page = openManagement(owned, service.did)
     assertTrue("withdraw them" in page.responseBody, "the page names the grants it may withdraw")
+    assertTrue("share your data with others" in page.responseBody, "and that it may share the owner's data")
     val confirmed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet())
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
     return service
@@ -570,6 +704,9 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
 
   private fun get(url: String, bearer: String): TestHttpResponse =
     http.prepareGet(url).addHeader("Authorization", "Bearer $bearer").execute()
+
+  private fun put(url: String, bearer: String, body: String): TestHttpResponse =
+    http.preparePut(url).addHeader("Authorization", "Bearer $bearer").addHeader("Content-Type", "application/json").setBody(body).execute()
 
   private fun delete(url: String, bearer: String, ifMatch: String? = null): TestHttpResponse =
     http.prepareDelete(url).addHeader("Authorization", "Bearer $bearer").apply { ifMatch?.let { addHeader("If-Match", it) } }.execute()

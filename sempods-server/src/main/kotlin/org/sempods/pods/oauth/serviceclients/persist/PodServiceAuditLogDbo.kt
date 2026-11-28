@@ -4,13 +4,12 @@ import org.bson.types.ObjectId
 import java.time.Instant
 
 /**
- * One row per request made by a statically-registered service client (a
- * caller authenticated via the OAuth `client_credentials` grant). Populated
- * by [org.sempods.pods.authentication.impls.oauth.BearerPodRequestAuthenticator] when it verifies a
- * service-client token.
+ * One row per request made by a service client (a caller authenticated via the OAuth
+ * `client_credentials` grant), written once its answer is known
+ * (`org.sempods.api.ServiceAuditResponseFilter`).
  *
- * Kept deliberately lean: timestamp + caller identity + request shape,
- * plus the [expiresAt] anchor that bounds how long the row is kept.
+ * Kept deliberately lean: timestamp + caller identity + request shape + answer, the [expiresAt]
+ * anchor that bounds how long the row is kept, and what a grant change changed.
  *
  * A plain data class: the collection name, the three indexes and the mapping onto a BSON document
  * live in [PodServiceAuditLogDao], which talks to the driver. There is no no-arg constructor
@@ -36,11 +35,7 @@ internal data class PodServiceAuditLogDbo(
   /** Request path, including query string when present. */
   val path: String,
 
-  /**
-   * HTTP response status code. Null when not known at write time — today
-   * the row is written from the auth-resolution layer, which runs before
-   * the response is built. Populated by a follow-up filter (TODO).
-   */
+  /** HTTP response status code. Null on a row written before the answer was recorded. */
   val statusCode: Int? = null,
 
   /**
@@ -56,4 +51,22 @@ internal data class PodServiceAuditLogDbo(
    * and the one-off command, are in `sempods-server/docs/auth/operations.md`.
    */
   val expiresAt: Instant? = null,
+
+  /** What the request changed in a person's or a client's grants, where it changed any. */
+  val grantChange: AuditedGrantChange? = null,
+)
+
+/**
+ * One grant change, as the audit log keeps it.
+ *
+ * @param recipient the WebID or client identifier whose grants changed.
+ * @param context the context they are anchored at.
+ * @param before the grants anchored there before, as `<context>#<permission>` strings.
+ * @param after the same after the change; empty for a withdrawal.
+ */
+internal data class AuditedGrantChange(
+  val recipient: String,
+  val context: String,
+  val before: Set<String>,
+  val after: Set<String>,
 )

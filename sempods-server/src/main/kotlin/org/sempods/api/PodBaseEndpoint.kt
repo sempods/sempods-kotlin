@@ -43,7 +43,7 @@ open class PodBaseEndpoint : BaseEndpoint() {
    */
   protected fun authenticate(pod: String, request: ContainerRequestContext): SempodsCredentials =
     when (val outcome = podRequestAuthenticator.authenticate(pod, podApiRequest(request))) {
-      is PodRequestAuthentication.Authenticated -> outcome.credentials
+      is PodRequestAuthentication.Authenticated -> outcome.credentials.also { ServiceRequestAudit.note(request, it) }
       // Not stored: where a deployment hides a pod from some callers, the next one may see it.
       PodRequestAuthentication.PodNotFound ->
         throw WebApplicationException(Response.status(404).header(HttpHeaders.CACHE_CONTROL, "no-store").build())

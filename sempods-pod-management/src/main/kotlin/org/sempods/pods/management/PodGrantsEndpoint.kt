@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import jakarta.ws.rs.DELETE
 import jakarta.ws.rs.GET
 import jakarta.ws.rs.HeaderParam
+import jakarta.ws.rs.PUT
 import jakarta.ws.rs.Path
 import jakarta.ws.rs.PathParam
 import jakarta.ws.rs.Produces
@@ -20,6 +21,7 @@ import org.sempods.api.pod.system.auth.PodGrantManagementRoutes
  *
  * - `GET    {pod}/_system/auth/grants` — how many hold grants on each context.
  * - `GET    {pod}/_system/auth/grants/{context}` — who holds them on one.
+ * - `PUT    {pod}/_system/auth/grants/{context}/people/{webId}` — set a person's direct grants.
  * - `DELETE {pod}/_system/auth/grants/{context}/people/{webId}` — withdraw a person's direct grants.
  * - `DELETE {pod}/_system/auth/grants/{context}/apps/{clientId}` — withdraw an owner's delegation.
  * - `DELETE {pod}/_system/auth/grants/{context}/services/{clientId}` — withdraw a service's, at `If-Match`.
@@ -44,6 +46,17 @@ class PodGrantsEndpoint @Inject constructor(
     @PathParam("context") context: String,
     @Context requestContext: ContainerRequestContext,
   ): Response = routes.holders(pod, context, requestContext)
+
+  @PUT
+  @Path("{context}/people/{webId}")
+  // No `@Consumes`, as on the service-client grants: another media type is answered after the bearer.
+  fun setPerson(
+    @PathParam("pod") pod: String,
+    @PathParam("context") context: String,
+    @PathParam("webId") webId: String,
+    body: String?,
+    @Context requestContext: ContainerRequestContext,
+  ): Response = routes.setPerson(pod, context, webId, body, requestContext)
 
   @DELETE
   @Path("{context}/people/{webId}")

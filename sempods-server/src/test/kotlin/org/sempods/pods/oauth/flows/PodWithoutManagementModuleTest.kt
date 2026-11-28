@@ -202,6 +202,7 @@ class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
         subjectUris = setOf(pod.owner),
         grantedAt = Instant.now(),
         scopes = approved,
+        consent = ServiceManagementAuthority.CURRENT_CONSENT,
       ),
     )
     return pod to service

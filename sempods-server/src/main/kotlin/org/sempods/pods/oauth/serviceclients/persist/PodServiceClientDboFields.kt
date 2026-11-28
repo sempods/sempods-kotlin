@@ -19,4 +19,5 @@ internal object PodServiceClientDboFields {
   const val managementSubjectUris = "managementSubjectUris"
   const val managementGrantedAt = "managementGrantedAt"
   const val managementScopes = "managementScopes"
+  const val managementConsent = "managementConsent"
 }

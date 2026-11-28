@@ -105,4 +105,11 @@ internal data class PodServiceClientDbo(
    * existed, which is read as both scopes the authority covered then.
    */
   val managementScopes: Set<String> = emptySet(),
+
+  /**
+   * The version of the consent text the owner approved the authority under
+   * (`PrivilegedAuthorityRows.GRANTS_CONSENT`). `null` on a row written before the field existed,
+   * which is read as the first text: it promised listing and withdrawing grants only.
+   */
+  val managementConsent: Int? = null,
 )

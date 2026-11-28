@@ -150,7 +150,9 @@ db.getCollection("oauth.serviceAuditLog").updateMany(
 
 Rows already older than that period become eligible for deletion by MongoDB's TTL index.
 The [audit row contract](../../src/main/kotlin/org/sempods/pods/oauth/serviceclients/persist/PodServiceAuditLogDbo.kt)
-describes stored fields and the currently unpopulated response status.
+describes the stored fields: each row has the answer's status, and a grant change also the person or
+client, the context and the grants before and after. Rows written before the status was recorded have
+none.
 
 ## Consent and grant updates
 

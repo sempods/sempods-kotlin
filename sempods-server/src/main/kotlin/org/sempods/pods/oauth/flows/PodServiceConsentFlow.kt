@@ -98,10 +98,12 @@ class PodServiceConsentFlow @Inject internal constructor(
 
     // An authority a former owner granted has ended: the person here now is asked afresh.
     val held = registration.management?.takeIf { podGrantsFacade.isPodOwner(pod, it.subjectUris) }
+    // One approved under an earlier text is asked again, for what the page says now.
+    val renewable = held != null && held.consent < ServiceManagementAuthority.CURRENT_CONSENT
     // What the management page lists: what a held authority carries here, or what confirming grants.
     val managementScopes = when {
       !management -> emptySet()
-      held != null -> served.managementScopes(held.scopes)
+      held != null && !renewable -> served.managementScopes(held.scopes)
       else -> served.serviceManagementScopes
     }
     // Pre-ticked from what the service holds now. The request suggests no rows.
@@ -148,6 +150,7 @@ class PodServiceConsentFlow @Inject internal constructor(
         webId = identity.webId,
         management = management,
         managementHeld = held != null,
+        managementRenewable = renewable,
         contextLifecycle = CONTEXTS_MANAGE_SCOPE in managementScopes,
       ),
     )
@@ -374,6 +377,8 @@ internal data class PodServiceConsentScreen(
   val webId: String,
   val management: Boolean = false,
   val managementHeld: Boolean = false,
+  /** Whether that authority was approved under an earlier consent text, and the page asks again. */
+  val managementRenewable: Boolean = false,
   /**
    * Whether the management authority covers creating and deleting contexts: only where this pod
    * serves them, and for an authority held already, only where its owner approved that. Seeing
