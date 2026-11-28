@@ -527,7 +527,8 @@ subprojects {
     systemProperty("kotlin-logging.logStartupMessage", "false")
   }
 
-  tasks.test {
+  // Every test task: `test`, and `:sempods-server`'s `testCore`.
+  tasks.withType<Test>().configureEach {
     useJUnitPlatform()
 
     // One fork per module, deliberately, and `forkEvery` stays unset for the same reason. Each
@@ -593,7 +594,7 @@ subprojects {
     // `SempodsMediaModuleTest`) cannot shadow these.
     environment(
       "MONGODB_DB_NAME",
-      "test-" + project.path.removePrefix(":").replace(':', '-'),
+      "test-" + project.path.removePrefix(":").replace(':', '-') + if (name == "test") "" else "-$name",
     )
 
     // Connector ports, one range per module. Fixed rather than picked from an ephemeral socket:
@@ -606,7 +607,8 @@ subprojects {
     val testPortBase = (findProperty("testPortBase") as String?)?.toInt() ?: 19000
     when (project.path) {
       ":sempods-server" -> {
-        environment("SEMPODS_HTTP_PORT", testPortBase + 10)
+        // `testCore` is a JVM of its own beside `test`, so a port of its own.
+        environment("SEMPODS_HTTP_PORT", testPortBase + if (name == "testCore") 20 else 10)
         // The token endpoint's per-client budget, which defaults to off in development — and
         // `PodAuthEndpointRateLimitHttpTest` is the only thing that can show the limiter is
         // actually reached on a real connector rather than merely constructed. A small number,
