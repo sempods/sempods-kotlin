@@ -272,9 +272,9 @@ class PodServiceClientStore @Inject constructor(
 
   /**
    * Grants the registration [expected] names the lasting authority to manage [pod] with [scopes],
-   * on behalf of [grantedBy], recognised by [subjectUris], and activates it. It is recorded under the
-   * consent text the page shows now ([ServiceManagementAuthority.CURRENT_CONSENT]). `false` where it
-   * is gone.
+   * on behalf of [grantedBy], recognised by [subjectUris], and activates it, recorded under the
+   * [consent] text the page showed: [ServiceManagementAuthority.CURRENT_CONSENT] for a page this build
+   * rendered. `false` where it is gone.
    */
   internal fun grantManagement(
     pod: PodId,
@@ -283,11 +283,12 @@ class PodServiceClientStore @Inject constructor(
     grantedBy: String,
     subjectUris: Set<String>,
     scopes: Set<String>,
+    consent: Int = ServiceManagementAuthority.CURRENT_CONSENT,
   ): Boolean {
     require(grantedBy in subjectUris) { "the URIs a person was recognised by include the one they are" }
     require(scopes.isNotEmpty()) { "a management authority carries at least one scope" }
     return dao.grantManagement(
-      pod.objectId(), clientId, expected.objectId(), grantedBy, subjectUris, scopes, ServiceManagementAuthority.CURRENT_CONSENT,
+      pod.objectId(), clientId, expected.objectId(), grantedBy, subjectUris, scopes, consent,
     )
   }
 

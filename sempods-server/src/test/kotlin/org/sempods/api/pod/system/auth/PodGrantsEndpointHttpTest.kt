@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
+import org.sempods.auth.ConsentTransactionStore
 import org.sempods.client.SempodsPermission
 import org.sempods.client.SempodsRequestAuth
 import org.sempods.client.SempodsStatusException
@@ -28,6 +29,7 @@ import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import java.net.URI
+import java.net.URLEncoder
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.assertEquals
@@ -75,6 +77,9 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var auditLog: PodServiceAuditLogDao
+
+  @Inject
+  private lateinit var consentTransactionStore: ConsentTransactionStore
 
 
   // ── Authorization ───────────────────────────────────────────────────────────
@@ -676,6 +681,112 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(AuditedGrantChange(bob, notes, before = emptySet(), after = setOf("$notes#read")), rows[0].grantChange)
     assertEquals(AuditedGrantChange(bob, notes, before = setOf("$notes#read"), after = emptySet()), rows[1].grantChange)
     assertNull(rows[2].grantChange, "a read changes nothing")
+  }
+
+  @Test
+  fun `setting and withdrawing on one context leave a person's delegations on another`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val photos = owned.context("photos")
+    mintScopedToken(owned.pod.name, listOf("$notes#write", "$photos#read"), webId = owned.webId)
+    val newOwner = Owned(owned.pod, webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email))
+    podDao.setOwner(checkNotNull(owned.pod.id), newOwner.webId)
+    val token = didWeb.accessToken(owned.pod, managing(newOwner))
+    fun onPhotos() = list(holders(newOwner, photos, token)["people"]).single { it["web_id"] == owned.webId }["delegations"]
+
+    // The former owner's delegation on photos is backed by nothing, and is not this change's to end.
+    assertEquals(200, put("${grantsOf(newOwner, notes)}/people/${b64(owned.webId)}", token, """{"permissions":["read"]}""").statusCode)
+    assertEquals(listOf("read"), list(onPhotos()).single()["permissions"])
+    assertEquals(204, delete("${grantsOf(newOwner, notes)}/people/${b64(owned.webId)}", token).statusCode)
+    assertEquals(listOf("read"), list(onPhotos()).single()["permissions"])
+  }
+
+  @Test
+  fun `a person named by a WebID only a delegation linked is found again after narrowing`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val (stored, linked) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), stored, listOf("$notes#write"), grantedBy = owned.webId)
+    mintScopedToken(owned.pod.name, listOf("$notes#write"), webId = stored)
+    podGrantsFacade.recordConsentedSubjectUris(checkNotNull(owned.pod.id).toPodId(), MINTED_CLIENT_ID, stored, listOf(linked))
+
+    val set = put("${grantsOf(owned, notes)}/people/${b64(linked)}", token, """{"permissions":["read"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertEquals(stored, json(set)["web_id"])
+    assertEquals(listOf("read"), json(set)["permissions"])
+    val audited = auditLog.findRecent(checkNotNull(owned.pod.id)).first { it.grantChange != null }.grantChange
+    assertEquals(AuditedGrantChange(linked, notes, before = setOf("$notes#write"), after = setOf("$notes#read")), audited)
+  }
+
+  @Test
+  fun `the entry a set answers names the person's apps as the listing does`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read"), grantedBy = owned.webId)
+    val app = delegated.register(owned.pod)
+    podGrantsDao.replaceGrants(checkNotNull(owned.pod.id), app.clientId, bob, setOf("$notes#read"), listOf(bob), bob)
+
+    val set = put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read","write"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertEquals("Delegated App", list(json(set)["delegations"]).single()["client_name"])
+    assertEquals(json(set), list(holders(owned, notes, token)["people"]).single { it["web_id"] == bob })
+  }
+
+  @Test
+  fun `a grant stored under the URN twin is listed by the https WebID, which a set takes`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = webIdUriDeriver.deriveFromEmail("bob-${UUID.randomUUID()}@example.org")
+    val urn = webIdUriDeriver.derivableAliases(bob).single { it.startsWith("urn:") }
+    podGrantsFacade.addWebIdGrants(owned.hosted(), urn, listOf("$notes#read"), grantedBy = owned.webId)
+
+    val listed = list(holders(owned, notes, token)["people"]).single()["web_id"] as String
+    assertEquals(bob, listed)
+    val set = put("${grantsOf(owned, notes)}/people/${b64(listed)}", token, """{"permissions":["write"]}""")
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertEquals(listOf("write"), list(json(set)["grants"]).map { it["permission"] }, "read is replaced, not kept beside it")
+  }
+
+  @Test
+  fun `a WebID's scheme is read in any case`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = "HTTPS://id.test/person-${UUID.randomUUID()}"
+
+    val set = put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+  }
+
+  @Test
+  fun `a management page an older build rendered is recorded under the first text`() {
+    val owned = ownedPod()
+    val service = didWeb.registered(owned.pod, DidWebServiceFixture.newService())
+    val page = services.page(openManagement(owned, service.did))
+    val shown = checkNotNull(consentTransactionStore.consume(page.hidden.getValue("csrf")))
+    assertEquals(ServiceManagementAuthority.CURRENT_CONSENT, shown.consentText, "this build records the text it shows")
+    // The same screen as a build that recorded no text left it.
+    val older = consentTransactionStore.issue(
+      shown.pod, shown.webId, shown.consentGeneration, shown.offeredFeatureScopes, shown.disconnects, checkNotNull(shown.binding),
+    )
+
+    val confirmed = http.preparePost(page.action)
+      .addHeader("Content-Type", "application/x-www-form-urlencoded")
+      .addHeader("Cookie", owned.cookie)
+      .setBody((page.hidden + ("csrf" to older)).entries.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8)}" })
+      .setFollowRedirect(false)
+      .execute()
+
+    assertEquals(200, confirmed.statusCode, confirmed.responseBody)
+    val management = checkNotNull(serviceClientStore.find(checkNotNull(owned.pod.id).toPodId(), service.did)?.management)
+    assertEquals(PrivilegedAuthorityRows.FIRST_CONSENT, management.consent)
   }
 
   private fun everyRoute(owned: Owned, context: String, bearer: String?): List<TestHttpResponse> {

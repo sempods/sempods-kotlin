@@ -11,6 +11,7 @@ import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PersonHolder
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
+import org.sempods.pods.grants.GrantHoldersSnapshot
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.GrantReplacement
 import org.sempods.pods.grants.PodGrantHolders
@@ -50,15 +51,19 @@ class PodGrantManagement @Inject internal constructor(
   /** Who holds grants reaching [contextUri], grouped, with the names `dyn:` apps registered under. */
   internal fun holders(pod: HostedPod, caller: SempodsCredentials, contextUri: String): PodGrantManagementResult<ContextHolders> =
     authorized(pod, caller) {
-      // `containsKey`, because `getOrPut` asks again for a stored `null`: an app with no name.
-      val names = HashMap<String, String?>()
-      val snapshot = holders.snapshot(pod) { clientId ->
-        if (names.containsKey(clientId)) names[clientId]
-        else dynamicClients.registrationOf(pod.id, clientId)?.clientName?.takeIf { it.isNotBlank() }.also { names[clientId] = it }
-      }
-      snapshot.on(contextUri)?.let { PodGrantManagementResult.Done(it) }
+      namedSnapshot(pod).on(contextUri)?.let { PodGrantManagementResult.Done(it) }
         ?: PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
     }
+
+  /** [PodGrantHolders.snapshot] with the names `dyn:` apps registered under, as a listing shows them. */
+  private fun namedSnapshot(pod: HostedPod): GrantHoldersSnapshot {
+    // `containsKey`, because `getOrPut` asks again for a stored `null`: an app with no name.
+    val names = HashMap<String, String?>()
+    return holders.snapshot(pod) { clientId ->
+      if (names.containsKey(clientId)) names[clientId]
+      else dynamicClients.registrationOf(pod.id, clientId)?.clientName?.takeIf { it.isNotBlank() }.also { names[clientId] = it }
+    }
+  }
 
   /**
    * Withdraws [webId]'s direct grants on [contextUri], with the delegations they back
@@ -127,16 +132,20 @@ class PodGrantManagement @Inject internal constructor(
         return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.OWNER)
       }
       val person = context.people.firstOrNull { it.uris.any(spellings::contains) }
+      val writeAs = person?.grantWebIds?.minOrNull() ?: webId
+      // Every URI they were known by before: narrowing can end the delegation that linked [webId]
+      // to the WebID their grants are stored under, and they are found again by that one.
+      val known = person?.uris.orEmpty() + spellings + webIdUriDeriver.derivableAliases(writeAs) + writeAs
       val before = podGrantsFacade.setWebIdGrantsOn(
         pod = pod,
         webIds = person?.grantWebIds.orEmpty(),
-        writeAs = person?.grantWebIds?.minOrNull() ?: webId,
-        subjectUris = person?.uris.orEmpty() + spellings,
+        writeAs = writeAs,
+        subjectUris = known,
         contextUri = contextUri,
         grants = permissions.mapTo(mutableSetOf()) { "$contextUri#${it.value}" },
         grantedBy = authority.webId,
       )
-      val after = holders.snapshot(pod).on(contextUri)?.people?.firstOrNull { it.uris.any(spellings::contains) }
+      val after = namedSnapshot(pod).on(contextUri)?.people?.firstOrNull { it.uris.any(known::contains) }
         ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
       PodGrantManagementResult.Done(GrantChange(before = before, value = after))
     }

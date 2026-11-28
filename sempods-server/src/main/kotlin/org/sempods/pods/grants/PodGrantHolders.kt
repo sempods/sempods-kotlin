@@ -48,7 +48,8 @@ class PodGrantHolders @Inject internal constructor(
    * Everyone holding a grant on [pod], ready to be asked about any registered context.
    *
    * @param appName what to call an app acting for a person, asked once per app; `null` for none.
-   *   Only a listing shows names, so the counts and the withdrawals pass nothing and look none up.
+   *   Only a listing and a set show names, so the counts and the withdrawals pass nothing and look
+   *   none up.
    */
   internal fun snapshot(pod: HostedPod, appName: (clientId: String) -> String? = { null }): GrantHoldersSnapshot {
     val storedPodId = pod.id.objectId()
@@ -72,7 +73,7 @@ class PodGrantHolders @Inject internal constructor(
 
     val heldPeople = people.map { person ->
       HeldPerson(
-        webId = person.displayed(),
+        webId = person.displayed(webIdUriDeriver::derivableAliases),
         uris = person.uris,
         grantWebIds = person.grantWebIds,
         grants = parse(pod, person.grants),
@@ -168,13 +169,17 @@ class PodGrantHolders @Inject internal constructor(
     }
 
     /**
-     * The WebID the answer names: among the WebIDs holding grants, or for someone holding none,
-     * among those their delegations are stored under, the first `http` one in string order, else
-     * the first in string order. Of `https://id.example/z` and `https://id.example/a` it is the
-     * second, whichever was delegated first.
+     * The WebID the answer names: among the WebIDs holding grants and their [twins], or for someone
+     * holding none, among those their delegations are stored under and theirs, the first `http` one
+     * in string order, else the first in string order. Of `https://id.example/z` and
+     * `https://id.example/a` it is the second, whichever was delegated first; of a grant stored
+     * under `urn:sempods:e:<hash>` alone it is the `https` twin, which setting grants takes.
      */
-    fun displayed(): String =
-      (grantWebIds.ifEmpty { rows.map { it.webId } }).sortedWith(compareBy({ !it.startsWith("http") }, { it })).first()
+    fun displayed(twins: (String) -> Set<String>): String =
+      grantWebIds.ifEmpty { rows.map { it.webId } }
+        .flatMap { twins(it) + it }
+        .sortedWith(compareBy({ !it.startsWith("http") }, { it }))
+        .first()
   }
 }
 

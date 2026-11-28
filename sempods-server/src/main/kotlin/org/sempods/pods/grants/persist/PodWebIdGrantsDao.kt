@@ -37,9 +37,6 @@ import java.time.Instant
  * **On the MongoDB driver, mapped by hand** — see `sempods-commons-mongo/docs/document-contract.md`. Like
  * [PodGrantsDao] and unlike every other collection here, its rows are written by an upsert rather
  * than by a document mapper, so the server picks their field order — see [addGrants].
- *
- * TODO: adding and replacing a person's grants over HTTP, beside the withdrawal
- *   `{pod}/_system/auth/grants` serves ([#424](https://github.com/sempods/sempods-kotlin/issues/424)).
  */
 class PodWebIdGrantsDao internal constructor(db: MongoDatabase, collectionName: String) {
 

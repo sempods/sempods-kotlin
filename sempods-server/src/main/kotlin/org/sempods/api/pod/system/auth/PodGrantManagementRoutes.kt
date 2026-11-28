@@ -233,10 +233,10 @@ class PodGrantManagementRoutes @Inject internal constructor(
     throw WebApplicationException(error(400, "the $role segment is not base64url: ${e.message}"))
   }
 
-  /** Whether [uri] can name a person: an absolute `http` or `https` IRI with a host. */
+  /** Whether [uri] can name a person: an absolute `http` or `https` IRI with a host, the scheme in any case (RFC 3986 §3.1). */
   private fun isWebId(uri: String): Boolean = try {
     val parsed = URI(uri)
-    parsed.isAbsolute && parsed.scheme in WEB_ID_SCHEMES && !parsed.host.isNullOrEmpty()
+    parsed.isAbsolute && parsed.scheme.lowercase() in WEB_ID_SCHEMES && !parsed.host.isNullOrEmpty()
   } catch (_: URISyntaxException) {
     false
   }

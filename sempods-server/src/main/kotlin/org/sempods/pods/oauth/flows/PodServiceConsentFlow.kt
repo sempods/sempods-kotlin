@@ -22,6 +22,7 @@ import org.sempods.pods.oauth.SessionPrincipal
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.ServiceClientRegistration
 import org.sempods.pods.oauth.serviceclients.ServiceClientRegistrationId
+import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
 import java.net.URI
 import java.time.Instant
@@ -131,6 +132,8 @@ class PodServiceConsentFlow @Inject internal constructor(
           registration.id.value, registration.grantsVersion, management = management, managementScopes = managementScopes,
         ),
       ),
+      // The text the management page shows, which confirming it records: a ticket can outlive a restart.
+      consentText = if (management) ServiceManagementAuthority.CURRENT_CONSENT else null,
     )
     logger.info {
       "[service-clients/consent] Showing service consent: pod='${pod.name}', " +
@@ -200,7 +203,10 @@ class PodServiceConsentFlow @Inject internal constructor(
       logger.info { "[service-clients/consent] Cancelled: pod='${pod.name}', serviceClient='$clientId'" }
       return PodServiceConsentResult.Answered(PodServiceConsentOutcome.CANCELLED, target, binding.state)
     }
-    if (service.management) return submitManagement(pod, form, binding, registration, target, identity)
+    if (service.management) {
+      val consent = transaction.consentText ?: PrivilegedAuthorityRows.FIRST_CONSENT
+      return submitManagement(pod, form, binding, registration, target, identity, consent)
+    }
 
     val recipient = GrantRecipient.Service(ServiceClientRegistrationId(service.registrationId), clientId, service.grantsVersion)
     val offer = ConsentSelection.Offer(binding.offeredContexts, publicRead = false, contextCreation = true)
@@ -247,7 +253,8 @@ class PodServiceConsentFlow @Inject internal constructor(
 
   /**
    * The management variant's answer: grant the authority, or remove the service that holds it. Both
-   * act on the registration the screen was rendered for, and on nothing re-created since.
+   * act on the registration the screen was rendered for, and on nothing re-created since. The
+   * authority records [consent], the text that screen showed; a ticket without one had the first.
    */
   private fun submitManagement(
     pod: HostedPod,
@@ -256,6 +263,7 @@ class PodServiceConsentFlow @Inject internal constructor(
     registration: ServiceClientRegistration?,
     target: Redirectable?,
     identity: PersonIdentity,
+    consent: Int,
   ): PodServiceConsentResult {
     val clientId = binding.clientId
     if (registration == null) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
@@ -271,7 +279,7 @@ class PodServiceConsentFlow @Inject internal constructor(
     // restart that changed the composition, and the owner approved nothing the page did not show.
     val scopes = served.managementScopes(checkNotNull(binding.service).managementScopes)
     if (scopes.isEmpty()) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY)
-    if (!serviceClients.grantManagement(pod.id, clientId, registration.id, identity.webId, identity.allUris.toSet(), scopes)) {
+    if (!serviceClients.grantManagement(pod.id, clientId, registration.id, identity.webId, identity.allUris.toSet(), scopes, consent)) {
       return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
     }
     logger.info {

@@ -10,8 +10,9 @@ import org.sempods.pods.grants.SempodsCredentials
  *
  * It covers the whole step, not one part of it. The binding `SempodsModule` installs,
  * `org.sempods.pods.authentication.impls.oauth.BearerPodRequestAuthenticator`, looks the pod up,
- * verifies a bearer this server issued, refuses one whose person has signed out since, records a
- * service client's request and asks [PodAuthorizer] which contexts the caller reaches. A deployment whose callers carry
+ * verifies a bearer this server issued, refuses one whose person has signed out since, and asks
+ * [PodAuthorizer] which contexts the caller reaches. The endpoint, not the seam, puts a service
+ * client's request in the audit log, from the credentials answered here. A deployment whose callers carry
  * another credential binds its own, and with it owns revoking that credential.
  *
  * **What an implementation may decide, and what it may not** is the same as for [PodAuthorizer]:
