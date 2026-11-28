@@ -227,7 +227,7 @@ the sibling-module principle behaving as intended rather than a gap.
 optional `context-management` module, ships as `:sempods-context-management`. The server keeps the
 registry's reads, and the module adds `PUT` and `DELETE` on the same path. Its
 `ContextManagementModule` sets a Guice `OptionalBinder` the server declares
-(`ContextManagementInstalled`), and the server reads that one signal to decide what it advertises:
+(`ContextManagementInstalled`), and the server reads that signal to decide what it advertises:
 without the module there is no `contexts:manage` to request and no `manage` in any registry
 representation ([Managing contexts](../../sempods-server/docs/auth/oauth.md#managing-contexts)).
 Who may manage a context, the naming rules and what deleting one removes stay in the server,
@@ -238,6 +238,17 @@ them. What it calls is public but marked `ExperimentalSempodsServerApi`, an opt-
 these modules are being cut one at a time under
 [#139](https://github.com/sempods/sempods-kotlin/issues/139), and their surface on the server
 changes with each cut.
+
+**So is this implementation's own administration.** The owner's grant and service-client routes
+and a service's lasting authority to manage a pod ship as `:sempods-pod-management`. No spec module
+asks for them; they administer the default grant model, so a deployment that replaces
+`PodAuthorizer` leaves this module out too. `PodManagementModule` sets the second marker,
+`PodManagementInstalled`. One class, `ServedModules`, reads both markers, and every site that
+advertises, grants or checks a privileged scope asks it. The routes call
+`PodGrantManagementRoutes` and `PodServiceClientManagementRoutes`, which check and answer
+themselves, as for contexts. Without the module the server offers no `service-clients:manage`, no
+`grants:manage` and no management authority
+([Managing a pod as a service](../../sempods-server/docs/auth/service-clients.md#managing-a-pod-as-a-service)).
 
 ## Open-source readiness
 

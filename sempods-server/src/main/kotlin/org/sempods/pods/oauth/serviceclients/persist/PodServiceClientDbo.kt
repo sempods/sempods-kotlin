@@ -88,7 +88,8 @@ internal data class PodServiceClientDbo(
 
   /**
    * The WebID that granted this client the lasting authority to manage the pod, `null` where it
-   * holds none. Set together with [managementSubjectUris] and [managementGrantedAt], and gone with
+   * holds none. Set together with [managementSubjectUris], [managementGrantedAt] and
+   * [managementScopes], and gone with
    * the row: removing the registration is how the authority ends.
    */
   val managementGrantedBy: String? = null,
@@ -97,4 +98,11 @@ internal data class PodServiceClientDbo(
   val managementSubjectUris: Set<String> = emptySet(),
 
   val managementGrantedAt: Instant? = null,
+
+  /**
+   * The management scopes the owner approved, as the page or the operator offered them then. A
+   * token carries the part the deployment still serves. Empty on a row written before the field
+   * existed, which is read as both scopes the authority covered then.
+   */
+  val managementScopes: Set<String> = emptySet(),
 )

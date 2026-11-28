@@ -50,11 +50,20 @@ class PodServiceClientProvisioning @Inject internal constructor(
    * epoch, [MANAGEMENT_EPOCH], which the row is written with.
    *
    * @param ownerUris every URI the owner is known by, [owner] among them.
+   * @param scopes the management scopes the deployment serves, which the authority records.
    */
-  internal fun provisionManagement(pod: HostedPod, clientId: String, label: String, owner: String, ownerUris: Set<String>) {
+  internal fun provisionManagement(
+    pod: HostedPod,
+    clientId: String,
+    label: String,
+    owner: String,
+    ownerUris: Set<String>,
+    scopes: Set<String>,
+  ) {
+    require(scopes.isNotEmpty()) { "a management authority carries at least one scope" }
     serviceClients.registerDidWeb(
       pod, clientId, label, redirectUris = emptyList(), provisional = false,
-      management = ServiceManagementAuthority(grantedBy = owner, subjectUris = ownerUris + owner, grantedAt = Instant.now()),
+      management = ServiceManagementAuthority(grantedBy = owner, subjectUris = ownerUris + owner, grantedAt = Instant.now(), scopes = scopes),
       epoch = MANAGEMENT_EPOCH,
     )
     logger.info { "Pod '${pod.name}': management service '${LogSafeText.of(clientId)}' provisioned for owner '$owner'" }

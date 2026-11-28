@@ -108,9 +108,11 @@ dependencies {
   testImplementation(testFixtures(project(":sempods-commons-okhttp")))
   // `SempodsPodBaseVectors`, the pod base table the client is tested against.
   testImplementation(testFixtures(project(":sempods-client")))
-  // The suite runs the sempods composition, which serves context creation and deletion: the
-  // lifecycle tests are HTTP tests against this server's harness, which lives in this source set.
+  // The suite runs the sempods composition, which serves context creation and deletion and the
+  // owner's grant administration: their tests are HTTP tests against this server's harness, which
+  // lives in this source set.
   testImplementation(project(":sempods-context-management"))
+  testImplementation(project(":sempods-pod-management"))
   // The client's RDF4J adapter, run against the routes it reads and writes.
   testImplementation(project(":sempods-client-rdf4j"))
   // The media client, run against the media routes.

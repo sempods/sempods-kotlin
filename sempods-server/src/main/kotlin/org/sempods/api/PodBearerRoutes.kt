@@ -132,6 +132,8 @@ class PodBearerRoutes @Inject internal constructor(
    */
   internal fun ownerAuthorityRefused(podName: String, reason: PodOwnerAuthorityRefusal, scope: String, manages: String): Response {
     val (status, code, description) = when (reason) {
+      PodOwnerAuthorityRefusal.NOT_SERVED ->
+        Triple(403, BearerChallenge.INSUFFICIENT_SCOPE, "'$scope' is not served by this pod")
       PodOwnerAuthorityRefusal.SCOPE_REQUIRED ->
         Triple(403, BearerChallenge.INSUFFICIENT_SCOPE, "this needs an authorization carrying '$scope'")
       PodOwnerAuthorityRefusal.AUTHORITY_WITHDRAWN ->

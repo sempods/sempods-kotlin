@@ -10,6 +10,8 @@ import org.sempods.pods.HostedPod
 import org.sempods.pods.PodId
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.objectId
+import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
+import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.grants.ScopeValidationResult
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDao
@@ -255,6 +257,7 @@ class PodServiceClientStore @Inject constructor(
       managementGrantedBy = management?.grantedBy,
       managementSubjectUris = management?.subjectUris.orEmpty(),
       managementGrantedAt = management?.grantedAt,
+      managementScopes = management?.scopes.orEmpty(),
     )
     dao.deleteExpired(dbo.podId, clientId)
     val stored = try {
@@ -266,8 +269,8 @@ class PodServiceClientStore @Inject constructor(
   }
 
   /**
-   * Grants the registration [expected] names the lasting authority to manage [pod] on behalf of
-   * [grantedBy], recognised by [subjectUris], and activates it. `false` where it is gone.
+   * Grants the registration [expected] names the lasting authority to manage [pod] with [scopes],
+   * on behalf of [grantedBy], recognised by [subjectUris], and activates it. `false` where it is gone.
    */
   internal fun grantManagement(
     pod: PodId,
@@ -275,9 +278,11 @@ class PodServiceClientStore @Inject constructor(
     expected: ServiceClientRegistrationId,
     grantedBy: String,
     subjectUris: Set<String>,
+    scopes: Set<String>,
   ): Boolean {
     require(grantedBy in subjectUris) { "the URIs a person was recognised by include the one they are" }
-    return dao.grantManagement(pod.objectId(), clientId, expected.objectId(), grantedBy, subjectUris)
+    require(scopes.isNotEmpty()) { "a management authority carries at least one scope" }
+    return dao.grantManagement(pod.objectId(), clientId, expected.objectId(), grantedBy, subjectUris, scopes)
   }
 
   private fun PodServiceClientDbo.toRegistration() = ServiceClientRegistration(
@@ -300,6 +305,7 @@ class PodServiceClientStore @Inject constructor(
         grantedBy = webId,
         subjectUris = managementSubjectUris.ifEmpty { setOf(webId) },
         grantedAt = managementGrantedAt ?: createdAt,
+        scopes = managementScopes.ifEmpty { ServiceManagementAuthority.SCOPES_BEFORE_RECORDED },
       )
     },
   )
@@ -461,20 +467,33 @@ internal data class ServiceClientRegistration(
 }
 
 /**
- * A service client's lasting authority to manage the pod for its owner: the scopes
- * [org.sempods.pods.grants.PodScopeValidator.serviceManagementScopes] in its tokens, and no data. It
- * holds while its owner does: every call compares the pod's current owner with [subjectUris]
- * (`PodOwnerAuthority`). It ends with the registration.
+ * A service client's lasting authority to manage the pod for its owner: management scopes in its
+ * tokens, and no data. It holds while its owner does: every call compares the pod's current owner
+ * with [subjectUris] (`PodOwnerAuthority`). It ends with the registration.
  *
  * @param grantedBy the owner who granted it, in the consent or through the operator provisioning
  *   the pod for them.
  * @param subjectUris every URI [grantedBy] was recognised by when granting, [grantedBy] among them.
+ * @param scopes what the owner approved: the management scopes the deployment served then
+ *   (`ServedModules.serviceManagementScopes`). A token carries the part it still serves, so a module
+ *   installed later adds nothing to an authority approved without it.
  */
 internal data class ServiceManagementAuthority(
   val grantedBy: String,
   val subjectUris: Set<String>,
   val grantedAt: Instant,
-)
+  val scopes: Set<String>,
+) {
+
+  internal companion object {
+
+    /**
+     * What an authority recorded before its scopes were holds: both scopes it covered then, when
+     * every deployment served both.
+     */
+    val SCOPES_BEFORE_RECORDED: Set<String> = setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE)
+  }
+}
 
 /**
  * A handle to one registration, opaque to everyone holding it.

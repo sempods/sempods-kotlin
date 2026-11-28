@@ -1,6 +1,6 @@
 package org.sempods.pods.oauth.flows
 
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.ServedModules
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.auth.ConsentBinding
@@ -52,7 +52,7 @@ class PodServiceConsentFlow @Inject internal constructor(
   private val consentSelection: ConsentSelection,
   private val signIn: PodSignIn,
   private val podSignOut: PodSignOut,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
 ) {
 
   /** Renders the dialog, parks the request behind a sign-in, or answers with a page. */
@@ -73,7 +73,10 @@ class PodServiceConsentFlow @Inject internal constructor(
     val state = suppliedState(request.state)
     val management = when (request.authority?.trim()?.takeIf { it.isNotEmpty() }) {
       null -> false
-      MANAGE_AUTHORITY -> true
+      // Offered only where `:sempods-pod-management` is installed: it serves what the authority does.
+      MANAGE_AUTHORITY -> if (served.serviceManagementScopes.isNotEmpty()) true else {
+        return PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY)
+      }
       else -> return PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY)
     }
     // An operator's client keeps the registration the operator holds, as on the management API:
@@ -135,7 +138,7 @@ class PodServiceConsentFlow @Inject internal constructor(
         management = management,
         // An authority a former owner granted has ended: the person here now is asked afresh.
         managementHeld = registration.management?.let { podGrantsFacade.isPodOwner(pod, it.subjectUris) } == true,
-        contextLifecycle = contextManagement.offered,
+        contextLifecycle = served.contextLifecycle,
       ),
     )
   }
@@ -251,7 +254,11 @@ class PodServiceConsentFlow @Inject internal constructor(
       logger.info { "[service-clients/consent] Removed: pod='${pod.name}', serviceClient='$clientId', webId='${identity.webId}'" }
       return PodServiceConsentResult.Answered(PodServiceConsentOutcome.REMOVED, target, binding.state)
     }
-    if (!serviceClients.grantManagement(pod.id, clientId, registration.id, identity.webId, identity.allUris.toSet())) {
+    // What the page listed: the management scopes this deployment serves. A composition changes only
+    // with a restart, which a screen's one-time ticket does not outlive in practice.
+    val scopes = served.serviceManagementScopes
+    if (scopes.isEmpty()) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY)
+    if (!serviceClients.grantManagement(pod.id, clientId, registration.id, identity.webId, identity.allUris.toSet(), scopes)) {
       return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
     }
     logger.info {
@@ -394,7 +401,7 @@ internal enum class PodServiceConsentRefusal {
   /** Not a live service registration on this pod. */
   UNKNOWN_SERVICE,
 
-  /** An `authority` other than `manage`. */
+  /** An `authority` other than `manage`, or `manage` where this deployment offers no such authority. */
   UNKNOWN_AUTHORITY,
 
   /** The management variant for a client the operator provisioned, whose registration is the operator's. */

@@ -1,22 +1,13 @@
 package org.sempods.api.pod.system.auth
 
-import org.sempods.api.PodBearerRoutes
-import org.sempods.api.PodBaseEndpoint
-import jakarta.ws.rs.core.Context
-import jakarta.ws.rs.container.ContainerRequestContext
 import com.google.inject.Inject
-import jakarta.ws.rs.DELETE
-import jakarta.ws.rs.GET
-import jakarta.ws.rs.HeaderParam
-import jakarta.ws.rs.POST
-import jakarta.ws.rs.PUT
-import jakarta.ws.rs.Path
-import jakarta.ws.rs.PathParam
-import jakarta.ws.rs.Produces
+import jakarta.ws.rs.container.ContainerRequestContext
 import jakarta.ws.rs.core.EntityTag
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
+import org.sempods.ExperimentalSempodsServerApi
+import org.sempods.api.PodBearerRoutes
 import org.sempods.commons.json.JsonMappers
 import org.sempods.pods.HostedPod
 import org.sempods.pods.grants.SempodsCredentials
@@ -28,51 +19,43 @@ import org.sempods.pods.oauth.flows.PodServiceClientManagementResult
 import org.sempods.pods.oauth.serviceclients.ServiceClientRegistration
 
 /**
- * [PodServiceClientManagement] on the wire. Every route takes a bearer carrying
- * [SERVICE_CLIENTS_MANAGE_SCOPE]. RFC 7592 is not adopted here; #124 records why. A registration is
- * made at `POST {pod}/_system/auth/register`, with the same bearer ([PodAuthEndpoint]).
+ * [PodServiceClientManagement] as the answers of `{pod}/_system/auth/service-clients`. The routes
+ * are `:sempods-pod-management`'s; each method here reads the pod and the bearer, which must carry
+ * [SERVICE_CLIENTS_MANAGE_SCOPE], runs the operation and words the answer. RFC 7592 is not adopted;
+ * #124 records why. A registration is made at `POST {pod}/_system/auth/register`, with the same
+ * bearer ([PodAuthEndpoint]).
  */
-@Path("{pod}/_system/auth/service-clients")
-@Produces(MediaType.APPLICATION_JSON)
-class PodServiceClientsEndpoint @Inject constructor(
+@ExperimentalSempodsServerApi
+class PodServiceClientManagementRoutes @Inject internal constructor(
   private val management: PodServiceClientManagement,
   private val bearerRoutes: PodBearerRoutes,
-) : PodBaseEndpoint() {
+) {
 
   /** Every registration on the pod, with when it was last used. Never a secret. */
-  @GET
-  fun list(@PathParam("pod") pod: String, @Context requestContext: ContainerRequestContext): Response = answer(pod, requestContext, { p, caller -> management.list(p, caller) }) {
+  fun list(pod: String, requestContext: ContainerRequestContext): Response = answer(pod, requestContext, { p, caller -> management.list(p, caller) }) {
     noStore(Response.ok(mapOf("serviceClients" to it.map(::describe))))
   }
 
   /** A new secret, answered once. */
-  @POST
-  @Path("{clientId}/secret")
-  fun rotate(@PathParam("pod") pod: String, @PathParam("clientId") clientId: String, @Context requestContext: ContainerRequestContext): Response =
+  fun rotate(pod: String, clientId: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.rotate(p, caller, clientId) }) {
       noStore(Response.ok(mapOf("client_id" to it.registration.clientId, "client_secret" to it.secret)))
     }
 
   /** One registration, with its grants version as a strong `ETag` for [replaceGrants]. */
-  @GET
-  @Path("{clientId}")
-  fun get(@PathParam("pod") pod: String, @PathParam("clientId") clientId: String, @Context requestContext: ContainerRequestContext): Response =
+  fun get(pod: String, clientId: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.get(p, caller, clientId) }, ::described)
 
   /**
    * Makes the JSON array of scopes in [body] the service's grants, at the version `If-Match` names.
    * Its answers are `sempods-server/docs/auth/service-clients.md` §"Managing service clients".
    */
-  @PUT
-  @Path("{clientId}/grants")
-  // No `@Consumes`: Jersey would answer another media type 415 before the bearer is read. A body
-  // that is not a JSON array of strings is 400, after it.
   fun replaceGrants(
-    @PathParam("pod") pod: String,
-    @PathParam("clientId") clientId: String,
-    @HeaderParam(HttpHeaders.IF_MATCH) ifMatch: String?,
+    pod: String,
+    clientId: String,
+    ifMatch: String?,
     body: String?,
-    @Context requestContext: ContainerRequestContext,
+    requestContext: ContainerRequestContext,
   ): Response {
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
     val caller = bearerRoutes.requireBearerOrThrow(podDbo, requestContext)
@@ -83,9 +66,7 @@ class PodServiceClientsEndpoint @Inject constructor(
   }
 
   /** Removes the registration. */
-  @DELETE
-  @Path("{clientId}")
-  fun revoke(@PathParam("pod") pod: String, @PathParam("clientId") clientId: String, @Context requestContext: ContainerRequestContext): Response =
+  fun revoke(pod: String, clientId: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.revoke(p, caller, clientId) }) { Response.noContent().build() }
 
   /** Reads the pod and the bearer, runs [operation], and words a refusal; [done] renders the rest. */

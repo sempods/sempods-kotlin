@@ -1,6 +1,6 @@
 package org.sempods.pods.oauth.flows
 
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.ServedModules
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.auth.ConsentBinding
@@ -57,7 +57,7 @@ class PodAuthorizeFlow @Inject internal constructor(
   private val podScopeValidator: PodScopeValidator,
   private val appHoldings: PodAppHoldings,
   private val consentSelection: ConsentSelection,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
 ) {
 
   internal fun authorize(
@@ -203,21 +203,21 @@ class PodAuthorizeFlow @Inject internal constructor(
     val privilegedRequested = requestedScopes.intersect(PodScopeValidator.privilegedFeatureScopes)
     if (privilegedRequested.isNotEmpty()) {
       val asked = privilegedRequested.sorted().joinToString(" ")
+      // Known, but not served here: no installed module gives the scope a route to authorize.
+      val unserved = privilegedRequested - served.servedPrivilegedScopes
+      if (unserved.isNotEmpty()) {
+        return failed(
+          redirectTarget, OAuthErrorCode.INVALID_SCOPE,
+          "'${unserved.sorted().joinToString(" ")}' is not served by this pod",
+          clientState,
+        )
+      }
       // No screen offers it: it reaches a program only inside a service's management authority.
-      val unrequestable = privilegedRequested - PodScopeValidator.requestablePrivilegedScopes
+      val unrequestable = privilegedRequested - served.requestablePrivilegedScopes
       if (unrequestable.isNotEmpty()) {
         return failed(
           redirectTarget, OAuthErrorCode.INVALID_SCOPE,
           "'${unrequestable.sorted().joinToString(" ")}' is granted only as a service's authority to manage this pod",
-          clientState,
-        )
-      }
-      // Known, but not served here: this pod has no context lifecycle for the scope to authorize.
-      val unserved = privilegedRequested - contextManagement.requestablePrivilegedScopes
-      if (unserved.isNotEmpty()) {
-        return failed(
-          redirectTarget, OAuthErrorCode.INVALID_SCOPE,
-          "'${unserved.sorted().joinToString(" ")}' is not served by this pod: it creates and deletes no contexts",
           clientState,
         )
       }

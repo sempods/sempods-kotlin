@@ -1,6 +1,6 @@
 package org.sempods.pods.oauth.flows
 
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.ServedModules
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.pods.oauth.DynamicClientStore
@@ -60,7 +60,7 @@ class PodTokenExchange @Inject internal constructor(
   private val managementAuthorities: PodManagementAuthorityStore,
   private val webIdUriDeriver: WebIdUriDeriver,
   private val didWebAuthentication: DidWebClientAuthentication,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
 ) {
 
   internal fun redeemCode(
@@ -443,10 +443,11 @@ class PodTokenExchange @Inject internal constructor(
       )
     }
 
-    // The management authority's scopes, while the owner who granted it still owns the pod. The
-    // routes check the owner again on every call; this keeps a token from claiming one that has
-    // already ended. Ended, it refuses the token outright, context grants or not: a management
-    // token resolves none, and the person who now owns the pod has not seen this service.
+    // The management authority's scopes, while the owner who granted it still owns the pod: what
+    // the owner approved, as far as this deployment serves it. The routes check the owner again on
+    // every call; this keeps a token from claiming one that has already ended. Ended, it refuses the
+    // token outright, context grants or not: a management token resolves none, and the person who
+    // now owns the pod has not seen this service.
     val management = client.management?.let { authority ->
       if (!podGrantsFacade.isPodOwner(pod, authority.subjectUris)) {
         return PodTokenResult.Refused(
@@ -454,11 +455,16 @@ class PodTokenExchange @Inject internal constructor(
           "the authority to manage this pod ended when its owner changed; the owner grants it again in the service consent",
         )
       }
-      contextManagement.serviceManagementScopes
+      served.managementScopes(authority.scopes)
     }.orEmpty()
 
     if (client.scopes.isEmpty() && management.isEmpty()) {
-      return PodTokenResult.Refused(OAuthErrorCode.INVALID_SCOPE, "no scopes registered for this client")
+      val reason = if (client.management != null) {
+        "this pod no longer serves the authority to manage it that this client holds"
+      } else {
+        "no scopes registered for this client"
+      }
+      return PodTokenResult.Refused(OAuthErrorCode.INVALID_SCOPE, reason)
     }
 
     // Only feature scopes travel in a slim service token: the management authority's, and none

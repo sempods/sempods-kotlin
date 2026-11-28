@@ -19,6 +19,7 @@ import org.sempods.pods.oauth.flows.PodOwnerAuthority
 import org.sempods.pods.oauth.flows.PodOwnerAuthorityCheck
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
+import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.SempodsCollections
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
@@ -32,8 +33,8 @@ import kotlin.test.assertTrue
 
 /**
  * A service client holding the lasting authority to manage a pod for its owner: granted in the
- * service consent with `authority=manage` or provisioned with the pod, carried as `contexts:manage`
- * and `grants:manage` in its `client_credentials` tokens, re-checked against the owner on every
+ * service consent with `authority=manage` or provisioned with the pod, recorded with the scopes the
+ * owner approved, carried as `contexts:manage` and `grants:manage` in its `client_credentials` tokens, re-checked against the owner on every
  * call, and ended by removing the registration — by the owner or by the service itself. It reads no
  * data.
  */
@@ -87,6 +88,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     assertEquals(200, minted.statusCode, minted.responseBody)
     assertEquals("contexts:manage grants:manage", didWeb.json(minted)["scope"])
     assertEquals("contexts:manage grants:manage", SignedJWT.parse(didWeb.json(minted)["access_token"] as String).jwtClaimsSet.getStringClaim("scope"))
+    assertEquals(setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE), storedManagementScopes(owned.pod, service.did), "what the page listed")
   }
 
   @Test
@@ -154,6 +156,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     val owned = Owned(pod, ownerWebId)
     val token = didWeb.accessToken(pod, service)
     assertEquals(201, putContext(owned, "first", token).statusCode, "active at once, no consent needed")
+    assertEquals(setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE), storedManagementScopes(pod, service.did), "what the deployment serves")
     val page = openManagement(owned, service.did)
     assertTrue("This service manages your pod" in page.responseBody, "the owner sees it holds the authority")
   }
@@ -400,6 +403,10 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
+
+  /** The management scopes the registration of [clientId] records as approved. */
+  private fun storedManagementScopes(pod: PodDbo, clientId: String): Set<String>? =
+    serviceClientStore.find(checkNotNull(pod.id).toPodId(), clientId)?.management?.scopes
 
   /** A did:web service registered on [owned]'s pod, holding the authority its owner approved. */
   private fun managing(owned: Owned, service: DidWebService = DidWebServiceFixture.newService()): DidWebService {

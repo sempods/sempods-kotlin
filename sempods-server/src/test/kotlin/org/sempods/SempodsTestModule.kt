@@ -1,6 +1,7 @@
 package org.sempods
 
 import org.sempods.contexts.ContextManagementModule
+import org.sempods.pods.management.PodManagementModule
 import org.sempods.api.pod.system.auth.DidWebAccessFlow
 import org.sempods.api.pod.system.auth.DidWebServiceFixture
 import org.sempods.pods.oauth.didweb.DidWebKeys
@@ -84,9 +85,11 @@ data class SempodsTestModule(
 
     bindMediaForTests()
 
-    // As the sempods deployment installs it (`SempodsServerStarter`): the suite's lifecycle tests run
-    // against the module, and what a pod without it answers is pinned below the HTTP surface.
+    // As the sempods deployment installs them (`SempodsServerStarter`): the suite's lifecycle and
+    // management tests run against the modules, and what a pod without them answers is pinned below
+    // the HTTP surface.
     install(ContextManagementModule)
+    install(PodManagementModule)
 
     // DID documents from memory, under portless identifiers a path segment can carry — see
     // `DidWebServiceFixture`. The HTTP fetch and its guard are tested on their own.

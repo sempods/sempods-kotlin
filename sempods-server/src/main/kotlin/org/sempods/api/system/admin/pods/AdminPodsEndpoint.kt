@@ -15,6 +15,7 @@ import org.sempods.admin.AdminAuthorizer
 import org.sempods.api.system.admin.AdminAuthorizedEndpoint
 import org.sempods.pods.IriSyntax
 import org.sempods.pods.PodFacade
+import org.sempods.pods.ServedModules
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.toHostedPod
@@ -65,13 +66,14 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 @Path("_system/admin/pods")
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
-class AdminPodsEndpoint @Inject constructor(
+class AdminPodsEndpoint @Inject internal constructor(
   private val sempodsFacade: SempodsFacade,
   private val podDao: PodDao,
   private val podFacade: PodFacade,
   private val webIdUriDeriver: WebIdUriDeriver,
   private val podServiceClientProvisioning: PodServiceClientProvisioning,
   private val sempodsUriBuilder: SempodsUriBuilder,
+  private val served: ServedModules,
   adminAuthorizer: AdminAuthorizer,
 ) : AdminAuthorizedEndpoint(adminAuthorizer) {
 
@@ -118,7 +120,8 @@ class AdminPodsEndpoint @Inject constructor(
    * `managementClient` registers that `did:web` service on the fresh pod, holding the authority to
    * manage it for the owner. It is written before the pod's row, so a pod exists only with it
    * ([PodServiceClientProvisioning.provisionManagement]). An existing pod is left as it is, this
-   * member included.
+   * member included. A deployment without `:sempods-pod-management` offers no such authority, and
+   * answers the member 400 ([ServedModules.serviceManagementScopes]).
    */
   @PUT
   @Path("{pod}")
@@ -135,6 +138,9 @@ class AdminPodsEndpoint @Inject constructor(
     // Every value sent is checked, a blank one included: read as absent, it would create the pod
     // without the service the caller asked for, and a corrected retry would find the pod there.
     val managementClient = request.managementClient?.trim()?.also {
+      if (served.serviceManagementScopes.isEmpty()) {
+        throw badRequest("managementClient is not served here: this deployment offers no authority to manage a pod")
+      }
       if (!podServiceClientProvisioning.acceptsManagementClient(it)) {
         throw badRequest("managementClient must be a did:web identifier whose segments are letters, digits, '.', '-' and '_', with no port")
       }
@@ -160,6 +166,7 @@ class AdminPodsEndpoint @Inject constructor(
         label = managementClientName ?: clientId,
         owner = ownerWebId,
         ownerUris = webIdUriDeriver.derivableAliases(ownerWebId).toSet(),
+        scopes = served.serviceManagementScopes,
       )
     }
 
@@ -481,7 +488,7 @@ data class CreatePodRequest(
 
   /**
    * A `did:web` service to register on the new pod with the lasting authority to manage it for the
-   * owner: contexts, never data (`sempods-server/docs/auth/service-clients.md` §"Managing a pod as a
+   * owner: contexts and grants, never data (`sempods-server/docs/auth/service-clients.md` §"Managing a pod as a
    * service"). Optional; ignored where the pod exists already. Anything but a `did:web` is a 400.
    */
   val managementClient: String? = null,
