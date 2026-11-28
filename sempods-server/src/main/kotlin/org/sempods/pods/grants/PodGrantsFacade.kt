@@ -292,10 +292,12 @@ class PodGrantsFacade @Inject constructor(
    * there before. [webIds] are the WebIDs the person holds grants under, and [writeAs] the one a new
    * grant is written under: one they hold grants under already, so a person keeps one key.
    *
-   * What is dropped goes from every alias, and cascades into the apps acting for them over
-   * [subjectUris], as [withdrawWebIdGrantsOn] does. What is added widens no app: an app reaches a
-   * grant the person gained only when they delegate it in a fresh consent ([addWebIdGrants]).
-   * Removals run first, so a run that dies in between under-grants.
+   * What is dropped goes from every alias. The cascade into the apps acting for them, over
+   * [subjectUris], runs once the whole set is written, so a delegation the new set still backs
+   * stays: `write` replaced by `read` keeps a `read` delegation. What is added widens no app: an
+   * app reaches a grant the person gained only when they delegate it in a fresh consent
+   * ([addWebIdGrants]). Removals run before additions, so a run that dies in between under-grants,
+   * and the cascade runs every time, so sending the same set again repairs one that died before it.
    */
   internal fun setWebIdGrantsOn(
     pod: HostedPod,
@@ -310,12 +312,10 @@ class PodGrantsFacade @Inject constructor(
     val aliases = (webIds + writeAs).flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
     val before = podWebIdGrantsDao.fetchGrantStrings(pod.id.objectId(), aliases).intersect(anchoredAt(contextUri).toSet())
     val dropped = before - grants
-    if (dropped.isNotEmpty()) {
-      aliases.forEach { podWebIdGrantsDao.deleteGrants(pod.id.objectId(), it, dropped) }
-      cascadeToAppGrants(pod, aliases + subjectUris)
-    }
+    if (dropped.isNotEmpty()) aliases.forEach { podWebIdGrantsDao.deleteGrants(pod.id.objectId(), it, dropped) }
     val added = grants - before
     if (added.isNotEmpty()) podWebIdGrantsDao.addGrants(pod.id.objectId(), writeAs, added, grantedBy)
+    cascadeToAppGrants(pod, aliases + subjectUris)
     logger.info {
       "[grants/set] pod='${pod.name}', context='$contextUri', webId='${LogSafeText.of(writeAs)}', " +
           "before=${before.size}, after=${grants.size}, by='$grantedBy'"

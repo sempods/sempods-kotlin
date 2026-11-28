@@ -577,6 +577,24 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `replacing write with read keeps a read delegation it still backs`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#write"), grantedBy = owned.webId)
+    val bobsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = bob)
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+
+    assertEquals(200, put("${grantsOf(owned, notes)}/people/${b64(bob)}", token, """{"permissions":["read"]}""").statusCode)
+
+    // The seeding above holds a grant of its own, so Bob is picked out by name.
+    val bobListed = list(holders(owned, notes, token)["people"]).single { it["web_id"] == bob }
+    assertEquals(listOf("read"), list(bobListed["delegations"]).single()["permissions"])
+    assertEquals(200, read(note, bobsApp).statusCode, "the app still reads")
+  }
+
+  @Test
   fun `setting leaves a grant from an ancestor's manage as it is`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
