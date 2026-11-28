@@ -88,8 +88,9 @@ class SempodsPodGrants(
    * wider one reaches no app until the person delegates it. A grant inherited from an ancestor's
    * `manage` stays as it is. To withdraw them all, [withdrawPerson].
    *
-   * Sending it again sets the same grants. The pod checks no version here: of two consoles setting
-   * the same person's grants on the same context, the later one wins.
+   * Sending it again sets the same grants. The pod checks no version here: two consoles setting the
+   * same person's grants on the same context at the same moment can leave both sets, and the next
+   * set replaces them.
    */
   @Throws(IOException::class)
   fun setPerson(contextIri: String, webId: String, permissions: Set<SempodsPermission>): SempodsResponse<SempodsGrantPerson> {

@@ -298,8 +298,9 @@ Content-Type: application/json
 The answer is Bob's entry as the listing shows it. A later `{"permissions": ["read"]}` also takes
 `write` from the apps acting for Bob there; a wider set gives those apps nothing until Bob delegates
 it in his own consent. A `#manage` grant from an ancestor stays as it is. The person is named by an
-absolute `http` or `https` WebID, and not the owner's. No version is checked: of two consoles
-setting Bob's grants on `notes`, the later one wins. Apps and services are not granted here.
+absolute `http` or `https` WebID, and not the owner's. No version is checked: two consoles setting
+Bob's grants on `notes` at the same moment can leave him both sets, and the next set replaces them.
+Apps and services are not granted here.
 
 Setting needs the authority approved under the page that says the service may share Alice's data.
 An authority approved before that text lists and withdraws as before and answers `403` here. The
