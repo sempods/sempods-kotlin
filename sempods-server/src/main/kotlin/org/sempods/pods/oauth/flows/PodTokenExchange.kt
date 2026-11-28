@@ -458,13 +458,16 @@ class PodTokenExchange @Inject internal constructor(
       served.managementScopes(authority.scopes)
     }.orEmpty()
 
+    // An authority this deployment serves none of refuses the token too: a token holding it reaches
+    // no data either way, and one carrying no privileged scope would pass for an ordinary bearer.
+    if (client.management != null && management.isEmpty()) {
+      return PodTokenResult.Refused(
+        OAuthErrorCode.INVALID_SCOPE,
+        "this pod no longer serves the authority to manage it that this client holds",
+      )
+    }
     if (client.scopes.isEmpty() && management.isEmpty()) {
-      val reason = if (client.management != null) {
-        "this pod no longer serves the authority to manage it that this client holds"
-      } else {
-        "no scopes registered for this client"
-      }
-      return PodTokenResult.Refused(OAuthErrorCode.INVALID_SCOPE, reason)
+      return PodTokenResult.Refused(OAuthErrorCode.INVALID_SCOPE, "no scopes registered for this client")
     }
 
     // Only feature scopes travel in a slim service token: the management authority's, and none

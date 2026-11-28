@@ -103,6 +103,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
         binding.service?.let { service ->
           put(if (service.management) "serviceManagementRegistrationId" else "serviceRegistrationId", service.registrationId)
           put("serviceGrantsVersion", service.grantsVersion)
+          putStrings("serviceManagementScopes", service.managementScopes)
         }
       }
     },
@@ -127,6 +128,8 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
               registrationId = registrationId,
               grantsVersion = get("serviceGrantsVersion", Number::class.java)?.toLong() ?: return@OneTimeStore null,
               management = managementRegistrationId != null,
+              // Absent on a management screen an older node rendered, which then grants nothing.
+              managementScopes = getStringSet("serviceManagementScopes"),
             )
           }
           ConsentBinding(

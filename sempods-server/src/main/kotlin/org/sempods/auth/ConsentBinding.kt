@@ -41,4 +41,6 @@ data class ConsentServiceRecipient(
   val grantsVersion: Long,
   /** Whether the screen offered the authority to manage the pod rather than contexts. */
   val management: Boolean = false,
+  /** The management scopes the screen listed; empty on any other screen. */
+  val managementScopes: Set<String> = emptySet(),
 )

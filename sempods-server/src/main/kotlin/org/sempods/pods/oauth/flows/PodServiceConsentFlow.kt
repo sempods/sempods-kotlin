@@ -1,6 +1,7 @@
 package org.sempods.pods.oauth.flows
 
 import org.sempods.pods.ServedModules
+import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.auth.ConsentBinding
@@ -95,6 +96,14 @@ class PodServiceConsentFlow @Inject internal constructor(
       return PodServiceConsentResult.Refused(PodServiceConsentRefusal.NOT_OWNER)
     }
 
+    // An authority a former owner granted has ended: the person here now is asked afresh.
+    val held = registration.management?.takeIf { podGrantsFacade.isPodOwner(pod, it.subjectUris) }
+    // What the management page lists: what a held authority carries here, or what confirming grants.
+    val managementScopes = when {
+      !management -> emptySet()
+      held != null -> served.managementScopes(held.scopes)
+      else -> served.serviceManagementScopes
+    }
     // Pre-ticked from what the service holds now. The request suggests no rows.
     val contexts = if (management) {
       emptyList()
@@ -116,7 +125,9 @@ class PodServiceConsentFlow @Inject internal constructor(
         offeredContexts = contexts.mapTo(mutableSetOf()) { it.uri },
         publicReadOffered = false,
         contextCreationOffered = !management,
-        service = ConsentServiceRecipient(registration.id.value, registration.grantsVersion, management = management),
+        service = ConsentServiceRecipient(
+          registration.id.value, registration.grantsVersion, management = management, managementScopes = managementScopes,
+        ),
       ),
     )
     logger.info {
@@ -136,9 +147,8 @@ class PodServiceConsentFlow @Inject internal constructor(
         csrfToken = csrf,
         webId = identity.webId,
         management = management,
-        // An authority a former owner granted has ended: the person here now is asked afresh.
-        managementHeld = registration.management?.let { podGrantsFacade.isPodOwner(pod, it.subjectUris) } == true,
-        contextLifecycle = served.contextLifecycle,
+        managementHeld = held != null,
+        contextLifecycle = CONTEXTS_MANAGE_SCOPE in managementScopes,
       ),
     )
   }
@@ -254,9 +264,9 @@ class PodServiceConsentFlow @Inject internal constructor(
       logger.info { "[service-clients/consent] Removed: pod='${pod.name}', serviceClient='$clientId', webId='${identity.webId}'" }
       return PodServiceConsentResult.Answered(PodServiceConsentOutcome.REMOVED, target, binding.state)
     }
-    // What the page listed: the management scopes this deployment serves. A composition changes only
-    // with a restart, which a screen's one-time ticket does not outlive in practice.
-    val scopes = served.serviceManagementScopes
+    // What the page listed, as far as this deployment still serves it: the ticket can outlive a
+    // restart that changed the composition, and the owner approved nothing the page did not show.
+    val scopes = served.managementScopes(checkNotNull(binding.service).managementScopes)
     if (scopes.isEmpty()) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY)
     if (!serviceClients.grantManagement(pod.id, clientId, registration.id, identity.webId, identity.allUris.toSet(), scopes)) {
       return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
@@ -366,7 +376,8 @@ internal data class PodServiceConsentScreen(
   val managementHeld: Boolean = false,
   /**
    * Whether the management authority covers creating and deleting contexts: only where this pod
-   * serves them. Seeing every context's name it covers either way, through the grant counts.
+   * serves them, and for an authority held already, only where its owner approved that. Seeing
+   * every context's name it covers either way, through the grant counts.
    */
   val contextLifecycle: Boolean = true,
 )
