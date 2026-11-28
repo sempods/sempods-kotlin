@@ -169,7 +169,7 @@ one, such as `did:web:localhost%3A5173`, which no management route can name.
 ## Managing a pod as a service
 
 A service that manages pods for their owner, such as an owner console, creates and deletes
-contexts, withdraws grants and reads no data. It holds a lasting authority to manage the pod, which
+contexts, withdraws grants, sets the grants people hold, and reads no data itself. It holds a lasting authority to manage the pod, which
 the owner grants once. For Alice's pod and the console `did:web:console.example`:
 
 | Step | Pod-relative call | What happens |
@@ -178,7 +178,7 @@ the owner grants once. For Alice's pod and the console `did:web:console.example`
 | 2. Ask Alice | `GET /_system/auth/service-consent?client_id=did%3Aweb%3Aconsole.example&state=…&authority=manage` | The page names the authority and has no contexts to tick. Confirming grants it and activates the registration. |
 | 3. Get a token | `POST /_system/auth/token` with Client Credentials, no `scope` | The token carries `contexts:manage grants:manage`; `grants:manage` alone where Alice approved it on a pod that serves no [context management](oauth.md#managing-contexts) |
 | 4. Manage contexts | `GET`, `PUT` and `DELETE /_system/contexts…` | As with [`contexts:manage`](oauth.md#managing-contexts): every context shows as `manage` alone |
-| 5. Manage grants | `GET` and `DELETE /_system/auth/grants…` | [The grants on each context](#managing-grants), and withdrawing a direct one |
+| 5. Manage grants | `GET`, `PUT` and `DELETE /_system/auth/grants…` | [The grants on each context](#managing-grants), withdrawing a direct one, and setting a person's |
 
 Only a service registered at the pod, `svc:` or `did:web`, is offered it; for an operator-provisioned
 one the page answers `403`. A host can set it up instead when it
@@ -195,8 +195,8 @@ such routes. It refuses `authority=manage` with a `400` page and a host's `manag
 `400`, and `service-clients:manage` with `invalid_scope` at `/authorize` and with `403` at
 `/register`. A service that held the authority gets no token.
 
-The authority reaches no data: while the service holds it, none of its tokens reads a context,
-including one the service was granted otherwise and a token it obtained before the owner granted it. `service-clients:manage` is never part of it, because that can create data access.
+The authority reads no data itself: while the service holds it, none of its tokens reads a context,
+including one the service was granted otherwise and a token it obtained before the owner granted it. `service-clients:manage` is never part of it, because that creates services and gives them data access.
 Every call checks the pod's current owner. After a change of owner, calls answer `403`, and the
 token endpoint refuses the service `invalid_scope`, even where it also holds context grants. The new
 owner sees the consent page as a fresh request, and confirming it grants the authority again. Calls
@@ -216,7 +216,8 @@ cannot remove that one either.
 
 ## Managing grants
 
-An owner console shows the grants on each context and withdraws them. The routes take a bearer
+An owner console shows the grants on each context, withdraws them, and sets what a person holds.
+The routes take a bearer
 carrying `grants:manage`, which only the [management authority](#managing-a-pod-as-a-service)
 carries; an authorization request naming it is refused `invalid_scope`. They are experimental and
 specific to this implementation: [sempods-spec#137](https://github.com/sempods/sempods-spec/issues/137)
@@ -229,6 +230,7 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 |---|---|
 | `GET /_system/auth/grants` | For every registered context, how many `people`, `apps` and `services` reach it |
 | `GET /_system/auth/grants/{context}` | Who holds grants reaching one context, grouped |
+| `PUT /_system/auth/grants/{context}/people/{webId}` | Make `{"permissions": [...]}` the person's direct grants there; answers their entry |
 | `DELETE /_system/auth/grants/{context}/people/{webId}` | Withdraw the person's direct grants there, and the apps acting for them that those grants backed |
 | `DELETE /_system/auth/grants/{context}/apps/{clientId}` | Withdraw what the owner delegated to the app there |
 | `DELETE /_system/auth/grants/{context}/services/{clientId}` | Withdraw the service's direct grants there and keep its others; send `If-Match` with its `grants_version` |
@@ -282,18 +284,45 @@ can still be listed with delegations there, such as a former owner. Withdrawing 
 delegations on this context alone; one reaching it from an ancestor answers `409` like a grant. An
 app left holding nothing loses its refresh tokens.
 
+Setting a person's grants replaces their direct grants on that one context. Alice's console gives
+Bob read and write on `notes`:
+
+<!-- doc-example: illustrative; checked against PodGrantsEndpointHttpTest -->
+```http
+PUT /alice/_system/auth/grants/aHR0cHM6Ly9wb2RzLmV4YW1wbGUvYWxpY2UvX3N5c3RlbS9jb250ZXh0cy9ub3Rlcw/people/aHR0cHM6Ly9pZC5leGFtcGxlL2JvYg
+Content-Type: application/json
+
+{"permissions": ["read", "write"]}
+```
+
+The answer is Bob's entry as the listing shows it. A later `{"permissions": ["read"]}` also takes
+`write` from the apps acting for Bob there; a wider set gives those apps nothing until Bob delegates
+it in his own consent. A `#manage` grant from an ancestor stays as it is. The person is named by an
+absolute `http` or `https` WebID, and not the owner's. No version is checked: two consoles setting
+Bob's grants on `notes` at the same moment can leave him both sets, and the next set replaces them.
+Apps and services are not granted here.
+
+Setting needs the authority approved under the page that says the service may share Alice's data.
+An authority approved before that text lists and withdraws as before and answers `403` here. The
+same consent URL then offers "Allow again".
+
 | Answer | When |
 |---|---|
+| `200` | Set; the person's entry |
 | `204` | Withdrawn |
-| `400` | A segment that is not base64url, or `If-Match` other than one strong `ETag` |
-| `403` | A bearer without `grants:manage`, or after a change of owner |
+| `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, or no permission |
+| `403` | A bearer without `grants:manage`, after a change of owner, or a set under an authority approved before it could share |
 | `404` | No such context, or the holder reaches nothing there |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |
 | `428` | Withdrawing a service without `If-Match` |
 
-Withdrawing a single delegation of another person, replacing grants and adding them are not
-offered. The [pod management client](../../../sempods-pod-management-client/README.md) wraps these
+Every call the service makes is in the [service audit log](operations.md#service-audit-retention)
+with its answer, and a set or a withdrawal with the person or client, the context and the grants
+before and after.
+
+Withdrawing a single delegation of another person, and setting the grants of an app or a service,
+are not offered. The [pod management client](../../../sempods-pod-management-client/README.md) wraps these
 routes for the JVM.
 
 ## Managing service clients

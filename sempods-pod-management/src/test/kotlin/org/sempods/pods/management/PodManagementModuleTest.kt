@@ -31,7 +31,7 @@ class PodManagementModuleTest {
   fun `the routes sit where the owner's tools call them`() {
     assertEquals("{pod}/_system/auth/grants", PodGrantsEndpoint::class.java.getAnnotation(Path::class.java).value)
     assertEquals("{pod}/_system/auth/service-clients", PodServiceClientsEndpoint::class.java.getAnnotation(Path::class.java).value)
-    assertEquals(setOf("GET", "DELETE"), verbs(PodGrantsEndpoint::class.java))
+    assertEquals(setOf("GET", "PUT", "DELETE"), verbs(PodGrantsEndpoint::class.java))
     assertEquals(setOf("GET", "PUT", "POST", "DELETE"), verbs(PodServiceClientsEndpoint::class.java))
   }
 

@@ -63,7 +63,13 @@ class PodServiceClientProvisioning @Inject internal constructor(
     require(scopes.isNotEmpty()) { "a management authority carries at least one scope" }
     serviceClients.registerDidWeb(
       pod, clientId, label, redirectUris = emptyList(), provisional = false,
-      management = ServiceManagementAuthority(grantedBy = owner, subjectUris = ownerUris + owner, grantedAt = Instant.now(), scopes = scopes),
+      management = ServiceManagementAuthority(
+        grantedBy = owner,
+        subjectUris = ownerUris + owner,
+        grantedAt = Instant.now(),
+        scopes = scopes,
+        consent = ServiceManagementAuthority.CURRENT_CONSENT,
+      ),
       epoch = MANAGEMENT_EPOCH,
     )
     logger.info { "Pod '${pod.name}': management service '${LogSafeText.of(clientId)}' provisioned for owner '$owner'" }

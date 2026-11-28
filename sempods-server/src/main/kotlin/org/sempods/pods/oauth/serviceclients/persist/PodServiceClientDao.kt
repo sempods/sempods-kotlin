@@ -166,8 +166,8 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
   }
 
   /**
-   * Grants the registration [expectedId] names the authority to manage the pod with [scopes], on
-   * behalf of [grantedBy] recognised by [subjectUris], and activates it. `false` where it is gone or
+   * Grants the registration [expectedId] names the authority to manage the pod with [scopes], under
+   * the consent text [consent], on behalf of [grantedBy] recognised by [subjectUris], and activates it. `false` where it is gone or
    * expired.
    */
   internal fun grantManagement(
@@ -177,6 +177,7 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
     grantedBy: String,
     subjectUris: Set<String>,
     scopes: Set<String>,
+    consent: Int,
     at: Instant = Instant.now(),
   ): Boolean = serviceClients.updateOne(
     liveRegistrationFilter(podId, clientId, expectedId, at),
@@ -185,6 +186,7 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
       Updates.set(PodServiceClientDboFields.managementSubjectUris, subjectUris.toList()),
       Updates.set(PodServiceClientDboFields.managementGrantedAt, Date.from(at)),
       Updates.set(PodServiceClientDboFields.managementScopes, scopes.sorted()),
+      Updates.set(PodServiceClientDboFields.managementConsent, consent),
       Updates.unset(PodServiceClientDboFields.pendingUntil),
     ),
   ).matchedCount > 0L
@@ -308,6 +310,7 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
       .putStrings(PodServiceClientDboFields.managementSubjectUris, managementSubjectUris)
       .putInstant(PodServiceClientDboFields.managementGrantedAt, managementGrantedAt)
       .putStrings(PodServiceClientDboFields.managementScopes, managementScopes)
+      .putNotNull(PodServiceClientDboFields.managementConsent, managementConsent)
 
     private fun Document.toDbo(): PodServiceClientDbo = PodServiceClientDbo(
       id = getObjectId(PodServiceClientDboFields.id),
@@ -335,6 +338,7 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
       managementSubjectUris = getStringSet(PodServiceClientDboFields.managementSubjectUris),
       managementGrantedAt = getInstant(PodServiceClientDboFields.managementGrantedAt),
       managementScopes = getStringSet(PodServiceClientDboFields.managementScopes),
+      managementConsent = get(PodServiceClientDboFields.managementConsent, Number::class.java)?.toInt(),
     )
   }
 }

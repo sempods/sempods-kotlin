@@ -71,7 +71,7 @@ class PodOwnerAuthority @Inject internal constructor(
   /**
    * The authority a service client's registration holds for [scope], as the record every caller of
    * [check] reads: `null` where the registration is gone or holds none, or [scope] is not one it
-   * covers. Under the current consent text, since it was granted under the text the page shows now.
+   * covers. Under the consent text the owner approved it under ([ServiceManagementAuthority.consent]).
    *
    * Only the registration the token was issued for: a `did:web` identifier can be registered again
    * once removed, and an earlier token holds nothing of the new registration.
@@ -88,7 +88,7 @@ class PodOwnerAuthority @Inject internal constructor(
       webId = management.grantedBy,
       disconnects = 0,
       subjectUris = management.subjectUris,
-      consent = PrivilegedAuthorityRows.consentTextOf(scope),
+      consent = management.consent,
     )
   }
 

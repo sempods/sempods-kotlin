@@ -34,14 +34,7 @@ internal object GrantsJson {
     val root = objectOf(json)
     return SempodsContextHolders.of(
       contextIri = text(root, "context_iri"),
-      people = objects(root, "people").map { person ->
-        SempodsGrantPerson.of(
-          webId = text(person, "web_id"),
-          permissions = permissions(person),
-          grants = grants(person),
-          delegations = objects(person, "delegations").map(::app),
-        )
-      },
+      people = objects(root, "people").map(::person),
       apps = objects(root, "apps").map(::app),
       services = objects(root, "services").map { service ->
         SempodsGrantService.of(
@@ -56,6 +49,16 @@ internal object GrantsJson {
       },
     )
   }
+
+  /** One person's entry, as the answer to setting their grants carries it. */
+  fun person(json: String): SempodsGrantPerson = person(objectOf(json))
+
+  private fun person(document: ObjectNode): SempodsGrantPerson = SempodsGrantPerson.of(
+    webId = text(document, "web_id"),
+    permissions = permissions(document),
+    grants = grants(document),
+    delegations = objects(document, "delegations").map(::app),
+  )
 
   private fun app(document: ObjectNode): SempodsGrantApp = SempodsGrantApp.of(
     clientId = text(document, "client_id"),

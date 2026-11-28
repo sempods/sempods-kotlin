@@ -107,6 +107,13 @@ abstract class PrivilegedAuthorityRows internal constructor(
      */
     const val SERVICE_CLIENTS_CONSENT = 2
 
+    /**
+     * The service management text that says the authority may share the owner's data: set the
+     * grants a person holds. An authority a service holds under [FIRST_CONSENT] was told it could
+     * only withdraw them, and keeps to that.
+     */
+    const val GRANTS_CONSENT = 2
+
     /** The version of the consent text this server shows for the privileged [scope]. */
     fun consentTextOf(scope: String): Int =
       if (scope == SERVICE_CLIENTS_MANAGE_SCOPE) SERVICE_CLIENTS_CONSENT else FIRST_CONSENT

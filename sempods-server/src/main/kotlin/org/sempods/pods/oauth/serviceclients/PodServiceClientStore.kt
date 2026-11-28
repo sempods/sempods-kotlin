@@ -14,6 +14,7 @@ import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.grants.ScopeValidationResult
+import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDao
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDbo
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt
@@ -258,6 +259,7 @@ class PodServiceClientStore @Inject constructor(
       managementSubjectUris = management?.subjectUris.orEmpty(),
       managementGrantedAt = management?.grantedAt,
       managementScopes = management?.scopes.orEmpty(),
+      managementConsent = management?.consent,
     )
     dao.deleteExpired(dbo.podId, clientId)
     val stored = try {
@@ -270,7 +272,9 @@ class PodServiceClientStore @Inject constructor(
 
   /**
    * Grants the registration [expected] names the lasting authority to manage [pod] with [scopes],
-   * on behalf of [grantedBy], recognised by [subjectUris], and activates it. `false` where it is gone.
+   * on behalf of [grantedBy], recognised by [subjectUris], and activates it, recorded under the
+   * [consent] text the page showed: [ServiceManagementAuthority.CURRENT_CONSENT] for a page this build
+   * rendered. `false` where it is gone.
    */
   internal fun grantManagement(
     pod: PodId,
@@ -279,10 +283,13 @@ class PodServiceClientStore @Inject constructor(
     grantedBy: String,
     subjectUris: Set<String>,
     scopes: Set<String>,
+    consent: Int = ServiceManagementAuthority.CURRENT_CONSENT,
   ): Boolean {
     require(grantedBy in subjectUris) { "the URIs a person was recognised by include the one they are" }
     require(scopes.isNotEmpty()) { "a management authority carries at least one scope" }
-    return dao.grantManagement(pod.objectId(), clientId, expected.objectId(), grantedBy, subjectUris, scopes)
+    return dao.grantManagement(
+      pod.objectId(), clientId, expected.objectId(), grantedBy, subjectUris, scopes, consent,
+    )
   }
 
   private fun PodServiceClientDbo.toRegistration() = ServiceClientRegistration(
@@ -306,6 +313,7 @@ class PodServiceClientStore @Inject constructor(
         subjectUris = managementSubjectUris.ifEmpty { setOf(webId) },
         grantedAt = managementGrantedAt ?: createdAt,
         scopes = managementScopes.ifEmpty { ServiceManagementAuthority.SCOPES_BEFORE_RECORDED },
+        consent = managementConsent ?: PrivilegedAuthorityRows.FIRST_CONSENT,
       )
     },
   )
@@ -477,15 +485,22 @@ internal data class ServiceClientRegistration(
  * @param scopes what the owner approved: the management scopes the deployment served then
  *   (`ServedModules.serviceManagementScopes`). A token carries the part it still serves, so a module
  *   installed later adds nothing to an authority approved without it.
+ * @param consent the version of the consent text it was approved under. Setting a person's grants
+ *   needs [PrivilegedAuthorityRows.GRANTS_CONSENT]; an authority approved under an earlier text
+ *   keeps listing and withdrawing.
  */
 internal data class ServiceManagementAuthority(
   val grantedBy: String,
   val subjectUris: Set<String>,
   val grantedAt: Instant,
   val scopes: Set<String>,
+  val consent: Int,
 ) {
 
   internal companion object {
+
+    /** The consent text the service management page shows now. */
+    const val CURRENT_CONSENT: Int = PrivilegedAuthorityRows.GRANTS_CONSENT
 
     /**
      * What an authority recorded before its scopes were holds: both scopes it covered then, when

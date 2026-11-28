@@ -15,8 +15,6 @@ import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.podId
 import org.sempods.pods.mongo.persist.toRef
 import org.sempods.pods.oauth.PodSignOut
-import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDao
-import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDbo
 import org.sempods.pods.oauth.spi.PodAccessToken
 import org.sempods.pods.oauth.spi.PodRequestVerifier
 import org.sempods.pods.oauth.spi.PodResourceRequest
@@ -35,12 +33,12 @@ import java.net.URI
  * signed out since it was issued. The verifier reads no store, so that check sits here.
  *
  * - **No bearer** → an anonymous caller, resolved by [PodAuthorizer.anonymous].
- * - **Valid bearer** → [PodAuthorizer.authorize], after the service-client audit row.
+ * - **Valid bearer** → [PodAuthorizer.authorize].
  * - **Invalid, expired, signed-out or wrong-pod bearer** → [PodRequestAuthentication.Unauthenticated]
  *   with the pod's RFC 6750 challenge. A failed attempt is never downgraded to anonymous.
  *
  * The routes that exist for this server's bearer only — registration, service clients, the AI
- * routes — read the same steps through [verify] and [authorizeAndAudit] and answer the cases
+ * routes — read the same steps through [verify] and [authorize] and answer the cases
  * differently; see `org.sempods.api.PodBearerRoutes`.
  */
 class BearerPodRequestAuthenticator @Inject internal constructor(
@@ -50,7 +48,6 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
   private val podRequestVerifier: PodRequestVerifier,
   private val podAuthorizer: PodAuthorizer,
   private val podSignOut: PodSignOut,
-  private val podServiceAuditLogDao: PodServiceAuditLogDao,
 ) : PodRequestAuthenticator {
 
   override fun authenticate(pod: String, request: PodApiRequest): PodRequestAuthentication {
@@ -59,7 +56,7 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
     return when (val outcome = verify(podDbo, podRef, request)) {
       PodTokenAuthentication.NoToken -> PodRequestAuthentication.Authenticated(podAuthorizer.anonymous(podRef))
       is PodTokenAuthentication.Verified ->
-        PodRequestAuthentication.Authenticated(authorizeAndAudit(podDbo, podRef, outcome.token, request))
+        PodRequestAuthentication.Authenticated(authorize(podRef, outcome.token))
       is PodTokenAuthentication.Rejected -> PodRequestAuthentication.Unauthenticated(challenge(podRef.name))
     }
   }
@@ -81,21 +78,9 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
       else -> outcome
     }
 
-  /**
-   * The two things that happen to a verified token before it becomes credentials: the
-   * service-client audit row, which needs the in-flight request, and the authorization itself.
-   */
-  internal fun authorizeAndAudit(
-    podDbo: PodDbo,
-    podRef: PodRef,
-    token: PodAccessToken,
-    request: PodApiRequest,
-  ): SempodsCredentials {
-    if (token.isServiceClient) {
-      recordServiceClientAudit(podDbo = podDbo, clientId = token.clientId, request = request)
-    }
-    return podAuthorizer.authorize(podRef, token)
-  }
+  /** What a verified token becomes: the credentials [PodAuthorizer] resolves for it. */
+  internal fun authorize(podRef: PodRef, token: PodAccessToken): SempodsCredentials =
+    podAuthorizer.authorize(podRef, token)
 
   /**
    * The pod's RFC 6750 `WWW-Authenticate: Bearer` challenge. Its `resource_metadata` is
@@ -129,34 +114,6 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
       target = URI(config.apiBaseUrl + request.path + request.query?.let { "?$it" }.orEmpty()),
       headers = request.headers,
     )
-
-  /**
-   * Writes one [PodServiceAuditLogDbo] row for the in-flight request, so every request a service
-   * client (`client_credentials`) makes leaves an audit entry.
-   *
-   * `statusCode` is intentionally not populated here — this runs before the response is built. A
-   * follow-up `ContainerResponseFilter` (TODO) will mutate the matching row once Jersey wires the
-   * response back through. Best-effort: any DAO failure is logged and swallowed; audit must never
-   * break the actual request.
-   */
-  private fun recordServiceClientAudit(podDbo: PodDbo, clientId: String, request: PodApiRequest) {
-    try {
-      val query = request.query?.takeIf { it.isNotBlank() }
-      podServiceAuditLogDao.record(
-        PodServiceAuditLogDbo(
-          podId = checkNotNull(podDbo.id),
-          clientId = clientId,
-          operation = request.method,
-          path = "/${request.path}" + query?.let { "?$it" }.orEmpty(),
-        )
-      )
-    } catch (t: Throwable) {
-      logger.warn(t) {
-        "[oauth/access] Failed to write service-client audit entry for pod='${podDbo.name}', " +
-            "clientId='$clientId': ${t.message}"
-      }
-    }
-  }
 
   private companion object {
     private val logger = KotlinLogging.logger {}

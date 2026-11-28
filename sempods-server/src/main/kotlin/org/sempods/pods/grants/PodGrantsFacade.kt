@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.net.URI
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
 import org.sempods.pods.PodId
 import org.sempods.pods.contexts.persist.PodContextsDao
@@ -253,8 +254,8 @@ class PodGrantsFacade @Inject constructor(
   /**
    * Withdraws every grant one person holds anchored at [contextUri] — under each of [webIds] and
    * their derivable aliases — and then cascades once into the apps acting for them, over
-   * [subjectUris], every URI the person is known by. A `#manage` grant on an ancestor is not anchored
-   * here and stays.
+   * [subjectUris], every URI the person is known by, on [contextUri] and below it. A `#manage` grant
+   * on an ancestor is not anchored here and stays.
    *
    * **All the grants first, one cascade after.** WebIDs linked by consent records, A with B and B
    * with C, are one person. Withdrawn and cascaded one WebID at a time, a delegation naming A and B
@@ -277,13 +278,49 @@ class PodGrantsFacade @Inject constructor(
     val aliases = webIds.flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
     val anchored = anchoredAt(contextUri)
     val revokedUserGrants = aliases.sumOf { podWebIdGrantsDao.deleteGrants(pod.id.objectId(), it, anchored) }
-    val result = cascadeToAppGrants(pod, aliases + subjectUris)
+    val result = cascadeToAppGrants(pod, aliases + subjectUris, isCandidateContext = atOrBelow(pod, contextUri))
     logger.info {
       "[grants/withdraw] pod='${pod.name}', context='$contextUri', webIds=${webIds.size}, " +
           "revokedUserGrants=$revokedUserGrants, deletedAppGrants=${result.deletedAppGrants}, " +
           "apps=${result.affectedApps.sorted()}, revokedRefreshTokens=${result.revokedRefreshTokens}"
     }
     return result
+  }
+
+  /**
+   * Makes [grants] the grants one person holds anchored at [contextUri], and returns what they held
+   * there before. [webIds] are the WebIDs the person holds grants under, and [writeAs] the one a new
+   * grant is written under: one they hold grants under already, so a person keeps one key.
+   *
+   * What is dropped goes from every alias. The cascade into the apps acting for them, over
+   * [subjectUris] on [contextUri] and below it, runs once the whole set is written, so a delegation
+   * the new set still backs stays: `write` replaced by `read` keeps a `read` delegation. What is added widens no app: an
+   * app reaches a grant the person gained only when they delegate it in a fresh consent
+   * ([addWebIdGrants]). Removals run before additions, so a run that dies in between under-grants,
+   * and the cascade runs every time, so sending the same set again repairs one that died before it.
+   */
+  internal fun setWebIdGrantsOn(
+    pod: HostedPod,
+    webIds: Collection<String>,
+    writeAs: String,
+    subjectUris: Set<String>,
+    contextUri: String,
+    grants: Set<String>,
+    grantedBy: String,
+  ): Set<String> {
+    require(grants.all { it in anchoredAt(contextUri) }) { "grants anchored at '$contextUri' only" }
+    val aliases = (webIds + writeAs).flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
+    val before = podWebIdGrantsDao.fetchGrantStrings(pod.id.objectId(), aliases).intersect(anchoredAt(contextUri).toSet())
+    val dropped = before - grants
+    if (dropped.isNotEmpty()) aliases.forEach { podWebIdGrantsDao.deleteGrants(pod.id.objectId(), it, dropped) }
+    val added = grants - before
+    if (added.isNotEmpty()) podWebIdGrantsDao.addGrants(pod.id.objectId(), writeAs, added, grantedBy)
+    cascadeToAppGrants(pod, aliases + subjectUris, isCandidateContext = atOrBelow(pod, contextUri))
+    logger.info {
+      "[grants/set] pod='${pod.name}', context='$contextUri', webId='${LogSafeText.of(writeAs)}', " +
+          "before=${before.size}, after=${grants.size}, by='$grantedBy'"
+    }
+    return before
   }
 
   /**
@@ -639,7 +676,11 @@ class PodGrantsFacade @Inject constructor(
    * access tokens that no longer authorize anything. "Full" is measured over *all* remaining
    * grants, feature scopes included: an app left holding only `public-read` keeps its session.
    */
-  private fun cascadeToAppGrants(pod: HostedPod, targetUris: Set<String>): GrantCascadeResult {
+  private fun cascadeToAppGrants(
+    pod: HostedPod,
+    targetUris: Set<String>,
+    isCandidateContext: (contextUri: String) -> Boolean = { true },
+  ): GrantCascadeResult {
     val rows = podGrantsDao.fetchGrantsForSubject(pod.id.objectId(), targetUris)
     if (rows.isEmpty()) return GrantCascadeResult.empty
 
@@ -652,7 +693,19 @@ class PodGrantsFacade @Inject constructor(
         row.subjectUris?.let(::addAll)
       }
     }
-    return sweepUnbackedAppGrants(pod, rows, subjectUris)
+    return sweepUnbackedAppGrants(pod, rows, subjectUris, isCandidateContext)
+  }
+
+  /**
+   * [contextUri] and the contexts below it: all that a change to the grants anchored there can stop
+   * backing, a `#manage` reaching down included. A delegation elsewhere that nothing backs, such as
+   * a former owner's, is not this change's to end.
+   */
+  private fun atOrBelow(pod: HostedPod, contextUri: String): (String) -> Boolean {
+    val manage = setOf("$contextUri#${ScopePermission.manage.value}")
+    return { candidate ->
+      podContextPermissionResolver.isCoveredByManageScope(scopes = manage, podBaseUrl = pod.baseUrl, contextUri = URI(candidate))
+    }
   }
 
   /**

@@ -68,7 +68,7 @@ class PodBearerRoutes @Inject internal constructor(
     val apiRequest = podApiRequest(request)
     return when (val outcome = bearer.verify(podDbo, podRef, apiRequest)) {
       PodTokenAuthentication.NoToken -> null
-      is PodTokenAuthentication.Verified -> bearer.authorizeAndAudit(podDbo, podRef, outcome.token, apiRequest)
+      is PodTokenAuthentication.Verified -> bearer.authorize(podRef, outcome.token).also { ServiceRequestAudit.note(request, it) }
       is PodTokenAuthentication.Rejected -> throwInvalidBearer(podName = podRef.name)
     }
   }
@@ -101,7 +101,7 @@ class PodBearerRoutes @Inject internal constructor(
     val apiRequest = podApiRequest(request)
     return when (val outcome = bearer.verify(podDbo, podRef, apiRequest)) {
       is PodTokenAuthentication.Verified ->
-        refuseIfPrivileged(bearer.authorizeAndAudit(podDbo, podRef, outcome.token, apiRequest))
+        refuseIfPrivileged(bearer.authorize(podRef, outcome.token).also { ServiceRequestAudit.note(request, it) })
 
       is PodTokenAuthentication.Rejected ->
         if (outcome.reason == PodTokenRejection.podMismatch) {

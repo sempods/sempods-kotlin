@@ -117,6 +117,25 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
   }
 
   @Test
+  fun `setting a person's grants sends the permissions as a PUT and reads their entry`() {
+    val bob = "https://id.example/bob"
+    answer(
+      "/alice/_system/auth/grants/${b64(notes)}/people/${b64(bob)}", 200,
+      """{"web_id":"$bob","permissions":["read","write"],"grants":[{"permission":"read","inherited_from":null},""" +
+        """{"permission":"write","inherited_from":null}],"delegations":[]}""",
+    )
+
+    val person = checkNotNull(grants.setPerson(notes, bob, setOf(SempodsPermission.WRITE, SempodsPermission.READ)).body)
+
+    assertEquals(bob, person.webId)
+    assertEquals(setOf(SempodsPermission.READ, SempodsPermission.WRITE), person.permissions)
+    val sent = server.retrieveRecordedRequests(request()).single()
+    assertEquals("PUT", sent.method.value)
+    assertEquals("""{"permissions":["read","write"]}""", sent.bodyAsString.filterNot(Char::isWhitespace), "MockServer re-indents a JSON body")
+    assertThrows<IllegalArgumentException> { grants.setPerson(notes, bob, emptySet()) }
+  }
+
+  @Test
   fun `an inherited grant and a stale version are refusals carrying the pod's answer`() {
     answer("/alice/_system/auth/grants/${b64(work)}/people/${b64("https://id.example/bob")}", 409, """{"inherited_from":["$notes"]}""")
     answer("/alice/_system/auth/grants/${b64(notes)}/services/${b64("svc:1")}", 412)

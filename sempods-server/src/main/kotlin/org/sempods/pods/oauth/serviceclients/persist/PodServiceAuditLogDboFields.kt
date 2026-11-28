@@ -11,4 +11,8 @@ internal object PodServiceAuditLogDboFields {
   const val path = "path"
   const val statusCode = "statusCode"
   const val expiresAt = "expiresAt"
+  const val grantRecipient = "grantRecipient"
+  const val grantContext = "grantContext"
+  const val grantsBefore = "grantsBefore"
+  const val grantsAfter = "grantsAfter"
 }

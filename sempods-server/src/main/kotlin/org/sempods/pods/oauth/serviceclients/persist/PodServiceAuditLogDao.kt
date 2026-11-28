@@ -9,8 +9,10 @@ import com.mongodb.client.model.Sorts
 import org.sempods.SempodsCollections
 import org.sempods.SempodsConfig
 import org.sempods.commons.mongo.getInstant
+import org.sempods.commons.mongo.getStringSet
 import org.sempods.commons.mongo.putInstant
 import org.sempods.commons.mongo.putNotNull
+import org.sempods.commons.mongo.putStrings
 import org.bson.Document
 import org.bson.types.ObjectId
 import java.time.temporal.ChronoUnit
@@ -159,6 +161,10 @@ class PodServiceAuditLogDao internal constructor(
       .putNotNull(PodServiceAuditLogDboFields.path, path)
       .putNotNull(PodServiceAuditLogDboFields.statusCode, statusCode)
       .putInstant(PodServiceAuditLogDboFields.expiresAt, expiresAt)
+      .putNotNull(PodServiceAuditLogDboFields.grantRecipient, grantChange?.recipient)
+      .putNotNull(PodServiceAuditLogDboFields.grantContext, grantChange?.context)
+      .putStrings(PodServiceAuditLogDboFields.grantsBefore, grantChange?.before.orEmpty())
+      .putStrings(PodServiceAuditLogDboFields.grantsAfter, grantChange?.after.orEmpty())
 
     private fun Document.toDbo(): PodServiceAuditLogDbo = PodServiceAuditLogDbo(
       id = getObjectId(PodServiceAuditLogDboFields.id),
@@ -173,13 +179,21 @@ class PodServiceAuditLogDao internal constructor(
       operation = getString(PodServiceAuditLogDboFields.operation),
       path = getString(PodServiceAuditLogDboFields.path),
       // The one-argument overload on purpose: `getInteger(key, 0)` returns a primitive, and it
-      // would turn "no status was known" into HTTP 0 — which is not an edge case here but every
-      // row in the collection, since nothing writes this field yet.
+      // would turn "no status was known" into HTTP 0, which every row written before the status
+      // was recorded is.
       statusCode = getInteger(PodServiceAuditLogDboFields.statusCode),
       // Null on every row written before the retention existed, and the reader has to say so:
       // those rows are the ones the TTL reaper cannot see, which is a fact about the collection
       // rather than a decoding detail.
       expiresAt = getInstant(PodServiceAuditLogDboFields.expiresAt),
+      grantChange = getString(PodServiceAuditLogDboFields.grantRecipient)?.let { recipient ->
+        AuditedGrantChange(
+          recipient = recipient,
+          context = getString(PodServiceAuditLogDboFields.grantContext) ?: return@let null,
+          before = getStringSet(PodServiceAuditLogDboFields.grantsBefore),
+          after = getStringSet(PodServiceAuditLogDboFields.grantsAfter),
+        )
+      },
     )
   }
 }

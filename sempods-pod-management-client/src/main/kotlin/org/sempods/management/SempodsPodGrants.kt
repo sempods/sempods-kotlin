@@ -1,16 +1,19 @@
 package org.sempods.management
 
 import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Request
 import org.sempods.client.SempodsExchange
+import org.sempods.client.SempodsPermission
 import org.sempods.client.SempodsResponse
 import org.sempods.client.SempodsSession
 import java.io.IOException
 import java.util.Base64
 
 /**
- * The grants held on each context of a pod, and the withdrawal of one direct grant — what an owner
- * console shows its owner. Only explicit grants are listed: a public context is readable by anyone,
+ * The grants held on each context of a pod, the withdrawal of one direct grant, and setting what a
+ * person holds on one — what an owner console shows its owner. Only explicit grants are listed: a public context is readable by anyone,
  * and withdrawing grants leaves that as it is. `sempods-server/docs/auth/service-clients.md`
  * §"Managing grants" has the pod's side.
  *
@@ -46,8 +49,9 @@ import java.util.Base64
  * | The pod answers | Means |
  * |---|---|
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
- * | `403` with `error="insufficient_scope"` | the token lacks `grants:manage`, or the service's authority ended with a change of owner |
- * | `404` | [holders]: no such context. A withdrawal answers `false` instead |
+ * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
+ * | `403` with `error="insufficient_scope"` | the token lacks `grants:manage`, the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
+ * | `404` | [holders], [setPerson]: no such context. A withdrawal answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
  * | `428` | [withdrawService] sent without a version; this client always sends one |
@@ -77,6 +81,27 @@ class SempodsPodGrants(
   /** The same answer with the body as the text the server sent, malformed or not. */
   @Throws(IOException::class)
   fun holdersJson(contextIri: String): SempodsResponse<String> = exchange.text(holdersRequest(contextIri), *ANSWERS)
+
+  /**
+   * Makes [permissions] [webId]'s direct grants on [contextIri], and answers their entry as [holders]
+   * lists it. A narrower set also ends what the apps acting for them no longer have behind them; a
+   * wider one reaches no app until the person delegates it. A grant inherited from an ancestor's
+   * `manage` stays as it is. To withdraw them all, [withdrawPerson].
+   *
+   * Sending it again sets the same grants. The pod checks no version here: two consoles setting the
+   * same person's grants on the same context at the same moment can leave both sets, and the next
+   * set replaces them.
+   */
+  @Throws(IOException::class)
+  fun setPerson(contextIri: String, webId: String, permissions: Set<SempodsPermission>): SempodsResponse<SempodsGrantPerson> {
+    require(permissions.isNotEmpty()) { "Name at least one permission; withdrawPerson withdraws them all." }
+    val body = permissions.sortedBy { it.ordinal }.joinToString(",", """{"permissions":[""", "]}") { "\"${it.value}\"" }
+    val request = session.newRequest("PUT", GRANTS, segment(contextIri, "context"), PEOPLE, segment(webId, "WebID"))
+      .header("Accept", APPLICATION_JSON)
+      .put(body.toRequestBody(APPLICATION_JSON.toMediaType()))
+      .build()
+    return exchange.text(request, *ANSWERS).map { GrantsJson.person(it) }
+  }
 
   /**
    * Withdraws [webId]'s direct grants on [contextIri], and with them the apps acting for that person

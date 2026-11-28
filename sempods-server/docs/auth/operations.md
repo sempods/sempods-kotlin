@@ -107,10 +107,9 @@ Pod access tokens carry no `aud` claim. A pod accepts every token it signed on a
 token an app obtained for the REST API also works at the pod's MCP endpoint. This is a
 [specification deviation](oauth.md#specification-deviations).
 
-Nothing over HTTP gives a person other than the owner a grant. An owner console lists and
-withdraws grants through [grant management](service-clients.md#managing-grants). Public-context
-visibility is held in the operational store, not in RDF. [User connections](connections.md) covers
-sign-out and refresh limits.
+An owner console lists, sets and withdraws people's grants through
+[grant management](service-clients.md#managing-grants). Public-context visibility is held in the
+operational store, not in RDF. [User connections](connections.md) covers sign-out and refresh limits.
 
 | OIDC leg | Deadline | Implementation |
 |---|---|---|
@@ -150,7 +149,9 @@ db.getCollection("oauth.serviceAuditLog").updateMany(
 
 Rows already older than that period become eligible for deletion by MongoDB's TTL index.
 The [audit row contract](../../src/main/kotlin/org/sempods/pods/oauth/serviceclients/persist/PodServiceAuditLogDbo.kt)
-describes stored fields and the currently unpopulated response status.
+describes the stored fields: each row has the answer's status, and a grant change also the person or
+client, the context and the grants before and after. Rows written before the status was recorded have
+none.
 
 ## Consent and grant updates
 

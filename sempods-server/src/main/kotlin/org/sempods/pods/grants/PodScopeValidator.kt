@@ -46,9 +46,9 @@ const val CONTEXTS_MANAGE_SCOPE = "contexts:manage"
 
 /**
  * OAuth scope literal for the owner's authority over the grants on each context: listing the people,
- * apps and services that hold grants there, and withdrawing a direct one. It reads no data and
- * gives none; withdrawing is all it changes. The third of
- * [PodScopeValidator.privilegedFeatureScopes].
+ * apps and services that hold grants there, withdrawing a direct one, and setting what a person
+ * holds there. It reads no data itself, but it can give a person access to the owner's data. The
+ * third of [PodScopeValidator.privilegedFeatureScopes].
  *
  * Granted only as part of a service client's lasting management authority
  * ([PodScopeValidator.serviceManagementScopes]). An authorization request may not ask for it
@@ -169,9 +169,10 @@ class PodScopeValidator {
      * advertises the part its modules serve as `sempods_service_management_scopes`, and offers none
      * without `:sempods-pod-management` (`org.sempods.pods.ServedModules`).
      *
-     * [GRANTS_MANAGE_SCOPE] belongs here because it only withdraws. A way to add grants would give
-     * data access to a person or a service, and would have to be asked the question
-     * [SERVICE_CLIENTS_MANAGE_SCOPE] was.
+     * [GRANTS_MANAGE_SCOPE] belongs here although it shares data: the owner's console exists to
+     * manage who reaches what, so its one lasting authority both withdraws and sets a person's
+     * grants (#424). It gives no app and no service anything, and setting needs the owner's approval
+     * under the text that says so (`PrivilegedAuthorityRows.GRANTS_CONSENT`).
      */
     val serviceManagementScopes: Set<String> = setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE)
 

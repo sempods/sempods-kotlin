@@ -50,6 +50,10 @@
     <div class="consent-header">
       <h1 th:if="${!held}">Let a service manage your pod?</h1>
       <h1 th:if="${held}">This service manages your pod</h1>
+      <p class="note" id="renewal" th:if="${held and renewable}">
+        You allowed it under an earlier text, which did not let it give anyone access. Allow it again
+        to let it do everything listed below.
+      </p>
       <p class="note" th:if="${!clientName.isEmpty()}">
         It calls itself <strong id="clientName" th:text="${clientName}">Owner Console</strong>.
         Any service can choose that name.
@@ -74,13 +78,14 @@
           <li>create contexts,</li>
           <li>delete contexts, with everything in them,</li>
         </th:block>
-        <li>see the grants people, apps and services hold on each context, and withdraw them.</li>
+        <li>see the grants people, apps and services hold on each context, and withdraw them,</li>
+        <li id="sharing">give people access to your contexts and change it: it can share your data with others.</li>
       </ul>
       <p class="note">
         Withdrawing grants does not change who can read a public context: anyone can.
       </p>
       <p class="note">
-        It reads none of your data. It loses this when you remove it or no longer own the pod.
+        It reads none of your data itself. It loses all of this when you remove it or no longer own the pod.
       </p>
       <p class="note" th:if="${!held}">
         If you did not just set up this service, or the identifier is not the one it showed you,
@@ -99,6 +104,7 @@
       <button type="submit" class="btn btn-secondary" id="cancelBtn" name="action" value="cancel"
               formnovalidate th:text="${held} ? 'Keep it' : 'Cancel'">Cancel</button>
       <button th:if="${!held}" type="submit" class="btn btn-primary" id="confirmBtn">Allow management</button>
+      <button th:if="${held and renewable}" type="submit" class="btn btn-primary" id="renewBtn">Allow again</button>
       <button th:if="${held}" type="submit" class="btn btn-danger" id="removeBtn" name="action" value="remove"
               formnovalidate>Remove service</button>
     </div>
