@@ -48,7 +48,7 @@ import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.api.pod.system.auth.buildProtectedResourceMetadata
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.ServedModules
 import org.sempods.pods.PodFacade
 import org.sempods.pods.mongo.persist.toPodId
 import jakarta.ws.rs.*
@@ -97,7 +97,7 @@ class McpEndpoint @Inject internal constructor(
   private val webIdUriDeriver: WebIdUriDeriver,
   private val podFacade: PodFacade,
   private val bearerRoutes: PodBearerRoutes,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
   private val config: SempodsConfig,
 ) : PodBaseEndpoint() {
 
@@ -363,7 +363,7 @@ class McpEndpoint @Inject internal constructor(
     return buildProtectedResourceMetadata(
       podDbo, config.apiBaseUrl,
       publicContextsCount = podFacade.getPublicContexts(podName = podDbo.name).size,
-      offered = contextManagement,
+      served = served,
     )
   }
 

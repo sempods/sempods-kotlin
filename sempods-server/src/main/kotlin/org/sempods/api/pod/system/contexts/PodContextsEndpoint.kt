@@ -7,7 +7,7 @@ import jakarta.ws.rs.container.ContainerRequestContext
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.google.inject.Inject
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.ServedModules
 import org.sempods.pods.contexts.persist.PodContextDbo
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.PodFacade
@@ -39,7 +39,7 @@ import org.sempods.pods.ResourceValidator
  * **Creating and deleting a context is not here.** That is the spec's optional `context-management`
  * module, served by `:sempods-context-management` on the same path through
  * [PodContextLifecycleRoutes]. Without it the catalogue reports no `manageableContext` and no
- * caller holds the registry authority below ([ContextManagementSupport]).
+ * caller holds the registry authority below ([ServedModules]).
  *
  * The catalogue shows a bearer carrying the owner's approved [CONTEXTS_MANAGE_SCOPE] every registered
  * context as `manage` alone ([holdsRegistryAuthority]).
@@ -64,7 +64,7 @@ class PodContextsEndpoint @Inject internal constructor(
   private val ownerAuthority: PodOwnerAuthority,
   private val podFacade: PodFacade,
   private val bearerRoutes: PodBearerRoutes,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
   private val config: SempodsConfig,
 ) : PodBaseEndpoint() {
 
@@ -99,7 +99,7 @@ class PodContextsEndpoint @Inject internal constructor(
     val dbo = podContextsDao.fetchByContextUri(podId = podId, contextUri = contextUri.toString())
       ?: throw ContextRegistryResponses.unknownContext()
 
-    val effective = contextManagement.shown(contextPermissionResolver.describeEffectivePermissions(
+    val effective = served.shown(contextPermissionResolver.describeEffectivePermissions(
       effectiveScopes = credentials.oauthScopes,
       rawScopes = credentials.oauthRawScopes,
       visibleContexts = credentials.restrictedContexts.orEmpty(),
@@ -132,7 +132,7 @@ class PodContextsEndpoint @Inject internal constructor(
     // Effective context permissions are resolved server-side per request from durable grants
     // through the shared resolver — the same logic MCP `list_contexts` uses — so REST and MCP
     // cannot drift.
-    val effective = contextManagement.shown(contextPermissionResolver.describeEffectivePermissions(
+    val effective = served.shown(contextPermissionResolver.describeEffectivePermissions(
       effectiveScopes = credentials.oauthScopes,
       rawScopes = credentials.oauthRawScopes,
       visibleContexts = credentials.restrictedContexts.orEmpty(),
@@ -163,7 +163,7 @@ class PodContextsEndpoint @Inject internal constructor(
    * which is all that bearer holds.
    */
   private fun holdsRegistryAuthority(pod: String, credentials: SempodsCredentials): Boolean {
-    if (!contextManagement.offered || CONTEXTS_MANAGE_SCOPE !in credentials.oauthScopes) return false
+    if (!served.contextLifecycle || CONTEXTS_MANAGE_SCOPE !in credentials.oauthScopes) return false
     return when (val check = ownerAuthority.check(bearerRoutes.hosted(bearerRoutes.fetchPodOrThrow(pod)), credentials, CONTEXTS_MANAGE_SCOPE)) {
       is PodOwnerAuthorityCheck.Standing -> true
       is PodOwnerAuthorityCheck.Refused ->

@@ -12,7 +12,8 @@ import com.google.inject.multibindings.Multibinder
 import com.google.inject.multibindings.OptionalBinder
 import org.sempods.api.pod.system.contexts.PodContextLifecycleRoutes
 import org.sempods.pods.contexts.ContextManagementInstalled
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.grants.PodManagementInstalled
+import org.sempods.pods.ServedModules
 import com.google.inject.name.Named
 import com.google.inject.name.Names
 import com.mongodb.client.MongoDatabase
@@ -219,12 +220,16 @@ class SempodsModule : BaseModule() {
     bind<BearerPodRequestAuthenticator>().asSingleton()
     bind<PodRequestAuthenticator>().to(BearerPodRequestAuthenticator::class.java)
     bind<PodBearerRoutes>().asSingleton()
-    // Whether context creation and deletion are served: `:sempods-context-management` sets the
-    // marker, and without it nothing here advertises a lifecycle (`ContextManagementSupport`). The
-    // helper its routes call is bound either way, like the dialog's creation, which is the core's.
+    // Which optional modules serve their routes: `:sempods-context-management` and
+    // `:sempods-pod-management` each set a marker, and without one nothing here advertises or grants
+    // what it serves (`ServedModules`). The checked operations their routes call are bound either
+    // way, like the dialog's context creation, which is the core's.
     OptionalBinder.newOptionalBinder(binder(), ContextManagementInstalled::class.java)
-    bind<ContextManagementSupport>().asSingleton()
+    OptionalBinder.newOptionalBinder(binder(), PodManagementInstalled::class.java)
+    bind<ServedModules>().asSingleton()
     bind<PodContextLifecycleRoutes>().asSingleton()
+    bind<PodGrantManagementRoutes>().asSingleton()
+    bind<PodServiceClientManagementRoutes>().asSingleton()
     // In-memory per process, so its budget is per replica — see the class for the key.
     bind<PodTokenRateLimiter>().asSingleton()
     bind<PodRegistrationRateLimiter>().asSingleton()
@@ -293,8 +298,6 @@ class SempodsModule : BaseModule() {
       // no registry method builds (`SPS-CTX-036`).
       ContextRegistryCacheFilter::class.java,
       PodAuthEndpoint::class.java,
-      PodServiceClientsEndpoint::class.java,
-      PodGrantsEndpoint::class.java,
       PodOAuthMetadataEndpoint::class.java,
       RootOAuthMetadataEndpoint::class.java,
       McpEndpoint::class.java,

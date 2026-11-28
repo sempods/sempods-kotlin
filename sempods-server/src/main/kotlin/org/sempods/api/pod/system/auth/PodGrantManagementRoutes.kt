@@ -1,19 +1,12 @@
 package org.sempods.api.pod.system.auth
 
 import com.google.inject.Inject
-import jakarta.ws.rs.DELETE
-import jakarta.ws.rs.GET
-import jakarta.ws.rs.HeaderParam
-import jakarta.ws.rs.Path
-import jakarta.ws.rs.PathParam
-import jakarta.ws.rs.Produces
 import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.container.ContainerRequestContext
-import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
-import org.sempods.api.PodBaseEndpoint
+import org.sempods.ExperimentalSempodsServerApi
 import org.sempods.api.PodBearerRoutes
 import org.sempods.commons.utils.UriEncodingUtil
 import org.sempods.pods.HostedPod
@@ -30,25 +23,24 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 /**
- * [PodGrantManagement] on the wire: who holds grants on each context, and the withdrawal of one
- * direct grant. Every route takes a bearer carrying [GRANTS_MANAGE_SCOPE]. Experimental and specific to
- * this implementation; what each route answers is `sempods-server/docs/auth/service-clients.md`
- * §"Managing grants".
+ * [PodGrantManagement] as the answers of `{pod}/_system/auth/grants`: who holds grants on each
+ * context, and the withdrawal of one direct grant. The routes are `:sempods-pod-management`'s; each
+ * method here reads the pod and the bearer, which must carry [GRANTS_MANAGE_SCOPE], runs the
+ * operation and words the answer, so a route cannot reach the operation without its checks. What
+ * each answers is `sempods-server/docs/auth/service-clients.md` §"Managing grants".
  *
- * Context IRIs, WebIDs and client identifiers are path segments in base64url without padding, as
- * on `_system/resources`: a WebID's slashes would not survive percent-encoding in a segment.
+ * Context IRIs, WebIDs and client identifiers arrive as path segments in base64url without padding,
+ * as on `_system/resources`: a WebID's slashes would not survive percent-encoding in a segment.
  */
-@Path("{pod}/_system/auth/grants")
-@Produces(MediaType.APPLICATION_JSON)
-class PodGrantsEndpoint @Inject constructor(
+@ExperimentalSempodsServerApi
+class PodGrantManagementRoutes @Inject internal constructor(
   private val management: PodGrantManagement,
   private val bearerRoutes: PodBearerRoutes,
   private val resolver: PodContextPermissionResolver,
-) : PodBaseEndpoint() {
+) {
 
   /** How many people, owner's apps and services reach each registered context. */
-  @GET
-  fun counts(@PathParam("pod") pod: String, @Context requestContext: ContainerRequestContext): Response =
+  fun counts(pod: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.counts(p, caller) }) { counts ->
       ok(mapOf("contexts" to counts.map {
         linkedMapOf("context_iri" to it.contextUri, "people" to it.people, "apps" to it.ownerApps, "services" to it.services)
@@ -56,12 +48,10 @@ class PodGrantsEndpoint @Inject constructor(
     }
 
   /** Who holds grants reaching one context, grouped. */
-  @GET
-  @Path("{context}")
   fun holders(
-    @PathParam("pod") pod: String,
-    @PathParam("context") context: String,
-    @Context requestContext: ContainerRequestContext,
+    pod: String,
+    context: String,
+    requestContext: ContainerRequestContext,
   ): Response = answer(pod, requestContext, { p, caller -> management.holders(p, caller, decode(context, "context")) }) { holders ->
     ok(linkedMapOf(
       "context_iri" to holders.contextUri,
@@ -88,25 +78,21 @@ class PodGrantsEndpoint @Inject constructor(
   }
 
   /** Withdraws a person's direct grants on the context, with the apps acting for them there. */
-  @DELETE
-  @Path("{context}/people/{webId}")
   fun withdrawPerson(
-    @PathParam("pod") pod: String,
-    @PathParam("context") context: String,
-    @PathParam("webId") webId: String,
-    @Context requestContext: ContainerRequestContext,
+    pod: String,
+    context: String,
+    webId: String,
+    requestContext: ContainerRequestContext,
   ): Response = answer(pod, requestContext, { p, caller ->
     management.withdrawPerson(p, caller, decode(context, "context"), decode(webId, "WebID"))
   }) { Response.noContent().build() }
 
   /** Withdraws one of the owner's own delegations on the context. */
-  @DELETE
-  @Path("{context}/apps/{clientId}")
   fun withdrawApp(
-    @PathParam("pod") pod: String,
-    @PathParam("context") context: String,
-    @PathParam("clientId") clientId: String,
-    @Context requestContext: ContainerRequestContext,
+    pod: String,
+    context: String,
+    clientId: String,
+    requestContext: ContainerRequestContext,
   ): Response = answer(pod, requestContext, { p, caller ->
     management.withdrawOwnerApp(p, caller, decode(context, "context"), decode(clientId, "client_id"))
   }) { Response.noContent().build() }
@@ -115,14 +101,12 @@ class PodGrantsEndpoint @Inject constructor(
    * Withdraws a service's direct grants on the context, at the grants version `If-Match` names —
    * the `grants_version` of the listing, or the `ETag` of `GET …/service-clients/{clientId}`.
    */
-  @DELETE
-  @Path("{context}/services/{clientId}")
   fun withdrawService(
-    @PathParam("pod") pod: String,
-    @PathParam("context") context: String,
-    @PathParam("clientId") clientId: String,
-    @HeaderParam(HttpHeaders.IF_MATCH) ifMatch: String?,
-    @Context requestContext: ContainerRequestContext,
+    pod: String,
+    context: String,
+    clientId: String,
+    ifMatch: String?,
+    requestContext: ContainerRequestContext,
   ): Response {
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
     val caller = bearerRoutes.requireBearerOrThrow(podDbo, requestContext)

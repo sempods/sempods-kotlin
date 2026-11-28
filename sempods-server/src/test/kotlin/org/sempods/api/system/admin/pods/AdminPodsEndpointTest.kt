@@ -10,6 +10,7 @@ import org.sempods.SempodsFacade
 import org.sempods.admin.AdminAuthorization
 import org.sempods.admin.AdminAuthorizer
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.pods.ServedModules
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import kotlin.test.assertEquals
@@ -35,6 +36,7 @@ class AdminPodsEndpointTest {
     webIdUriDeriver = webIdUriDeriver,
     podServiceClientProvisioning = mockk(),
     sempodsUriBuilder = mockk(),
+    served = ServedModules(contextLifecycle = true, podManagement = true),
     adminAuthorizer = object : AdminAuthorizer {
       override fun authorize(authorizationHeader: String?) = AdminAuthorization.Authorized("admin")
     },

@@ -42,7 +42,8 @@ holding the [authority to manage it](auth/service-clients.md#managing-a-pod-as-a
 owner, with no consent screen; `managementClientName` is what the owner sees it called. A value that
 is not a `did:web` a route can name is a `400`: a blank one, or one with a port, `/` or another
 character outside letters, digits, `.`, `-` and `_` in a segment. Development accepts a loopback one
-with a port, as [registration does](auth/service-clients.md#didweb-services).
+with a port, as [registration does](auth/service-clients.md#didweb-services). A deployment without
+the authority answers the member `400` and creates no pod.
 
 The management service is written before the pod, so a pod exists only with it. A creation that
 fails before the pod is written leaves none, and a retry starts afresh. A call whose answer is

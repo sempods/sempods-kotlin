@@ -44,6 +44,7 @@ val publishedModules = listOf(
   "sempods-media",
   "sempods-media-s3",
   "sempods-model",
+  "sempods-pod-management",
   "sempods-pod-management-client",
   "sempods-server",
 )

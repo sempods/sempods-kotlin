@@ -27,6 +27,10 @@ dependencies {
   // serves it; one that leaves it out serves the registry's reads alone.
   implementation(project(":sempods-context-management"))
 
+  // The owner's grant and service-client administration, and a service's lasting authority to
+  // manage a pod. This deployment serves it; one that leaves it out offers none of them.
+  implementation(project(":sempods-pod-management"))
+
   // implementation libs
   // `SempodsServerStarter` builds and starts the Jetty `Server` itself; Jersey rides on that
   // connector without this composition naming a Jersey type. `:sempods-commons-jaxrs` is absent because

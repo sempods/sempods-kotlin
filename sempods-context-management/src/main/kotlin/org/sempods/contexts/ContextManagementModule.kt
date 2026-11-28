@@ -9,7 +9,7 @@ import org.sempods.pods.contexts.ContextManagementInstalled
 /**
  * Installs context creation and deletion beside `SempodsModule`: the routes, and the marker that
  * tells the server it serves them, so it advertises `contexts:manage` and reports
- * `manageableContext` (`ContextManagementSupport`). A composition without this module serves the
+ * `manageableContext` (`ServedModules`). A composition without this module serves the
  * registry's reads alone.
  *
  * The routes go on the connector `SempodsModule` serves the pods on (`SempodsModule.config`), so the

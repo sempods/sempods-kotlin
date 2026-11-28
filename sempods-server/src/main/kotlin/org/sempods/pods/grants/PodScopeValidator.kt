@@ -156,7 +156,8 @@ class PodScopeValidator {
     /**
      * The privileged scopes an authorization request may ask for, each on a consent screen of its
      * own. [GRANTS_MANAGE_SCOPE] is not among them: it reaches a program only inside a service's
-     * management authority, and `/authorize` refuses a request naming it.
+     * management authority, and `/authorize` refuses a request naming it. Each needs its module
+     * installed besides (`org.sempods.pods.ServedModules`).
      */
     val requestablePrivilegedScopes: Set<String> = privilegedFeatureScopes - GRANTS_MANAGE_SCOPE
 
@@ -164,8 +165,9 @@ class PodScopeValidator {
      * What a service client's lasting management authority covers: the scopes its
      * `client_credentials` token carries while the authority stands
      * ([org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority]). Never
-     * [SERVICE_CLIENTS_MANAGE_SCOPE], which can create a service that reaches data. The pod
-     * advertises this set as `sempods_service_management_scopes`.
+     * [SERVICE_CLIENTS_MANAGE_SCOPE], which can create a service that reaches data. A pod
+     * advertises the part its modules serve as `sempods_service_management_scopes`, and offers none
+     * without `:sempods-pod-management` (`org.sempods.pods.ServedModules`).
      *
      * [GRANTS_MANAGE_SCOPE] belongs here because it only withdraws. A way to add grants would give
      * data access to a person or a service, and would have to be asked the question

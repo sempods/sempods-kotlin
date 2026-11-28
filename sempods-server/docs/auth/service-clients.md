@@ -176,7 +176,7 @@ the owner grants once. For Alice's pod and the console `did:web:console.example`
 |---|---|---|
 | 1. Register | [As a `did:web` service](#didweb-services) | A provisional registration with no grants |
 | 2. Ask Alice | `GET /_system/auth/service-consent?client_id=did%3Aweb%3Aconsole.example&state=…&authority=manage` | The page names the authority and has no contexts to tick. Confirming grants it and activates the registration. |
-| 3. Get a token | `POST /_system/auth/token` with Client Credentials, no `scope` | The token carries `contexts:manage grants:manage`; `grants:manage` alone on a pod that serves no [context management](oauth.md#managing-contexts) |
+| 3. Get a token | `POST /_system/auth/token` with Client Credentials, no `scope` | The token carries `contexts:manage grants:manage`; `grants:manage` alone where Alice approved it on a pod that serves no [context management](oauth.md#managing-contexts) |
 | 4. Manage contexts | `GET`, `PUT` and `DELETE /_system/contexts…` | As with [`contexts:manage`](oauth.md#managing-contexts): every context shows as `manage` alone |
 | 5. Manage grants | `GET` and `DELETE /_system/auth/grants…` | [The grants on each context](#managing-grants), and withdrawing a direct one |
 
@@ -184,7 +184,16 @@ Only a service registered at the pod, `svc:` or `did:web`, is offered it; for an
 one the page answers `403`. A host can set it up instead when it
 [creates the pod](../host-provisioning.md#creating-a-pod).
 The pod advertises the scopes the authority carries as `sempods_service_management_scopes` in its
-authorization-server metadata. A pod without the member does not offer it.
+authorization-server metadata. The registration records the scopes the page listed when Alice
+confirmed, and a token carries those the pod still serves: context management installed later adds
+nothing to an authority granted without it.
+
+This authority, [Managing grants](#managing-grants) and [Managing service clients](#managing-service-clients)
+are the [`:sempods-pod-management`](../../../sempods-pod-management/README.md) module's. The sempods
+deployment installs it. A pod without it has no `sempods_service_management_scopes` member and no
+such routes. It refuses `authority=manage` with a `400` page and a host's `managementClient` with a
+`400`, and `service-clients:manage` with `invalid_scope` at `/authorize` and with `403` at
+`/register`. A service that held the authority gets no token.
 
 The authority reaches no data: while the service holds it, none of its tokens reads a context,
 including one the service was granted otherwise and a token it obtained before the owner granted it. `service-clients:manage` is never part of it, because that can create data access.

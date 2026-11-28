@@ -3,12 +3,12 @@ package org.sempods.pods.oauth.flows
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.pods.HostedPod
+import org.sempods.pods.ServedModules
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.PodManagementAuthorityStore
 import org.sempods.pods.oauth.PrivilegedAuthority
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
-import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
 
@@ -23,13 +23,18 @@ import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
  * URI may not name the owner where that set does.
  *
  * A service client's token is the other way in: the authority is the one its registration holds
- * ([ServiceManagementAuthority]), lasting until the registration goes, and reaches only
- * [PodScopeValidator.serviceManagementScopes]. Its owner check is the same.
+ * ([ServiceManagementAuthority]), lasting until the registration goes, and reaches only the scopes
+ * the owner approved for it that this deployment still serves ([ServedModules.managementScopes]).
+ * Its owner check is the same.
+ *
+ * A scope no installed module serves holds no authority, whatever a token carries: a token issued
+ * before the deployment dropped a module is refused like one that never carried it.
  */
 class PodOwnerAuthority @Inject internal constructor(
   private val authorities: PodManagementAuthorityStore,
   private val podGrantsFacade: PodGrantsFacade,
   private val serviceClients: PodServiceClientStore,
+  private val served: ServedModules,
 ) {
 
   /**
@@ -44,6 +49,9 @@ class PodOwnerAuthority @Inject internal constructor(
     scope: String,
     consent: Int = PrivilegedAuthorityRows.FIRST_CONSENT,
   ): PodOwnerAuthorityCheck {
+    if (scope !in served.servedPrivilegedScopes) {
+      return PodOwnerAuthorityCheck.Refused(PodOwnerAuthorityRefusal.NOT_SERVED)
+    }
     if (scope !in caller.oauthScopes) {
       return PodOwnerAuthorityCheck.Refused(PodOwnerAuthorityRefusal.SCOPE_REQUIRED)
     }
@@ -69,11 +77,11 @@ class PodOwnerAuthority @Inject internal constructor(
    * once removed, and an earlier token holds nothing of the new registration.
    */
   private fun serviceAuthority(pod: HostedPod, caller: SempodsCredentials, scope: String): PrivilegedAuthority? {
-    if (scope !in PodScopeValidator.serviceManagementScopes) return null
     val clientId = caller.oauthClientId ?: return null
     val management = serviceClients.find(pod.id, clientId)
       ?.takeIf { it.id.value == caller.serviceRegistrationId }
       ?.management ?: return null
+    if (scope !in served.managementScopes(management.scopes)) return null
     return PrivilegedAuthority(
       pod = pod.id,
       clientId = clientId,
@@ -101,6 +109,9 @@ internal sealed interface PodOwnerAuthorityCheck {
 
 /** Why a bearer holds no owner authority. */
 internal enum class PodOwnerAuthorityRefusal {
+
+  /** No module this deployment installs serves the scope ([ServedModules]). */
+  NOT_SERVED,
 
   /** The bearer does not carry the scope asked for. */
   SCOPE_REQUIRED,

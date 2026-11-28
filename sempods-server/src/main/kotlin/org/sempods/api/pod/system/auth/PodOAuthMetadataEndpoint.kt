@@ -5,7 +5,7 @@ import org.sempods.api.PodBaseEndpoint
 import org.sempods.SempodsConfig
 import com.google.inject.Inject
 import org.sempods.pods.PodFacade
-import org.sempods.pods.contexts.ContextManagementSupport
+import org.sempods.pods.ServedModules
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.oauth.didweb.DidWebClientAuthentication
 import jakarta.ws.rs.GET
@@ -54,7 +54,7 @@ import jakarta.ws.rs.core.Response
 class PodOAuthMetadataEndpoint @Inject internal constructor(
   private val podFacade: PodFacade,
   private val bearerRoutes: PodBearerRoutes,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
   private val config: SempodsConfig,
 ) : PodBaseEndpoint() {
 
@@ -66,7 +66,7 @@ class PodOAuthMetadataEndpoint @Inject internal constructor(
     return buildProtectedResourceMetadata(
       podDbo, config.apiBaseUrl,
       publicContextsCount = podFacade.getPublicContexts(podName = podDbo.name).size,
-      offered = contextManagement,
+      served = served,
     )
   }
 
@@ -74,7 +74,7 @@ class PodOAuthMetadataEndpoint @Inject internal constructor(
   @Path(".well-known/oauth-authorization-server")
   @Produces(MediaType.APPLICATION_JSON)
   fun authorizationServerMetadata(@PathParam("pod") pod: String): Response =
-    buildAuthorizationServerMetadata(bearerRoutes.fetchPodOrThrow(pod), config.apiBaseUrl, contextManagement)
+    buildAuthorizationServerMetadata(bearerRoutes.fetchPodOrThrow(pod), config.apiBaseUrl, served)
 }
 
 /**
@@ -86,7 +86,7 @@ class PodOAuthMetadataEndpoint @Inject internal constructor(
 class RootOAuthMetadataEndpoint @Inject internal constructor(
   private val podFacade: PodFacade,
   private val bearerRoutes: PodBearerRoutes,
-  private val contextManagement: ContextManagementSupport,
+  private val served: ServedModules,
   private val config: SempodsConfig,
 ) : PodBaseEndpoint() {
 
@@ -94,7 +94,7 @@ class RootOAuthMetadataEndpoint @Inject internal constructor(
   @Path("oauth-authorization-server/{pod}")
   @Produces(MediaType.APPLICATION_JSON)
   fun authorizationServerMetadataForPod(@PathParam("pod") pod: String): Response =
-    buildAuthorizationServerMetadata(bearerRoutes.fetchPodOrThrow(pod), config.apiBaseUrl, contextManagement)
+    buildAuthorizationServerMetadata(bearerRoutes.fetchPodOrThrow(pod), config.apiBaseUrl, served)
 
   @GET
   @Path("oauth-protected-resource/{pod}")
@@ -104,7 +104,7 @@ class RootOAuthMetadataEndpoint @Inject internal constructor(
     return buildProtectedResourceMetadata(
       podDbo, config.apiBaseUrl,
       publicContextsCount = podFacade.getPublicContexts(podName = podDbo.name).size,
-      offered = contextManagement,
+      served = served,
     )
   }
 
@@ -121,7 +121,7 @@ class RootOAuthMetadataEndpoint @Inject internal constructor(
     return buildProtectedResourceMetadata(
       podDbo, config.apiBaseUrl,
       publicContextsCount = podFacade.getPublicContexts(podName = podDbo.name).size,
-      offered = contextManagement,
+      served = served,
     )
   }
 }
@@ -130,7 +130,7 @@ internal fun buildProtectedResourceMetadata(
   pod: PodDbo,
   apiBaseUrl: String,
   publicContextsCount: Int,
-  offered: ContextManagementSupport,
+  served: ServedModules,
 ): Response {
   val podBaseUrl = "$apiBaseUrl${pod.name}"
   // sempods extensions on top of RFC 9728 §3: optional `name` and always-present
@@ -141,7 +141,7 @@ internal fun buildProtectedResourceMetadata(
     "resource" to podBaseUrl,
     "authorization_servers" to listOf(podBaseUrl),
     "bearer_methods_supported" to listOf("header"),
-    "scopes_supported" to offered.scopesSupported,
+    "scopes_supported" to served.scopesSupported,
     "public_contexts" to publicContextsCount,
   )
   pod.displayName?.takeIf { it.isNotBlank() }?.let { body["name"] = it }
@@ -151,7 +151,7 @@ internal fun buildProtectedResourceMetadata(
 internal fun buildAuthorizationServerMetadata(
   pod: PodDbo,
   apiBaseUrl: String,
-  offered: ContextManagementSupport,
+  served: ServedModules,
 ): Response {
   val issuer = "$apiBaseUrl${pod.name}"
   val endpoints = "$issuer/_system/auth"
@@ -169,7 +169,7 @@ internal fun buildAuthorizationServerMetadata(
     // honestly. A service authenticates with `client_secret_basic`, or with `private_key_jwt` where
     // it registered under a `did:web` identifier.
     "grant_types_supported" to listOf("authorization_code", "refresh_token", "client_credentials"),
-    "scopes_supported" to offered.scopesSupported,
+    "scopes_supported" to served.scopesSupported,
     "code_challenge_methods_supported" to listOf("S256"),
     "token_endpoint_auth_methods_supported" to listOf("none", "client_secret_basic", "private_key_jwt"),
     // RFC 8414 §2: the algorithms a `private_key_jwt` assertion may be signed with.
@@ -180,9 +180,12 @@ internal fun buildAuthorizationServerMetadata(
     // A sempods extension member (RFC 8414 §2 allows them): where a registered service sends the
     // owner to decide its access. `sempods-server/docs/auth/service-clients.md` §"Consent".
     "sempods_service_consent_endpoint" to "$endpoints/service-consent",
-    // Another: the scopes a service client's lasting management authority puts in its tokens,
-    // granted at that endpoint with `authority=manage`. A pod without it offers no such authority.
-    "sempods_service_management_scopes" to offered.serviceManagementScopes.sorted(),
   )
+  // Another: the scopes a service client's lasting management authority puts in its tokens,
+  // granted at that endpoint with `authority=manage`. A pod without the member offers no such
+  // authority, which is a pod without `:sempods-pod-management`.
+  if (served.serviceManagementScopes.isNotEmpty()) {
+    body["sempods_service_management_scopes"] = served.serviceManagementScopes.sorted()
+  }
   return Response.ok(body).build()
 }

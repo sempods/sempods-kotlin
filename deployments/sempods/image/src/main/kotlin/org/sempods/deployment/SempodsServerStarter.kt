@@ -1,6 +1,7 @@
 package org.sempods.deployment
 
 import org.sempods.contexts.ContextManagementModule
+import org.sempods.pods.management.PodManagementModule
 import com.google.inject.Guice
 import org.sempods.commons.config.Env
 import org.sempods.commons.logging.LoggingCtx
@@ -35,12 +36,14 @@ object SempodsServerStarter {
       val injector = try {
         // The optional modules are installed here, because `SempodsModule` cannot name them:
         // the media store a deployment selects may live in a sibling module (`SempodsMediaModule`),
-        // and context creation and deletion is one (`ContextManagementModule`). The composition is
+        // and context creation and deletion (`ContextManagementModule`) and the owner's grant
+        // administration (`PodManagementModule`) are one each. The composition is
         // the only place that holds them all, so it is the only place that can choose.
         Guice.createInjector(
           SempodsModule(),
           SempodsMediaModule,
           ContextManagementModule,
+          PodManagementModule,
         )
       } catch (e: Throwable) {
         // Exit rather than let the exception escape `main` — see `BackendStarter` for the failure

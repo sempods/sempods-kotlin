@@ -14,6 +14,7 @@ import org.sempods.commons.okhttp.TestHttpRequest
 import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.commons.net.UrlUtil
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
@@ -217,7 +218,7 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
     assertFalse("management_granted_at" in listed, "the owner's tool registers it without the management authority")
     val podId = checkNotNull(owned.pod.id).toPodId()
     val registration = checkNotNull(serviceClientStore.find(podId, service.did))
-    assertTrue(serviceClientStore.grantManagement(podId, service.did, registration.id, owned.webId, setOf(owned.webId)))
+    assertTrue(serviceClientStore.grantManagement(podId, service.did, registration.id, owned.webId, setOf(owned.webId), setOf(GRANTS_MANAGE_SCOPE)))
     assertNotNull(listServiceClients(owned, manager).single { it["client_id"] == service.did }["management_granted_at"])
     val before = read(owned, manager, service.did)
     assertEquals(200, replaceGrants(owned, manager, service.did, """["$notes#read"]""", ifMatch = before.tag).statusCode)
