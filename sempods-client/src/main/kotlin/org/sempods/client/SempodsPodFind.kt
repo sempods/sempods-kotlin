@@ -30,7 +30,7 @@ import java.io.IOException
  * **A find is sent once more after a connection lost before an answer** ([SempodsRepeatable]),
  * because searching again changes nothing.
  *
- * **Every answer but `200` is a [SempodsStatusException]** — a blank text or a malformed member `400`,
+ * **Every answer but `200` is a [SempodsStatusException]** — a malformed member `400`,
  * a refused credential `401`, an unknown pod `404`, a format the pod does not produce `406` — and its
  * message quotes neither the text nor the selection. **A body is read into memory, up to 16 MiB**; a
  * larger one is a [SempodsDecodingException].

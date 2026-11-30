@@ -21,9 +21,9 @@ import java.net.URI
  *   set onto its own index.
  * @property contextFilter the optional caller-requested **downscope** within [visibleContexts]
  *   (`null` = no downscope → search pod-wide inside the ceiling). It is always already intersected
- *   with the readable set by the endpoint (`requested ∩ readable`, unknown/unreadable contexts
- *   silently dropped — `SPS-CRUD-015`), so it can be empty ("everything the
- *   caller asked for is unreadable/unknown" → empty result) and can never exceed the ceiling.
+ *   with the readable set by the endpoint (`requested ∩ readable`, unreadable or malformed contexts
+ *   silently dropped — `SPS-CRUD-015`; an unregistered context stays and holds nothing), so it can
+ *   be empty ("everything the caller asked for is unreadable" → empty result) and can never exceed the ceiling.
  *   Kept separate from [visibleContexts] because a search/vector adapter needs the explicit filter
  *   to set as a concrete `context IN (…)` index clause, and conflating the two would erase the
  *   distinction between the security ceiling and a functional narrowing.

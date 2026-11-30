@@ -122,16 +122,17 @@ its routes unregistered. See [AI providers](docs/ai-layer.md#providers-ist) for 
 
 ## Using it as a library
 
-Start with the [client guide](sempods-client/README.md) for the 0.2 API, module selection and
-examples. [Migration from 0.1](docs/migration/0.2.md) covers the breaking changes.
+Start with the [client guide](sempods-client/README.md) for the client API, module selection and
+examples. [Migration from 0.1](docs/migration/0.2.md) and [from 0.2](docs/migration/0.3.md) cover
+the breaking changes.
 
-The libraries are on Maven Central; the current release is `0.2.0`. One version covers the whole
+The libraries are on Maven Central; the current release is `0.3.0`. One version covers the whole
 repository, so pin the platform and let the modules carry no version of their own:
 
 <!-- doc-example: illustrative; release coordinates, BOM and dependency declarations checked against publishing configuration -->
 ```kotlin
 dependencies {
-  implementation(platform("org.sempods:sempods-bom:0.2.0"))
+  implementation(platform("org.sempods:sempods-bom:0.3.0"))
 
   implementation("org.sempods:sempods-client")
 }
