@@ -175,5 +175,21 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
   compilerOptions.optIn.add("org.sempods.ExperimentalSempodsServerApi")
 }
 
+// The core composition, a pod without either optional module, in a test JVM of its own: one
+// injector per JVM, and the classes tagged for it. `docs/testing.md` §"Composition".
+val testCore = tasks.register<Test>("testCore") {
+  description = "Runs the tests of a pod without the optional modules."
+  group = "verification"
+  testClassesDirs = sourceSets.test.get().output.classesDirs
+  classpath = sourceSets.test.get().runtimeClasspath
+  useJUnitPlatform { includeTags("core-composition") }
+  environment("SEMPODS_TEST_WITHOUT_MODULES", "context-management,pod-management")
+}
+
+tasks.test {
+  useJUnitPlatform { excludeTags("core-composition") }
+  dependsOn(testCore)
+}
+
 // What the `serverInfo` test compares against — the build's own value, not the resource it reads.
-tasks.test { systemProperty("sempods.version", project.version.toString()) }
+tasks.withType<Test>().configureEach { systemProperty("sempods.version", project.version.toString()) }

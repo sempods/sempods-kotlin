@@ -47,6 +47,14 @@ Two consequences worth knowing, and both are about the two Guice suites:
   that filled it — see the cache warning under "Stubbing an external API", which is the shape it
   usually takes.
 
+**A pod without the optional modules runs in a test JVM of its own.** The pod server's suite
+installs `:sempods-context-management` and `:sempods-pod-management`, as the sempods deployment
+does. `:sempods-server:testCore` builds the same injector without them
+(`SEMPODS_TEST_WITHOUT_MODULES`), on a port and a database of its own, and runs the classes that
+extend `SempodsCoreIntegrationTest`; `test` leaves those out and depends on it, so `./gradlew test`
+runs both. A test that compares two compositions, such as an authority approved under one and used
+under the other, builds the flow below HTTP with another `ServedModules`.
+
 ## Seeding a pod
 
 **There is one way into a pod, and a test takes it too.** The suite seeds over HTTP against the

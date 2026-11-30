@@ -18,10 +18,10 @@ import kotlin.test.assertTrue
 /**
  * What a pod offers with each combination of the context-management and pod-management modules.
  *
- * The suite's HTTP server runs the sempods composition, which installs both, so the other three
- * combinations are pinned here, below the HTTP surface: the scopes a request may name, what a
- * service's management authority carries, the two metadata documents, and the permissions every
- * registry representation reports.
+ * All four, as [ServedModules] derives them: the scopes a request may name, what a service's
+ * management authority carries, the two metadata documents, and the permissions every registry
+ * representation reports. Over HTTP the suite runs both modules, and `testCore` neither
+ * (`PodCoreCompositionHttpTest`); a pod with exactly one of them is pinned here alone.
  */
 class ServedModulesTest {
 

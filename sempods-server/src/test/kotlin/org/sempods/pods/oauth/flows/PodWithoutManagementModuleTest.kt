@@ -2,27 +2,20 @@ package org.sempods.pods.oauth.flows
 
 import com.google.inject.Inject
 import com.nimbusds.jwt.SignedJWT
-import jakarta.ws.rs.WebApplicationException
 import org.junit.jupiter.api.Test
-import org.sempods.SempodsFacade
 import org.sempods.SempodsIntegrationTest
-import org.sempods.admin.AdminAuthorization
-import org.sempods.admin.AdminAuthorizer
 import org.sempods.api.pod.system.auth.DidWebService
 import org.sempods.api.pod.system.auth.DidWebServiceFixture
-import org.sempods.api.system.admin.pods.AdminPodsEndpoint
 import org.sempods.auth.ConsentTransactionStore
 import org.sempods.auth.core.AuthorizationCodeStore
 import org.sempods.auth.core.OAuthErrorCode
 import org.sempods.commons.identity.WebIdUriDeriver
-import org.sempods.pods.PodFacade
 import org.sempods.pods.ServedModules
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SempodsCredentials
-import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.oauth.DynamicClientStore
 import org.sempods.pods.oauth.PodConsentDecisionStore
@@ -34,19 +27,16 @@ import org.sempods.pods.oauth.PodTokenIssuer
 import org.sempods.pods.oauth.didweb.DidWebClientAuthentication
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
-import org.sempods.SempodsUriBuilder
 import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
 /**
- * A pod without `:sempods-pod-management`, and the authority it no longer offers.
- *
- * The suite's server installs the module, so each flow is built here from the suite's own parts with
- * another [ServedModules]: the token a service holding the authority gets, the owner authority a
- * bearer holds, the service consent's `authority=manage` and what it records, and the host's
- * `managementClient`. The
- * HTTP surface with the module is `ServiceManagementAuthorityHttpTest`.
+ * A pod without `:sempods-pod-management`, beside one with it: what a service's authority carries
+ * as the composition changes, a context grant that does not keep it, the owner authority a bearer
+ * holds, and what the management page lists and records. Each flow is built from the suite's own
+ * parts with another [ServedModules]. A pod without either module is `PodCoreCompositionHttpTest`,
+ * over HTTP; with both, `ServiceManagementAuthorityHttpTest`.
  */
 class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
 
@@ -66,17 +56,6 @@ class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
   private val contextsOnly = ServedModules(contextLifecycle = true, podManagement = false)
 
   // ── The service's token ────────────────────────────────────────────────────
-
-  @Test
-  fun `without the module a service holding the authority gets no token`() {
-    val (pod, service) = managed(approved = setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE))
-
-    val result = token(contextsOnly, pod, service)
-
-    val refused = assertIs<PodTokenResult.Refused>(result)
-    assertEquals(OAuthErrorCode.INVALID_SCOPE, refused.code)
-    assertEquals("this pod no longer serves the authority to manage it that this client holds", refused.description)
-  }
 
   @Test
   fun `without the module a service holding the authority and a context grant gets no token either`() {
@@ -137,16 +116,6 @@ class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
   // ── Where the authority is granted ─────────────────────────────────────────
 
   @Test
-  fun `without the module the service consent does not offer the authority`() {
-    val (pod, service) = managed(approved = setOf(GRANTS_MANAGE_SCOPE))
-    val request = PodServiceConsentRequest(clientId = service.did, redirectUri = null, state = "s-1", authority = "manage")
-
-    val result = serviceConsent(contextsOnly).open(pod.hosted, request, session = null)
-
-    assertEquals(PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY), result)
-  }
-
-  @Test
   fun `a held authority's page lists what it carries, not what the pod could grant now`() {
     val (pod, service) = managed(approved = setOf(GRANTS_MANAGE_SCOPE))
 
@@ -171,22 +140,6 @@ class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
 
     assertIs<PodServiceConsentResult.Answered>(confirmed)
     assertEquals(setOf(GRANTS_MANAGE_SCOPE), serviceClients.find(pod.hosted.id, service.did)?.management?.scopes)
-  }
-
-  @Test
-  fun `without the module the host cannot provision a management client, and no pod is created`() {
-    val name = "pod-${Instant.now().toEpochMilli()}"
-    val owner = webIdUriDeriver.deriveFromEmail("${name}@test.com")
-    val body = """{"ownerWebId":"$owner","managementClient":"did:web:console.example"}"""
-
-    val status = try {
-      adminPods(contextsOnly).createPod(authorization = "Bearer admin", pod = name, body = body).status
-    } catch (e: WebApplicationException) {
-      e.response.status
-    }
-
-    assertEquals(400, status)
-    assertEquals(null, injector.getInstance(PodDao::class.java).fetchByName(name))
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -254,18 +207,5 @@ class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
     signIn = injector.getInstance(PodSignIn::class.java),
     podSignOut = injector.getInstance(PodSignOut::class.java),
     served = served,
-  )
-
-  private fun adminPods(served: ServedModules) = AdminPodsEndpoint(
-    sempodsFacade = injector.getInstance(SempodsFacade::class.java),
-    podDao = injector.getInstance(PodDao::class.java),
-    podFacade = injector.getInstance(PodFacade::class.java),
-    webIdUriDeriver = webIdUriDeriver,
-    podServiceClientProvisioning = injector.getInstance(PodServiceClientProvisioning::class.java),
-    sempodsUriBuilder = injector.getInstance(SempodsUriBuilder::class.java),
-    served = served,
-    adminAuthorizer = object : AdminAuthorizer {
-      override fun authorize(authorizationHeader: String?) = AdminAuthorization.Authorized("admin")
-    },
   )
 }

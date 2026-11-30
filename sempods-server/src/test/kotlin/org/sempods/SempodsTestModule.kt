@@ -85,11 +85,11 @@ data class SempodsTestModule(
 
     bindMediaForTests()
 
-    // As the sempods deployment installs them (`SempodsServerStarter`): the suite's lifecycle and
-    // management tests run against the modules, and what a pod without them answers is pinned below
-    // the HTTP surface.
-    install(ContextManagementModule)
-    install(PodManagementModule)
+    // As the sempods deployment installs them (`SempodsServerStarter`), unless the test JVM leaves
+    // them out: `testCore` runs the pod without them (`SempodsCoreIntegrationTest`).
+    val without = withoutModules()
+    if (CONTEXT_MANAGEMENT !in without) install(ContextManagementModule)
+    if (POD_MANAGEMENT !in without) install(PodManagementModule)
 
     // DID documents from memory, under portless identifiers a path segment can carry — see
     // `DidWebServiceFixture`. The HTTP fetch and its guard are tested on their own.
@@ -160,6 +160,17 @@ data class SempodsTestModule(
      * of allocating the production default's 25 MiB just to be refused.
      */
     internal const val TEST_MAX_UPLOAD_BYTES: Long = 4096
+
+    internal const val CONTEXT_MANAGEMENT = "context-management"
+    internal const val POD_MANAGEMENT = "pod-management"
+
+    /** The optional modules `SEMPODS_TEST_WITHOUT_MODULES` names, comma-separated; a name it does not know fails. */
+    internal fun withoutModules(): Set<String> {
+      val named = System.getenv("SEMPODS_TEST_WITHOUT_MODULES").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet()
+      val unknown = named - setOf(CONTEXT_MANAGEMENT, POD_MANAGEMENT)
+      require(unknown.isEmpty()) { "SEMPODS_TEST_WITHOUT_MODULES names no optional module: $unknown" }
+      return named
+    }
   }
 
   /**
