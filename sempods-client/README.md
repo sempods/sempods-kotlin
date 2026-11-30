@@ -1,6 +1,6 @@
 # JVM pod client
 
-[Repository documentation](../docs/README.md) · [OAuth overview](../docs/auth/README.md) · [Migration from 0.1](../docs/migration/0.2.md)
+[Repository documentation](../docs/README.md) · [OAuth overview](../docs/auth/README.md) · [Migration from 0.1](../docs/migration/0.2.md) · [from 0.2](../docs/migration/0.3.md)
 
 Use the client to read and write a remote pod from Kotlin or Java. You supply a pod URL and,
 for private data, a credential. Endpoint groups handle the HTTP paths and return status, headers
@@ -21,7 +21,7 @@ Use one BOM version for all modules:
 <!-- doc-example: illustrative; dependency coordinates checked against gradle.properties and settings.gradle.kts -->
 ```kotlin
 dependencies {
-  implementation(platform("org.sempods:sempods-bom:0.2.0"))
+  implementation(platform("org.sempods:sempods-bom:0.3.0"))
   implementation("org.sempods:sempods-client")
 }
 ```

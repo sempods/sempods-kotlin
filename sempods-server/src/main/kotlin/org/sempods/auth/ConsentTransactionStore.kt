@@ -154,7 +154,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
    *   null where nothing was recorded. Compared on submission.
    * @return the token to put in the form.
    */
-  @Deprecated("Unbound: accepted only for the rest of 0.2.x. Issue with a ConsentBinding.")
+  @Deprecated("Unbound: accepted until #341 removes it. Issue with a ConsentBinding.")
   fun issue(pod: String, webId: String, consentGeneration: Long? = null): String =
     transactions.issue(Transaction(pod, webId, consentGeneration, emptySet(), disconnects = 0))
 
@@ -167,7 +167,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
    * @param offeredFeatureScopes see [Transaction.offeredFeatureScopes].
    * @param disconnects see [Transaction.disconnects].
    */
-  @Deprecated("Unbound: accepted only for the rest of 0.2.x. Issue with a ConsentBinding.")
+  @Deprecated("Unbound: accepted until #341 removes it. Issue with a ConsentBinding.")
   fun issue(
     pod: String,
     webId: String,

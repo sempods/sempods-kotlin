@@ -30,7 +30,7 @@ import kotlin.test.assertEquals
  * | [consent], [connect] | a post with no page rendered first, such as a sign-out after the session ended |
  *
  * [consent] posts the form an older node renders: an unbound token beside the request fields. The
- * server accepts that for the rest of 0.2.x (`ConsentTransactionStore`, rollout), and so does this.
+ * server accepts that until #341 (`ConsentTransactionStore`, rollout), and so does this.
  *
  * Every authorization carries [CODE_CHALLENGE], and every exchange [CODE_VERIFIER] unless the test
  * leaves it out. A `did:web:` client may leave PKCE out; the server ignores a verifier sent for a

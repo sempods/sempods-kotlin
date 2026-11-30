@@ -23,8 +23,8 @@ import java.util.Base64
  *
  * Every call needs a bearer carrying `grants:manage`, which only a service client holding the pod's
  * management authority receives. A pod offering it lists the scope in
- * `sempods_service_management_scopes` in its authorization-server metadata; on a pod that does not,
- * every call here is refused.
+ * `sempods_service_management_scopes` in its authorization-server metadata. A pod that does not
+ * serves none of these routes: [counts], [holders] and [setPerson] answer `404`, and a withdrawal `false`.
  *
  * ```java
  * var grants = new SempodsPodGrants(new SempodsSession(pod, SempodsRequestAuth.bearer(token)), client);
@@ -51,7 +51,7 @@ import java.util.Base64
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
  * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
  * | `403` with `error="insufficient_scope"` | the token lacks `grants:manage`, the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
- * | `404` | [holders], [setPerson]: no such context. A withdrawal answers `false` instead |
+ * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
  * | `428` | [withdrawService] sent without a version; this client always sends one |

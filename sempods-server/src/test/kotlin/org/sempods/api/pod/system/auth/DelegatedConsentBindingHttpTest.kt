@@ -171,7 +171,7 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
   @Test
   fun `an unbound form from a node on the old code is still accepted`() {
     // The rollout rule: old nodes write transactions without a binding while a deploy runs, and the
-    // page they rendered carries the request itself. Accepted for the rest of 0.2.x.
+    // page they rendered carries the request itself. Accepted until #341.
     val owned = ownedPod()
     val app = flow.register(owned.pod)
 

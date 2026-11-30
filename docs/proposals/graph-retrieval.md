@@ -16,8 +16,8 @@ contract** (no consumer change):
   the same swappable adapter SPI, so fuzzy questions land the right resources
   without exact label matches. Follows the pod-level vector index (see
   [`../vision.md`](../vision.md)), and brings cross-adapter rank fusion
-  that replaces the PoC's deterministic IRI-order cap once several engines
-  merge.
+  that replaces the rank-ordered cap (`schema:position`, then IRI) once several
+  engines merge.
 - **Per-type expansion registry** — replace the fixed `type`/`label`/`name`
   expansion with a per-pod / per-context, manage-extendable set ("app-context
   infos"), conditionally recursive (e.g. `Event → location → {name, address}`).

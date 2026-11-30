@@ -16,7 +16,7 @@ It runs on port **8091**, deployed as a separate Docker container (`ghcr.io/haed
 - **No application-framework dependency** — the repo's session-based framework is for prototypes; not appropriate for a production auth service
 - **Ktor** for HTTP (lambda-based routing, not Jersey/Guice endpoints)
 - **Guice** for DI (service objects only — DAOs, config, MongoDB)
-- **MongoDB** (raw driver, no Morphia) — database `sempods-auth` in MongoDB Atlas. Its four
+- **MongoDB** (raw driver, no Morphia) — database `sempods-auth` in MongoDB Atlas. Its
   collection names are declared in `SempodsAuthCollections` and pinned by
   `SempodsAuthCollectionsTest`; the `oauth.*` ones are spelled exactly as the pod server and
   the hosted MCP service spell them

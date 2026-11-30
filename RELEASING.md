@@ -19,7 +19,7 @@ Consumers pin the platform and name no versions:
 
 <!-- doc-example: illustrative; coordinates checked against `publishedModules` and `sempods-bom` in build.gradle.kts -->
 ```kotlin
-implementation(platform("org.sempods:sempods-bom:0.2.0"))
+implementation(platform("org.sempods:sempods-bom:0.3.0"))
 implementation("org.sempods:sempods-client")
 ```
 
@@ -159,8 +159,8 @@ Then, per release:
 
    `--generate-notes` collects pull-request titles and nothing else. `gh` puts the reviewed notes
    above that list: highlights, breaking changes and, for **a version that moves or removes
-   something a consumer calls, its migration notes** — for 0.2,
-   [`docs/migration/0.2.md`](docs/migration/0.2.md).
+   something a consumer calls, its migration notes** — for 0.3,
+   [`docs/migration/0.3.md`](docs/migration/0.3.md).
 6. Open a second pull request bumping `version` to the next minor with `-SNAPSHOT` restored.
 
 ## What Central requires, and what already satisfies it
