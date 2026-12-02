@@ -67,14 +67,21 @@ class GrantReach(podBaseUrl: String) {
     meet(outer, inner)?.let { it.contextUri == inner.contextUri && it.permission == inner.permission } == true
 
   /**
-   * What [held] and [wanted] have in common, per permission and reach (`SPS-GRANT-028`), without a
-   * grant another one of the result already includes.
+   * What [held] and [wanted] have in common, per permission and reach (`SPS-GRANT-028`), taken for
+   * each of [wanted] on its own and without a grant another one includes, where both come from the
+   * same wanted grant or share an anchor. A share anchored below another wanted grant's stays:
+   * `projects/alpha#read` wanted beside `projects#write**` outlives the deletion of `projects`
+   * (`SPS-GRANT-017`), and `notes#read` beside `notes#write` goes.
    */
   fun intersect(
     held: Collection<ScopeValidationResult.Context>,
     wanted: Collection<ScopeValidationResult.Context>,
-  ): Set<ScopeValidationResult.Context> =
-    reduce(wanted.flatMap { w -> held.mapNotNull { h -> meet(h, w) } })
+  ): Set<ScopeValidationResult.Context> {
+    val shares = wanted.flatMap { w -> reduce(held.mapNotNull { h -> meet(h, w) }) }.distinctBy { it.contextUri to it.permission }
+    return shares.filterTo(linkedSetOf()) { share ->
+      shares.none { other -> other !== share && other.contextUri == share.contextUri && includes(other, share) }
+    }
+  }
 
   /** [grants] without the ones another of them includes, one of two equal ones kept. */
   fun reduce(grants: Collection<ScopeValidationResult.Context>): Set<ScopeValidationResult.Context> {

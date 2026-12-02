@@ -43,7 +43,7 @@ import org.sempods.SempodsServerVersion
 import org.sempods.api.InvalidBearerException
 import org.sempods.api.OAuthUpgradeRequiredException
 import org.sempods.pods.grants.carriesPrivilegedFeature
-import org.sempods.pods.grants.PUBLIC_READ_SCOPE
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
@@ -850,15 +850,13 @@ class McpEndpoint @Inject internal constructor(
    * or private-read access. Cases:
    *
    * - Anonymous (no bearer at all): `!authenticated`.
-   * - Public-read-only bearer: `oauthRawScopes == { "public-read" }` — the caller
-   *   carries a token but it confers no write or context-scoped read
-   *   capability. They need to upgrade to a context-scoped grant. Use the raw
-   *   JWT scope set so the answer reflects what the client was actually
-   *   granted, not the subtree-expanded view.
    * - Authenticated but no visible contexts: the bearer is syntactically valid, but the
-   *   durable grants behind this slim token were revoked or cascaded away, or it holds only
-   *   `manage`, which reads and writes nothing (`SPS-MCP-011`). Trigger OAuth again so the client
-   *   can recover immediately instead of waiting for token expiry.
+   *   durable grants behind this slim token were revoked or cascaded away. Trigger OAuth again so
+   *   the client can recover immediately instead of waiting for token expiry.
+   * - A bearer none of whose context grants reads: it carries `public-read`, which reaches the
+   *   public contexts every visitor reads, or `manage`, which reads and writes nothing
+   *   (`SPS-MCP-011`), or both. Asked of the raw scope set, so the answer reflects what the client
+   *   was granted, not the subtree-expanded view.
    *
    * Used by the `authorize` tool's tools/list description (to phrase the
    * hint correctly) and its tools/call branch (to decide whether to throw
@@ -866,8 +864,12 @@ class McpEndpoint @Inject internal constructor(
    */
   private fun needsOAuthUpgrade(credentials: SempodsCredentials): Boolean =
     !credentials.authenticated ||
-        credentials.oauthRawScopes == setOf(PUBLIC_READ_SCOPE) ||
-        credentials.restrictedContexts.orEmpty().isEmpty()
+        credentials.restrictedContexts.orEmpty().isEmpty() ||
+        (credentials.oauthClientId != null && credentials.oauthRawScopes.none(::readsData))
+
+  /** Whether [scope] is a context grant that reads its data: `public-read` and `manage` are not. */
+  private fun readsData(scope: String): Boolean =
+    ScopePermission.of(scope.substringAfterLast('#', missingDelimiterValue = ""))?.reads == true
 
   /**
    * Pre-dispatch decision for the synthetic `authorize` tool.
@@ -897,8 +899,8 @@ class McpEndpoint @Inject internal constructor(
       // round trip is acknowledged then, so the client does not loop (`SPS-MCP-011`,
       // `SPS-MCP-013`). Asked even where no upgrade is needed, so that a replay
       // that came back with data access spends its challenge, and a later `reauthorize=true` is
-      // not taken for it. Only a bearer's own challenge is recorded: an anonymous one could be
-      // spent by any client's first token on this pod.
+      // not taken for it. An anonymous challenge is recorded too, for the first fresh token on
+      // this pod, as for `reauthorize=true` ([ReauthorizeChallengeStore.record]).
       val replay = credentials.authenticated && reauthorizeChallengeStore.consumeIfReplay(
         realm = credentials.pod.name,
         clientId = credentials.oauthClientId,
@@ -908,7 +910,7 @@ class McpEndpoint @Inject internal constructor(
       )
       return AuthorizeToolDecision(
         startOAuthFlow = needsUpgrade && !replay,
-        recordReplayChallenge = needsUpgrade && !replay && credentials.authenticated,
+        recordReplayChallenge = needsUpgrade && !replay,
       )
     }
 

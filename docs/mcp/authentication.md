@@ -29,11 +29,17 @@ asks for something that needs more than public-read.
 ```
                                  │  reauthorize=false   │  reauthorize=true
 ─────────────────────────────────┼──────────────────────┼──────────────────────────
- anonymous / public-read-only    │  401 + WWW-Auth      │  401 + WWW-Auth
- context-scoped bearer           │  no-op JSON ack      │  401 + WWW-Auth
+ anonymous, or a bearer with no  │  401 + WWW-Auth      │  401 + WWW-Auth
+ context grant that reads        │  (replay challenge   │  (replay challenge
+ (public-read, manage)           │   recorded)          │   recorded)
+ bearer reading a context        │  no-op JSON ack      │  401 + WWW-Auth
                                  │                      │  (refresh tokens revoked,
                                  │                      │   replay challenge recorded)
 ```
+
+`public-read` reaches only what every visitor reads, and `manage` reads and
+writes nothing, so neither counts as reading a context
+([`SPS-MCP-011`](https://github.com/sempods/sempods-spec/blob/main/spec/core/mcp.md#SPS-MCP-011)).
 
 The 401 carries `WWW-Authenticate: Bearer
 resource_metadata="<…/.well-known/oauth-protected-resource>"`; the MCP
@@ -48,8 +54,10 @@ verify a client picked up the trigger.
 ### Reauthorize replay
 
 `reauthorize=true` is used to *extend* an existing grant (request more
-contexts) without losing the current session. Two near-indistinguishable
-calls share the same arguments:
+contexts) without losing the current session. The challenge of a
+`reauthorize=false` call is recorded too: the person may approve no more
+than before, such as `manage` alone, and the replay then still reads
+nothing. Two near-indistinguishable calls share the same arguments:
 
 1. The genuine extension request — must answer 401.
 2. The MCP client's automatic replay after the OAuth roundtrip,

@@ -421,11 +421,11 @@ class PodGrantsFacade @Inject constructor(
    * [GrantReplacement.Replaced.granted] is what survived that check.
    *
    * - A delegation is re-derived from the person's authority ([cascadeToAppGrants]).
-   * - A service drops grants on contexts no longer registered, which is the owner's authority; only
-   *   the owner approves a service in 0.2. The drop is bound to the registration, not its version,
-   *   so a write landing in between cannot keep a deleted context's grant alive. A context deleted
-   *   and re-created within that gap loses its new grant. `manage` on the context namespace is no
-   *   registered context and is kept: no deletion can take it away.
+   * - Both drop grants anchored at a context no longer registered ([unanchored]): a subtree grant
+   *   above a deleted context still reaches its IRI, so the authority alone would keep them. For a
+   *   service, the drop is bound to the registration, not its version, so a write landing in
+   *   between cannot keep a deleted context's grant alive. A context deleted and re-created within
+   *   that gap loses its new grant.
    */
   internal fun <R : GrantReplacement> replaceGrants(
     pod: HostedPod,
@@ -466,18 +466,47 @@ class PodGrantsFacade @Inject constructor(
       pod,
       recipient.aliases.toSet() + webIdUriDeriver.derivableAliases(recipient.webId),
     )
-    if (cascade.deletedAppGrants == 0L) return GrantReplacement.Replaced(selection)
-
-    // Only reachable when an owner-level change raced this write. Re-read rather than subtract:
-    // the cascade reports counts, and the caller needs the exact surviving set to decide whether
-    // issuing a token still makes sense.
-    val surviving = podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId))
-    logger.warn {
-      "[grants/consent] Owner-level change raced this delegation — dropped unbacked grants: " +
-          "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', " +
-          "requested=${selection.size}, surviving=${surviving.size}"
+    // Re-read rather than subtract where the cascade changed anything: it reports counts, and the
+    // caller needs the exact surviving set to decide whether issuing a token still makes sense.
+    val stored = if (cascade.deletedAppGrants == 0L) {
+      selection
+    } else {
+      podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId)).toSet()
     }
-    return GrantReplacement.Replaced(surviving)
+    // A context deleted while the page was open: a subtree grant above it still backs a grant
+    // anchored there, so the cascade keeps it, and a context created at that IRI later would
+    // inherit it. The deletion's own sweep is the other half of this check (`SPS-GRANT-017`).
+    val unanchored = unanchored(pod, stored)
+    if (unanchored.isNotEmpty()) {
+      podGrantsDao.deleteGrants(podId = pod.id.objectId(), appId = recipient.clientId, webId = recipient.webId, grants = unanchored)
+      logger.warn {
+        "[grants/consent] A context deletion raced this delegation — dropped its grants: " +
+            "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', dropped=${unanchored.sorted()}"
+      }
+    }
+    if (cascade.deletedAppGrants > 0) {
+      logger.warn {
+        "[grants/consent] Owner-level change raced this delegation — dropped unbacked grants: " +
+            "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', " +
+            "requested=${selection.size}, surviving=${(stored - unanchored).size}"
+      }
+    }
+    return GrantReplacement.Replaced(stored - unanchored)
+  }
+
+  /**
+   * Those context grants among [grants] anchored at no context registered on [pod]: what a context
+   * deletion that raced their write left behind. `manage` on the context namespace is anchored at
+   * no context and is never among them: no deletion can take it away. What is not a context grant,
+   * such as `public-read`, is not either.
+   */
+  internal fun unanchored(pod: HostedPod, grants: Collection<String>): Set<String> {
+    val anchors = grants.associateWith { grant ->
+      (podScopeValidator.validate(grant, pod.baseUrl) as? ScopeValidationResult.Context)?.contextUri
+    }.filterValues { it != null && it != GrantReach(pod.baseUrl).namespace }
+    if (anchors.isEmpty()) return emptySet()
+    val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri }
+    return anchors.filterValues { it !in registered }.keys
   }
 
   private fun replaceForService(
@@ -500,12 +529,7 @@ class PodGrantsFacade @Inject constructor(
       PodServiceClientStore.ScopeReplacement.NotFound -> return GrantReplacement.NotFound
     }
 
-    if (selection.isEmpty()) return GrantReplacement.Replaced(selection)
-    val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri } +
-      GrantReach(pod.baseUrl).namespace
-    val lost = selection.filterTo(mutableSetOf()) { grant ->
-      (podScopeValidator.validate(grant, pod.baseUrl) as? ScopeValidationResult.Context)?.contextUri !in registered
-    }
+    val lost = unanchored(pod, selection)
     if (lost.isEmpty()) return GrantReplacement.Replaced(selection)
 
     podServiceClientStore.dropScopes(pod.id, recipient.clientId, recipient.registrationId, lost)
@@ -783,8 +807,16 @@ class PodGrantsFacade @Inject constructor(
    * grant must not end a session.
    *
    * A narrowed grant is written beside the others under the row's own `grantedBy` and subject URIs:
-   * it is what is left of the same consent. Deletes run first, so a run that dies in between
-   * under-grants, and running the cascade again writes what is missing.
+   * it is what is left of the same consent. It is written **before** the wider grant it replaces is
+   * deleted: a run that dies in between leaves the app what it held before the change, and running
+   * the cascade again, as sending the change again does, derives the same narrower grant from the
+   * wider one and finishes. Deleting first would lose the narrower grant for good, since nothing
+   * left would derive it.
+   *
+   * **Checked again after writing**, as [replaceGrants] is: a change to the person's grants landing
+   * between the read of [resolveUserGrants] and the writes would find, in its own cascade, nothing of
+   * what was just written. Where the person's grants changed meanwhile, the sweep runs again over
+   * the rows as they are, so a withdrawal in that gap takes the narrower grants too.
    *
    * After the writes the gap is already closed: access tokens carry no context permissions, so
    * the very next request resolves the reduced set. The refresh-token revocation that follows is
@@ -805,6 +837,7 @@ class PodGrantsFacade @Inject constructor(
     var revokedRefreshTokens = 0L
     val affectedApps = mutableSetOf<String>()
     val storedPodId = pod.id.objectId()
+    var wroteNarrower = false
 
     rows.groupBy { it.appId to it.webId }.forEach { (key, appRows) ->
       val (appId, appWebId) = key
@@ -816,13 +849,6 @@ class PodGrantsFacade @Inject constructor(
       val narrowing = narrow(pod, stillGranted, candidates.map { it.scope })
       if (narrowing.dropped.isEmpty()) return@forEach
 
-      deletedAppGrants += podGrantsDao.deleteGrants(
-        podId = storedPodId,
-        appId = appId,
-        webId = appWebId,
-        grants = narrowing.dropped,
-      )
-      affectedApps += appId
       val held = appRows.map { it.scope }.toSet()
       val added = narrowing.added - held
       if (added.isNotEmpty()) {
@@ -835,7 +861,15 @@ class PodGrantsFacade @Inject constructor(
           subjectUris = origin.subjectUris,
           grantedBy = origin.grantedBy,
         )
+        wroteNarrower = true
       }
+      deletedAppGrants += podGrantsDao.deleteGrants(
+        podId = storedPodId,
+        appId = appId,
+        webId = appWebId,
+        grants = narrowing.dropped,
+      )
+      affectedApps += appId
 
       // Kill the session only when *nothing at all* is left for this app — including feature
       // scopes like `public-read`, which are not context grants and were never sweep candidates.
@@ -855,11 +889,13 @@ class PodGrantsFacade @Inject constructor(
       }
     }
 
-    return GrantCascadeResult(
+    val swept = GrantCascadeResult(
       deletedAppGrants = deletedAppGrants,
       revokedRefreshTokens = revokedRefreshTokens,
       affectedApps = affectedApps,
     )
+    if (!wroteNarrower || resolveUserGrants(pod, subjectUris) == stillGranted) return swept
+    return swept + sweepUnbackedAppGrants(pod, podGrantsDao.fetchGrantsForSubject(storedPodId, subjectUris), subjectUris, isCandidateContext)
   }
 
   companion object {

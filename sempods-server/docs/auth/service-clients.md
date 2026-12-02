@@ -237,6 +237,11 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 | `DELETE /_system/auth/grants/{context}/apps/{clientId}` | Withdraw what the owner delegated to the app there |
 | `DELETE /_system/auth/grants/{context}/services/{clientId}` | Withdraw the service's direct grants there and keep its others; send `If-Match` with its `grants_version` |
 
+`{context}` may also be the context namespace `{pod}/_system/contexts`, where a `manage` reaching
+every context is anchored. It answers like a context: its holders are those managing every
+context, a withdrawal there ends that `manage` and keeps the holder's other grants, and a set there
+gives a person `manage` alone. The counts leave it out.
+
 The answer for one context groups its holders by person. An app acting for a person is listed under
 them, because withdrawing the person withdraws it too. The owner holds no grants of their own, so
 the owner's apps are a group of their own:
@@ -294,10 +299,13 @@ member is absent where the pod records nothing, such as an app that never held a
 A person known by several WebIDs is one entry: the WebIDs one sign-in recognised together, which
 their delegations record. Withdrawing them by any of those WebIDs withdraws the grants under all.
 
-A withdrawal holds on the holder's next request. A person who holds no grant reaching the context
-can still be listed with delegations there, such as a former owner. Withdrawing them withdraws those
-delegations on this context alone; one reaching it from an ancestor answers `409` like a grant. An
-app left holding nothing loses its refresh tokens.
+A withdrawal holds on the holder's next request. Withdrawing a person's grants on a context also
+narrows their delegations on that context and every context below it to what they still hold: an
+app keeps no more than its person. A person who holds no grant reaching the context can still be
+listed with delegations there, such as a former owner. Withdrawing them narrows those delegations
+the same way; one reaching the context from an ancestor answers `409` like a grant.
+Sending a withdrawal again finishes one that was interrupted. An app left holding nothing loses its
+refresh tokens.
 
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:
@@ -325,7 +333,7 @@ same consent URL then offers "Allow again".
 |---|---|
 | `200` | Set; the person's entry |
 | `204` | Withdrawn |
-| `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, or no permission |
+| `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
 | `403` | A bearer without `grants:manage`, after a change of owner, or a set under an authority approved before it could share |
 | `404` | No such context, or the holder reaches nothing there |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
@@ -371,7 +379,7 @@ service currently holds.
 | `428` | `PUT …/grants` without `If-Match` |
 | `400` | `If-Match` other than one strong `ETag` from a read, such as `*`, a list or a weak tag |
 | `400` | A body other than a JSON array of strings |
-| `400` | A scope a service cannot hold: `public-read` or another feature scope, an OIDC scope, a context at or above the context namespace (`SPS-AUTH-014`), or a context not registered on the pod |
+| `400` | A scope a service cannot hold: `public-read` or another feature scope, an OIDC scope, a context above the context namespace or a permission other than `manage` on it (`SPS-AUTH-014`), or a context not registered on the pod |
 | `412` | The grants changed since that `ETag`; read and review them before retrying |
 | `403` | Rotating or removing an operator-provisioned registration |
 | `404` | No such registration |

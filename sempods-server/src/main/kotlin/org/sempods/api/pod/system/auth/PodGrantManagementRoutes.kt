@@ -199,6 +199,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
   private fun refused(refusal: PodGrantManagementResult.Refused): Response = when (refusal.reason) {
     PodGrantManagementRefusal.UNKNOWN_CONTEXT -> error(404, "no context is registered at this IRI on this pod")
     PodGrantManagementRefusal.OWNER -> error(400, "this WebID owns the pod, which holds every permission on it already")
+    PodGrantManagementRefusal.NAMESPACE -> error(400, "the context namespace takes manage alone: manage on every context")
     PodGrantManagementRefusal.NOT_HELD -> error(404, "this holder holds no grant reaching this context")
     PodGrantManagementRefusal.INHERITED -> Response.status(409)
       .entity(linkedMapOf(

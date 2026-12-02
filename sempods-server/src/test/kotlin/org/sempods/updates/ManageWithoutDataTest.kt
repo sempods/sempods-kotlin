@@ -6,6 +6,7 @@ import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
+import com.mongodb.client.result.UpdateResult
 import org.bson.Document
 import org.bson.types.ObjectId
 import org.junit.jupiter.api.Test
@@ -14,7 +15,11 @@ import org.sempods.pods.grants.persist.PodGrantDboFields
 import org.sempods.pods.grants.persist.PodWebIdGrantDboFields
 import org.sempods.pods.mongo.persist.PodDboFields
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDboFields
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
 /**
@@ -101,12 +106,55 @@ class ManageWithoutDataTest : SempodsIntegrationTest() {
     assertEquals(1, db.getCollection(collections.updates).countDocuments(Filters.eq("_id", "manage-without-data")))
   }
 
-  private fun run() {
+  @Test
+  fun `a service whose grants keep changing fails the run unrecorded, and the next run converts it`() {
+    val services = db.getCollection(collections.serviceClients)
+    services.insertOne(
+      Document(PodServiceClientDboFields.podId, podId)
+        .append(PodServiceClientDboFields.clientId, "sync")
+        .append(PodServiceClientDboFields.scopes, listOf("$notes#manage"))
+        .append(PodServiceClientDboFields.grantsVersion, 4L),
+    )
+
+    assertFailsWith<IllegalStateException> { run(changingUnderneath()) }
+    assertEquals(0, db.getCollection(collections.updates).countDocuments())
+
+    run()
+
+    assertEquals(listOf("$notes#write**"), services.find().first()?.getList(PodServiceClientDboFields.scopes, String::class.java))
+    assertEquals(1, db.getCollection(collections.updates).countDocuments())
+  }
+
+  private fun run(database: MongoDatabase = db) {
     val update = ManageWithoutData(collections)
     // Reflection rather than `injectMembers`, as `DcrFingerprintUniquenessTest` does.
-    ManageWithoutData::class.java.getDeclaredField("db").apply { isAccessible = true }.set(update, db)
+    ManageWithoutData::class.java.getDeclaredField("db").apply { isAccessible = true }.set(update, database)
     update.run()
   }
+
+  /**
+   * [db], where every conditional write to a service registration matches nothing: what another
+   * replica changing its grants between each read and write looks like.
+   */
+  private fun changingUnderneath(): MongoDatabase {
+    val registrations = db.getCollection(collections.serviceClients)
+    val conflicting = proxy<MongoCollection<*>>(registrations) { method, args ->
+      if (method.name == "updateOne") UpdateResult.acknowledged(0, 0, null) else method.invoke(registrations, *args.orEmpty())
+    }
+    return proxy(db) { method, args ->
+      if (method.name == "getCollection" && args?.firstOrNull() == collections.serviceClients) conflicting
+      else method.invoke(db, *args.orEmpty())
+    }
+  }
+
+  private inline fun <reified T : Any> proxy(target: T, crossinline handle: (Method, Array<Any?>?) -> Any?): T =
+    Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+      try {
+        handle(method, args)
+      } catch (e: InvocationTargetException) {
+        throw e.targetException
+      }
+    } as T
 
   private fun MongoCollection<Document>.person(webId: String, scope: String) {
     insertOne(

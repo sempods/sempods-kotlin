@@ -135,6 +135,43 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a child row ticked beside its parent's subtree outlives the deletion of the parent`() {
+    // `SPS-GRANT-017`: the owner ticks `projects` with everything below it, and reading
+    // `projects/alpha` on its own row. Deleting `projects` takes the first, and leaves the second.
+    val owned = ownedPod()
+    val projects = owned.context("projects")
+    val alpha = owned.context("projects/alpha")
+    val app = flow.register(owned.pod)
+    val token = connect(owned, app, setOf("$projects#write**", "$alpha#read")).accessToken
+
+    podFacade.removeContext(owned.pod.name, URI(projects))
+
+    assertEquals(setOf(alpha), catalogue(owned.pod, token).readable)
+  }
+
+  @Test
+  fun `a row whose context was deleted while the dialog was open grants nothing at a context created there later`() {
+    // The owner's `write**` on `projects` still reaches the IRI of the deleted `projects/alpha`.
+    val owned = ownedPod()
+    val projects = owned.context("projects")
+    val alpha = owned.context("projects/alpha")
+    val app = flow.register(owned.pod)
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
+    podFacade.removeContext(owned.pod.name, URI(alpha))
+
+    val submitted = flow.submit(page, owned.cookie, scopes = setOf("$projects#read", "$alpha#write"))
+    assertEquals(303, submitted.statusCode, submitted.responseBody)
+    val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
+    assertEquals(200, exchanged.statusCode, exchanged.responseBody)
+    val token = Tokens.of(exchanged).accessToken
+    owned.context("projects/alpha")
+
+    val catalogue = catalogue(owned.pod, token)
+    assertEquals(setOf(projects), catalogue.readable)
+    assertEquals(emptySet(), catalogue.writable)
+  }
+
+  @Test
   fun `a connected app lists its tools, reads and writes where granted, and is refused elsewhere`() {
     val owned = ownedPod()
     val notes = owned.context("notes")

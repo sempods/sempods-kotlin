@@ -2406,6 +2406,44 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `tools call authorize from a bearer holding public-read beside manage is challenged`() {
+    // `SPS-MCP-011`: `public-read` reaches what every visitor reads and `manage` reads nothing, so a
+    // pod with a public context gives this bearer no data access of its own either.
+    val pod = sempodsTestFactory.newPod()
+    val public = sempodsUriBuilder.buildContext(pod.name, "public-${TestUtil.randomId()}")
+    podFacade.createContext(podName = pod.name, contextUri = public, public = true, label = null, description = null)
+    val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
+    val bearer = mintScopedToken(pod.name, listOf("public-read", "$contextUri#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+
+    assertEquals(401, authorizeCall(pod, bearer).statusCode)
+  }
+
+  @Test
+  fun `tools call authorize from anonymous acknowledges the replay of a bearer that only manages`() {
+    // `SPS-MCP-013`: the client called anonymously, and the person approved `manage` alone. The
+    // replay with the new bearer is acknowledged rather than challenged a second time.
+    val pod = sempodsTestFactory.newPod()
+    val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
+
+    assertEquals(401, authorizeCall(pod, bearer = null).statusCode, "an anonymous caller is challenged")
+    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+    val replay = authorizeCall(pod, replayToken)
+
+    assertEquals(200, replay.statusCode, replay.responseBody)
+    assertTrue(replay.responseBody.contains("\\\"authorized\\\":true"), replay.responseBody)
+    assertEquals(401, authorizeCall(pod, replayToken).statusCode, "the challenge is spent: a fresh call is challenged again")
+  }
+
+  private fun authorizeCall(pod: PodDbo, bearer: String?): TestHttpResponse {
+    val body = objectMapper.writeValueAsString(
+      mapOf("jsonrpc" to "2.0", "id" to 126, "method" to "tools/call", "params" to mapOf("name" to "authorize", "arguments" to emptyMap<String, Any>())),
+    )
+    val request = httpClient.preparePost(mcpUrl(pod.name)).addHeader("Content-Type", "application/json").setBody(body)
+    if (bearer != null) request.addHeader("Authorization", "Bearer $bearer")
+    return request.execute()
+  }
+
+  @Test
   fun `tools call authorize with reauthorize=true from anonymous returns success on authenticated replay`() {
     // Anonymous `reauthorize=true` starts the default OAuth flow without a bearer.
     // The replay then arrives with the newly issued bearer but the same tool body.

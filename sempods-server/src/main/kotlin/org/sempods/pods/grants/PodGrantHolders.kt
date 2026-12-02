@@ -30,7 +30,8 @@ import java.time.Instant
  *
  * Read in one pass: the registry, both grant levels, the registrations and the refresh rows, each
  * once, however many contexts the pod has. [snapshot] answers every context from that pass. Only
- * registered contexts are answered; the context-deletion sweep removes grants naming others.
+ * registered contexts are answered, and the context namespace, where a `manage` reaching every
+ * context is anchored; the context-deletion sweep removes grants naming others.
  */
 class PodGrantHolders @Inject internal constructor(
   private val podContextsDao: PodContextsDao,
@@ -207,9 +208,13 @@ internal class GrantHoldersSnapshot(
   fun personKnownBy(spellings: Set<String>): Set<String>? =
     people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
 
-  /** Who holds grants reaching [contextUri]; `null` where no such context is registered. */
+  /**
+   * Who holds grants reaching [contextUri]; `null` where no such context is registered. The context
+   * namespace is answered too: a `manage` reaching every context is anchored there and withdrawn
+   * there, and no other grant reaches it.
+   */
   fun on(contextUri: String): ContextHolders? {
-    if (contextUri !in contexts) return null
+    if (contextUri !in contexts && contextUri != GrantReach(podBaseUrl).namespace) return null
     return ContextHolders(
       contextUri = contextUri,
       people = people.mapNotNull { person ->

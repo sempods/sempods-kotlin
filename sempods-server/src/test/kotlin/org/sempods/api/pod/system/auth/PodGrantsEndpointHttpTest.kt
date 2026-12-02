@@ -326,6 +326,29 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `withdrawing a person again finishes an interrupted withdrawal beside an inherited grant`() {
+    // `#494` where an inherited grant stays: Bob reads `notes` and below it, and writes
+    // `notes/work`. His write went, and the pod stopped before his app's delegation followed. His
+    // read still lists him on `notes/work`, and sending the withdrawal again narrows the app to it.
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val work = owned.context("notes/work")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read**", "$work#write"), grantedBy = owned.webId)
+    mintScopedToken(owned.pod.name, listOf("$work#write"), webId = bob)
+    webIdGrantsDao.deleteGrants(checkNotNull(owned.pod.id), bob, listOf("$work#write"))
+
+    val again = delete("${grantsOf(owned, work)}/people/${b64(bob)}", token)
+
+    assertEquals(204, again.statusCode, again.responseBody)
+    val delegation = list(list(holders(owned, work, token)["people"]).single()["delegations"]).single()
+    assertEquals(listOf("read"), delegation["permissions"], "the app keeps what Bob's inherited read backs")
+    val refused = delete("${grantsOf(owned, work)}/people/${b64(bob)}", token)
+    assertEquals(409, refused.statusCode, "only the inherited grant is left: ${refused.responseBody}")
+  }
+
+  @Test
   fun `an inherited grant is refused with the ancestor it comes from`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -371,6 +394,48 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     assertRefused(read(note, ownersApp))
     assertEquals(emptyList<Map<String, Any?>>(), list(holders(owned, notes, token)["apps"]))
     assertEquals(404, delete("${grantsOf(owned, notes)}/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode, "nothing left to withdraw")
+  }
+
+  @Test
+  fun `manage on every context is listed and withdrawn at the namespace the 409 names, and the app keeps its other grants`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val diary = owned.context("diary")
+    val namespace = "${podBase(owned)}/_system/contexts"
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    mintScopedToken(owned.pod.name, listOf("$namespace#manage", "$notes#read"), webId = owned.webId)
+    val refused = delete("${grantsOf(owned, diary)}/apps/${b64(MINTED_CLIENT_ID)}", token)
+    assertEquals(409, refused.statusCode, refused.responseBody)
+    assertEquals(listOf(namespace), json(refused)["inherited_from"])
+    assertEquals(listOf("manage"), list(holders(owned, namespace, token)["apps"]).single()["permissions"])
+
+    val withdrawn = delete("${grantsOf(owned, namespace)}/apps/${b64(MINTED_CLIENT_ID)}", token)
+
+    assertEquals(204, withdrawn.statusCode, withdrawn.responseBody)
+    assertEquals(emptyList<Map<String, Any?>>(), list(holders(owned, diary, token)["apps"]))
+    assertEquals(listOf("read"), list(holders(owned, notes, token)["apps"]).single()["permissions"], "its read of notes stays")
+    val counted = list(json(get("${podBase(owned)}/_system/auth/grants", token))["contexts"]).map { it["context_iri"] }
+    assertEquals(setOf(notes, diary), counted.toSet(), "the counts answer the registered contexts alone")
+  }
+
+  @Test
+  fun `a person is given manage on every context at the namespace, and nothing else there`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val namespace = "${podBase(owned)}/_system/contexts"
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    val route = "${grantsOf(owned, namespace)}/people/${b64(bob)}"
+    for (body in listOf("""{"permissions":["read"]}""", """{"permissions":["manage","write**"]}""")) {
+      assertEquals(400, put(route, token, body).statusCode, body)
+    }
+
+    val set = put(route, token, """{"permissions":["manage"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertEquals(setOf("$namespace#manage"), podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)).toSet())
+    val onNotes = list(holders(owned, notes, token)["people"]).single()
+    assertEquals(listOf(mapOf("permission" to "manage", "inherited_from" to namespace)), onNotes["grants"])
   }
 
   @Test

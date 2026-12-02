@@ -24,8 +24,9 @@ class SempodsUpdater {
 
   /**
    * Invoked while Guice builds the injector. Runs blocking tasks before scheduling background
-   * tasks, as defined by [SempodsUpdate.blocking]. Task exceptions are logged; remaining tasks
-   * and server startup continue.
+   * tasks, as defined by [SempodsUpdate.blocking]. A blocking task's exception is rethrown after
+   * logging, so building the injector fails and the server does not start; the tasks after it do
+   * not run. A background task's exception is logged, and the tasks after it run.
    */
   @Inject
   fun runUpdates(injector: Injector) {
@@ -33,7 +34,11 @@ class SempodsUpdater {
 
     if (blocking.isNotEmpty()) {
       logger.info { "[sempods/updates] Running ${blocking.size} blocking update(s) BEFORE startup completes" }
-      blocking.forEach { runUpdate(injector, it) }
+      blocking.forEach { update ->
+        runUpdate(injector, update)?.let { failure ->
+          throw IllegalStateException("[sempods/updates] Blocking update '${update.name}' failed — the server does not start", failure)
+        }
+      }
       logger.info { "[sempods/updates] Blocking updates finished — server may start" }
     }
 
@@ -47,16 +52,18 @@ class SempodsUpdater {
     }
   }
 
-  private fun runUpdate(injector: Injector, update: SempodsUpdate) {
+  /** Runs [update] and answers the exception it failed with, logged; `null` where it succeeded. */
+  private fun runUpdate(injector: Injector, update: SempodsUpdate): Exception? =
     try {
       logger.info { "[sempods/updates] Starting update '${update.name}'" }
       injector.injectMembers(update)
       update.run()
       logger.info { "[sempods/updates] Finished update '${update.name}'" }
+      null
     } catch (e: Exception) {
       logger.error(e) { "[sempods/updates] Update failed '${update.name}'" }
+      e
     }
-  }
 
   companion object {
     private val logger = KotlinLogging.logger {}

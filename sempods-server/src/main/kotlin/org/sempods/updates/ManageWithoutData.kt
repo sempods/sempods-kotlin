@@ -33,11 +33,13 @@ import java.util.Date
  *
  * **Runs once, and records that it ran** in [SempodsCollections.UPDATES]: a `manage` granted after
  * it administers only and must stay that. A run that dies before the record is written runs again on
- * the next boot and converts what is left, a `manage` granted in between included. The namespace
- * `{pod}/_system/contexts` took no grant before, so a `manage` anchored there is one of the new kind
- * and is never converted.
+ * the next boot and converts what is left, a `manage` granted in between included. So does a run
+ * that left a service registration whose grants kept changing under it: it fails, unrecorded. The
+ * namespace `{pod}/_system/contexts` took no grant before, so a `manage` anchored there is one of the
+ * new kind and is never converted.
  *
- * **Blocking**: until it has run, a person whose data access rests on `R#manage` is refused it.
+ * **Blocking**: until it has run, a person whose data access rests on `R#manage` is refused it. A run
+ * that fails therefore stops startup ([SempodsUpdate.blocking]).
  *
  * Logs, per pod, the people, applications and services it converted: what the operator passes on
  * (`docs/migration/0.4.md`).
@@ -76,11 +78,13 @@ class ManageWithoutData(
     convertRows(db.getCollection(collections.grants), PodGrantDboFields.scope) { row ->
       converted.of(row.getObjectId(PodGrantDboFields.podId)).apps += row.getString(PodGrantDboFields.appId)
     }
-    convertServices(db.getCollection(collections.serviceClients)) { row ->
+    val left = convertServices(db.getCollection(collections.serviceClients)) { row ->
       converted.of(row.getObjectId(PodServiceClientDboFields.podId)).services += row.getString(PodServiceClientDboFields.clientId)
     }
     report(converted)
 
+    // Unrecorded, so the next boot converts what is left.
+    check(left.isEmpty()) { "$name: the grants of service registrations kept changing; not converted: ids=$left" }
     updates.insertOne(Document(ID, name).append(COMPLETED_AT, Date()))
   }
 
@@ -106,8 +110,10 @@ class ManageWithoutData(
    * Rewrites the grants of each service registration naming an `R#manage`, as one write that moves
    * its `grantsVersion`: a change the server makes (`PodServiceClientDbo.grantsChangedAt`). The
    * write holds to the grants it read; one another replica changed in between is read again.
+   * Answers the registrations whose grants kept changing over [ATTEMPTS] writes, left unconverted.
    */
-  private fun convertServices(registrations: MongoCollection<Document>, converted: (Document) -> Unit) {
+  private fun convertServices(registrations: MongoCollection<Document>, converted: (Document) -> Unit): List<ObjectId> {
+    val left = mutableListOf<ObjectId>()
     registrations.find(Filters.regex(PodServiceClientDboFields.scopes, MANAGE_SUFFIX_PATTERN)).forEach { found ->
       var row: Document? = found
       repeat(ATTEMPTS) {
@@ -130,8 +136,9 @@ class ManageWithoutData(
         }
         row = registrations.find(Filters.eq(ID, id)).first()
       }
-      logger.warn { "[sempods/updates] $name: a service's grants kept changing; left for the next boot: id='${found.getObjectId(ID)}'" }
+      left += found.getObjectId(ID)
     }
+    return left
   }
 
   /** `R#write**` for `R#manage`; `null` for any other grant, and for `manage` on the context namespace. */
