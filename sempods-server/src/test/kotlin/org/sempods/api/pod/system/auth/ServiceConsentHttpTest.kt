@@ -95,6 +95,22 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `manage on every context is kept, and the service creates contexts anywhere and reads none`() {
+    // The owner's row for the whole pod is offered here as in an app's consent. The namespace is no
+    // registered context, so the check after writing must not take it for a deleted one.
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val service = services.register(owned.pod)
+    val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
+    confirm(owned, service, setOf(everyContext))
+    val token = services.accessToken(owned.pod, service)
+
+    assertEquals(setOf(everyContext), stored(owned, service).scopes)
+    assertEquals(201, createContext(owned, "projects", token).statusCode)
+    assertEquals(403, writeNote(notes, owned, token).statusCode, "managing writes no data")
+  }
+
+  @Test
   fun `a narrowed selection applies to the next request of a token already held`() {
     val owned = ownedPod()
     val c = owned.context("c")

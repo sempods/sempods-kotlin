@@ -424,7 +424,8 @@ class PodGrantsFacade @Inject constructor(
    * - A service drops grants on contexts no longer registered, which is the owner's authority; only
    *   the owner approves a service in 0.2. The drop is bound to the registration, not its version,
    *   so a write landing in between cannot keep a deleted context's grant alive. A context deleted
-   *   and re-created within that gap loses its new grant.
+   *   and re-created within that gap loses its new grant. `manage` on the context namespace is no
+   *   registered context and is kept: no deletion can take it away.
    */
   internal fun <R : GrantReplacement> replaceGrants(
     pod: HostedPod,
@@ -500,7 +501,8 @@ class PodGrantsFacade @Inject constructor(
     }
 
     if (selection.isEmpty()) return GrantReplacement.Replaced(selection)
-    val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri }
+    val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri } +
+      GrantReach(pod.baseUrl).namespace
     val lost = selection.filterTo(mutableSetOf()) { grant ->
       (podScopeValidator.validate(grant, pod.baseUrl) as? ScopeValidationResult.Context)?.contextUri !in registered
     }
