@@ -4,9 +4,6 @@ import org.junit.jupiter.api.Test
 import org.sempods.api.pod.system.auth.buildAuthorizationServerMetadata
 import org.sempods.api.pod.system.auth.buildProtectedResourceMetadata
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
-import org.sempods.pods.grants.ContextPermissionEntry
-import org.sempods.pods.grants.ContextPermissionSource
-import org.sempods.pods.grants.EffectiveContextPermissions
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.mongo.persist.PodDbo
@@ -98,19 +95,5 @@ class ServedModulesTest {
     for (document in listOf(authorizationServer(both), protectedResource(both))) {
       assertTrue(CONTEXTS_MANAGE_SCOPE in (document["scopes_supported"] as List<*>), document.toString())
     }
-  }
-
-  @Test
-  fun `without context management no representation reports manage, and a manage grant still reads and writes`() {
-    val notes = "https://pods.example/alice/_system/contexts/notes"
-    val resolved = EffectiveContextPermissions(
-      byContext = mapOf(notes to ContextPermissionEntry(notes, listOf("read", "write", "manage"), ContextPermissionSource.MANAGE)),
-      writableContexts = listOf(notes),
-    )
-
-    assertEquals(resolved, both.shown(resolved))
-    val shown = managementOnly.shown(resolved)
-    assertEquals(ContextPermissionEntry(notes, listOf("read", "write"), ContextPermissionSource.MANAGE), shown.byContext[notes])
-    assertEquals(listOf(notes), shown.writableContexts)
   }
 }

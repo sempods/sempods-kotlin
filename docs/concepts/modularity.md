@@ -151,7 +151,7 @@ do not. [`GrantStorePodAuthorizer`](../../sempods-server/src/main/kotlin/org/sem
 owns the resolution details. Creating and deleting a pod is host-level, and no
 `<context>#permission` grant can express it: at `createPod` the pod does not exist yet.
 Media and resource writes use the same `PodContextWriteAuthorizer` and the same
-`<context>#write` / `#manage` grants, so a split by subject matter would add no authority boundary.
+`<context>#write` / `#write**` grants, so a split by subject matter would add no authority boundary.
 `createContext` and `removeContext` are pod-scoped too, although they operate on MongoDB rows
 rather than RDF statements.
 
@@ -228,8 +228,9 @@ optional `context-management` module, ships as `:sempods-context-management`. Th
 registry's reads, and the module adds `PUT` and `DELETE` on the same path. Its
 `ContextManagementModule` sets a Guice `OptionalBinder` the server declares
 (`ContextManagementInstalled`), and the server reads that signal to decide what it advertises:
-without the module there is no `contexts:manage` to request and no `manage` in any registry
-representation ([Managing contexts](../../sempods-server/docs/auth/oauth.md#managing-contexts)).
+without the module there is no `contexts:manage` to request
+([Managing contexts](../../sempods-server/docs/auth/oauth.md#managing-contexts)). A `manage` grant is
+reported in the registry with or without the module (`SPS-CTX-034`).
 Who may manage a context, the naming rules and what deleting one removes stay in the server,
 because they are its grant model and its cascade, and the consent dialog creates contexts too. The
 server offers them as two checked operations, `PodContextLifecycleRoutes.create` and `remove`,

@@ -211,7 +211,7 @@ class PodServiceConsentFlow @Inject internal constructor(
     val recipient = GrantRecipient.Service(ServiceClientRegistrationId(service.registrationId), clientId, service.grantsVersion)
     val offer = ConsentSelection.Offer(binding.offeredContexts, publicRead = false, contextCreation = true)
     val submission = ConsentSelection.Submission(
-      form.scopes.orEmpty().map { it.trim() }.filter { it.isNotBlank() }.toSet(),
+      ConsentSelection.postedScopes(form.scopes),
       form.newContexts,
       form.newContextScopes,
     )

@@ -412,10 +412,10 @@ class PodSystemResourcesEndpoint @Inject constructor(
   ): Response {
     val credentials = authenticate(pod, requestContext)
     val resourceUri = decodeUriSegmentOrThrow(resourceB64, "resource")
-    // Reads are always available (LOD is read-public); writes only with a write/manage scope.
+    // Reads are always available (LOD is read-public); writes only with a write or write** grant.
     // Mirrors PodResourceEndpoint.buildAllowHeader.
     val methods = mutableListOf("GET", "HEAD", "OPTIONS")
-    val hasWriteScope = credentials.oauthScopes.any { it.endsWith("#write") || it.endsWith("#manage") }
+    val hasWriteScope = credentials.oauthScopes.any { it.endsWith("#write") || it.endsWith("#write**") }
     if (hasWriteScope) {
       methods.addAll(listOf("PUT", "PATCH", "DELETE"))
     }

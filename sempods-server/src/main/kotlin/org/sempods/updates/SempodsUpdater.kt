@@ -5,11 +5,15 @@ import com.google.inject.Injector
 import java.util.concurrent.Executors
 import io.github.oshai.kotlinlogging.KotlinLogging
 
-/** Runs a fixed list of startup maintenance tasks on every boot, without recording run history. */
+/**
+ * Runs a fixed list of startup maintenance tasks on every boot, without recording run history. A task
+ * that must run once records that itself ([ManageWithoutData]).
+ */
 class SempodsUpdater {
 
   private val updates: List<SempodsUpdate> = listOf(
     DcrFingerprintUniqueness(),
+    ManageWithoutData(),
   )
 
   private val updateExecutor = Executors.newSingleThreadExecutor { runnable ->

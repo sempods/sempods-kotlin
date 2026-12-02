@@ -99,6 +99,7 @@ class PodGrantHolders @Inject internal constructor(
       ownerUris = owner.uris,
       services = services,
       resolver = podContextPermissionResolver,
+      podBaseUrl = pod.baseUrl,
     )
   }
 
@@ -196,7 +197,15 @@ internal class GrantHoldersSnapshot(
   val ownerUris: Set<String>,
   private val services: List<HeldService>,
   private val resolver: PodContextPermissionResolver,
+  private val podBaseUrl: String,
 ) {
+
+  /**
+   * Every URI of the person, other than the owner, known by one of [spellings] anywhere on the pod —
+   * holding grants or delegations, whether they reach a given context or not. `null` for nobody.
+   */
+  fun personKnownBy(spellings: Set<String>): Set<String>? =
+    people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
 
   /** Who holds grants reaching [contextUri]; `null` where no such context is registered. */
   fun on(contextUri: String): ContextHolders? {
@@ -219,24 +228,35 @@ internal class GrantHoldersSnapshot(
   }
 
   /**
-   * How many of each group reach every registered context, ascending by context. A service whose
-   * grants reach no data ([ServiceHolder.reachesData]) is not counted.
+   * How many of each group reach every registered context, ascending by context: those reaching its
+   * data, and apart from them those that only manage it ([ContextHolderCounts.managers]). A service
+   * whose tokens reach no data ([ServiceHolder.reachesData]) is in neither.
    */
   fun counts(): List<ContextHolderCounts> = contexts.map { contextUri ->
     val holders = checkNotNull(on(contextUri))
+    val people = holders.people.map { person -> person.grants + person.delegations.flatMap { it.grants } }
+    val ownerApps = holders.ownerApps.map { it.grants }
+    val services = holders.services.filter { it.reachesData }.map { it.grants }
     ContextHolderCounts(
       contextUri = contextUri,
-      people = holders.people.size,
-      ownerApps = holders.ownerApps.size,
-      services = holders.services.count { it.reachesData },
+      people = people.count { it.readsData() },
+      ownerApps = ownerApps.count { it.readsData() },
+      services = services.count { it.readsData() },
+      managers = HolderCounts(
+        people = people.count { !it.readsData() },
+        ownerApps = ownerApps.count { !it.readsData() },
+        services = services.count { !it.readsData() },
+      ),
     )
   }
+
+  private fun List<ReachingGrant>.readsData(): Boolean = any { it.permission.reads }
 
   private fun HeldApp.on(contextUri: String): AppHolder? =
     reaching(grants, contextUri).takeIf { it.isNotEmpty() }?.let { AppHolder(clientId, name, it, lastUsedAt) }
 
   private fun reaching(grants: List<ScopeValidationResult.Context>, contextUri: String): List<ReachingGrant> =
-    grants.mapNotNull { resolver.reaching(it, contextUri) }
+    grants.mapNotNull { resolver.reaching(it, podBaseUrl, contextUri) }
       .distinct()
       .sortedWith(compareBy<ReachingGrant>({ it.inheritedFrom ?: "" }, { it.permission.ordinal }))
 }
@@ -319,9 +339,17 @@ internal data class ServiceHolder(
   val reachesData: Boolean,
 )
 
-/** How many of each group reach one context. */
+/** How many of each group reach one context's data, and [managers]: how many only manage it. */
 internal data class ContextHolderCounts(
   val contextUri: String,
+  val people: Int,
+  val ownerApps: Int,
+  val services: Int,
+  val managers: HolderCounts,
+)
+
+/** How many people, owner's apps and services. */
+internal data class HolderCounts(
   val people: Int,
   val ownerApps: Int,
   val services: Int,

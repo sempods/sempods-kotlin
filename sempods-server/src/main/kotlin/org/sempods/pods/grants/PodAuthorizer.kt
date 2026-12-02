@@ -18,7 +18,7 @@ import org.sempods.spec.PodRef
  * One implementation exists:
  *
  * - [GrantStorePodAuthorizer] — the reference model: durable per-context grants resolved per
- *   request from the grant store, the slash-delimited `<root>#manage` cascade, and `public-read`
+ *   request from the grant store, slash-delimited subtree grants (`read**`, `write**`, `manage`), and `public-read`
  *   as an additive feature scope. [org.sempods.SempodsModule] binds it unconditionally; there is no
  *   authorization switch to get wrong.
  *

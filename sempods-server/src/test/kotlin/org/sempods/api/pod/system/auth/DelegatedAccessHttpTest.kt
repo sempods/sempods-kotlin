@@ -14,8 +14,10 @@ import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
+import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.oauth.PodTokenIssuer
 import org.junit.jupiter.api.Test
 import java.net.URI
@@ -45,6 +47,9 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   @Inject
   private lateinit var webIdUriDeriver: WebIdUriDeriver
 
+  @Inject
+  private lateinit var podGrantsFacade: PodGrantsFacade
+
   private val noteName = "Written through a delegated token"
 
   @Test
@@ -60,7 +65,9 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, state = "connect"))
     assertTrue(page.hidden["csrf"].orEmpty().isNotBlank(), "the form carries its token: ${page.hidden}")
     val public = sempodsTestFactory.publicContextUri(owned.pod.name).toString()
-    assertEquals(setOf(PUBLIC_READ_SCOPE) + rows(notes) + rows(diary) + rows(public), page.offered)
+    // The owner's `manage` reaches every context, so the namespace row offers it on its own.
+    val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
+    assertEquals(setOf(PUBLIC_READ_SCOPE, everyContext) + rows(notes) + rows(diary) + rows(public), page.offered)
     assertEquals(setOf(PUBLIC_READ_SCOPE), page.ticked, "a first dialog pre-ticks public-read alone")
     assertTrue(page.has("durableToggle") && !page.durableTicked, "the lifetime is offered and left unticked")
     assertTrue(page.has("newContextInput"), "the owner may create a context here")
@@ -76,13 +83,55 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     assertEquals("invalid_request", json(withoutVerifier)["error"])
 
     val again = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
-    assertEquals(setOf("$notes#read", "$notes#write"), again.ticked, "the next dialog pre-ticks what was granted")
+    assertEquals(setOf("$notes#write"), again.ticked, "the next dialog selects what was granted, `write` reading too")
     assertTrue(again.has("disconnectBtn"), "and offers to remove it")
     val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(flow.submit(again, owned.cookie)))
     assertEquals(200, exchanged.statusCode, exchanged.responseBody)
     val tokens = Tokens.of(exchanged)
     assertTrue("bearer".equals(tokens.json["token_type"] as String?, ignoreCase = true), tokens.json.toString())
     assertTrue(tokens.accessToken.isNotBlank() && tokens.refreshToken.isNotBlank())
+  }
+
+  @Test
+  fun `the owner delegates manage on every context, and the app administers the pod and reads none of it`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes), name = "Note ${randomId()}")
+    val app = flow.register(owned.pod)
+    val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
+
+    val token = connect(owned, app, setOf(everyContext)).accessToken
+
+    val catalogue = catalogue(owned.pod, token)
+    assertEquals(emptySet(), catalogue.readable)
+    assertTrue(notes in catalogue.manageable, "${catalogue.manageable}")
+    assertFalse(note.toString() in selectIn(owned.pod, token, notes), "managing reads no data")
+    val created = http.preparePut("${podBase(owned.pod)}/_system/contexts/projects")
+      .addHeader("Content-Type", "application/json")
+      .addHeader("Authorization", "Bearer $token")
+      .setBody("{}")
+      .execute()
+    assertEquals(201, created.statusCode, created.responseBody)
+    assertEquals(setOf(everyContext), ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie)).ticked)
+  }
+
+  @Test
+  fun `a person is offered no more than they hold, per permission and reach`() {
+    // `SPS-GRANT-013`: Bob reads `notes` and below it, and manages nothing. His dialog offers
+    // reading `notes`, with or without its sub-contexts, and no write, no manage and no row for the
+    // whole pod.
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    owned.context("diary")
+    val bob = webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email)
+    podGrantsFacade.addWebIdGrants(owned.pod.toHostedPod(sempodsUriBuilder), bob, listOf("$notes#read**"), grantedBy = owned.webId)
+    val app = flow.register(owned.pod)
+
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, signIn(owned.pod.name, bob).cookie))
+
+    assertEquals(setOf(PUBLIC_READ_SCOPE, "$notes#read", "$notes#read**"), page.offered)
+    val submitted = flow.submit(page, signIn(owned.pod.name, bob).cookie, scopes = setOf("$notes#read**"))
+    assertEquals(303, submitted.statusCode, submitted.responseBody)
   }
 
   @Test
@@ -124,7 +173,7 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     assertTrue(entry.toString() in selectIn(owned.pod, token, diary), "the token reads the diary beforehand")
 
     val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
-    assertEquals(setOf("$notes#read", "$notes#write", "$diary#read"), page.ticked)
+    assertEquals(setOf("$notes#write", "$diary#read"), page.ticked)
     val narrowed = flow.submit(page, owned.cookie, scopes = page.ticked - "$diary#read")
     assertEquals(303, narrowed.statusCode, narrowed.responseBody)
 
@@ -321,7 +370,7 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
 
   private fun podBase(pod: PodDbo) = "${SempodsModule.config.apiBaseUrl}${pod.name}"
 
-  private fun rows(context: String) = setOf("$context#read", "$context#write", "$context#manage")
+  private fun rows(context: String) = listOf("read", "read**", "write", "write**", "manage").mapTo(mutableSetOf()) { "$context#$it" }
 
   /** Renders the dialog, ticks [scopes], submits and redeems the code. */
   private fun connect(owned: Owned, app: DelegatedAccessFlow.App, scopes: Set<String>, durable: Boolean = false): Tokens {

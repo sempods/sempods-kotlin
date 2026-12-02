@@ -2380,6 +2380,32 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `tools call authorize from a bearer that only manages challenges once, and acknowledges the replay`() {
+    // `SPS-MCP-011`, `SPS-MCP-013`: `manage` reads and writes nothing, so the bearer is challenged.
+    // The person may approve `manage` alone again; the replay then carries no data access either,
+    // and is acknowledged, so the client does not loop. A later fresh call is challenged again.
+    val pod = sempodsTestFactory.newPod()
+    val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
+    val manager = mintScopedToken(pod.name, listOf("$contextUri#manage"))
+    val body = objectMapper.writeValueAsString(
+      mapOf("jsonrpc" to "2.0", "id" to 125, "method" to "tools/call", "params" to mapOf("name" to "authorize", "arguments" to emptyMap<String, Any>())),
+    )
+    fun call(token: String) = httpClient.preparePost(mcpUrl(pod.name))
+      .addHeader("Content-Type", "application/json")
+      .addHeader("Authorization", "Bearer $token")
+      .setBody(body)
+      .execute()
+
+    assertEquals(401, call(manager).statusCode, "a bearer that only manages is challenged")
+    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage"))
+    val replay = call(replayToken)
+
+    assertEquals(200, replay.statusCode, replay.responseBody)
+    assertTrue(replay.responseBody.contains("\\\"authorized\\\":true"), replay.responseBody)
+    assertEquals(401, call(replayToken).statusCode, "the challenge is spent: a fresh call is challenged again")
+  }
+
+  @Test
   fun `tools call authorize with reauthorize=true from anonymous returns success on authenticated replay`() {
     // Anonymous `reauthorize=true` starts the default OAuth flow without a bearer.
     // The replay then arrives with the newly issued bearer but the same tool body.

@@ -198,9 +198,9 @@ class PodWebIdGrantsDao internal constructor(db: MongoDatabase, collectionName: 
     grantRows.deleteMany(Filters.eq(PodWebIdGrantDboFields.podId, podId)).deletedCount
 
   /**
-   * Removes every grant whose scope is `<contextUri>#read`, `<contextUri>#write`, or
-   * `<contextUri>#manage`. Used by the context-cascade delete path. Uses an exact
-   * `Filters.in` over the three permission strings (not a `startsWith` regex) so a sibling
+   * Removes every grant anchored at [contextUri], one string per permission
+   * ([PodGrantsDao.CONTEXT_PERMISSIONS]). Used by the context-cascade delete path. Uses an exact
+   * `Filters.in` over the five permission strings (not a `startsWith` regex) so a sibling
    * context sharing a URI prefix (e.g. deleting `/tasks` must not sweep `/tasks-private#read`)
    * is never touched — same rule as [PodGrantsDao.deleteByContext].
    */

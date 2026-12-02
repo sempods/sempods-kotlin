@@ -293,8 +293,8 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
       screen.contexts.singleOrNull { it.uri == owned.readScope.substringBefore('#') },
       "was: ${screen.contexts}",
     )
-    assertTrue(context.readGranted, "read was granted")
-    assertTrue(!context.writeGranted && !context.manageGranted, "and nothing else was")
+    assertEquals(listOf(owned.readScope), context.options.filter { it.selected }.map { it.value }, "read was granted")
+    assertTrue(!context.manageGranted, "and nothing else was")
   }
 
   @Test
@@ -312,10 +312,9 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
       screen.contexts.singleOrNull { it.uri == owned.readScope.substringBefore('#') },
       "was: ${screen.contexts}",
     )
-    assertTrue(
-      !context.readGranted && !context.writeGranted && !context.manageGranted,
-      "nothing has been delegated to this app yet",
-    )
+    assertTrue(context.noAccess && !context.manageGranted, "nothing has been delegated to this app yet")
+    assertEquals(5, context.options.size, "the owner can delegate every choice of data access")
+    assertTrue(context.manageOffered)
   }
 
   @Test

@@ -75,9 +75,9 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
     grantRows.deleteMany(Filters.eq(PodGrantDboFields.podId, podId)).deletedCount
 
   /**
-   * Removes every grant whose scope is `<contextUri>#read`, `<contextUri>#write`, or
-   * `<contextUri>#manage`. Used by the context-cascade delete path. Uses an exact
-   * `Filters.in` over the three permission strings rather than a `startsWith` regex so
+   * Removes every grant anchored at [contextUri], one string per permission
+   * ([CONTEXT_PERMISSIONS]). Used by the context-cascade delete path. Uses an exact
+   * `Filters.in` over the five permission strings rather than a `startsWith` regex so
    * that a sibling context with a prefix-overlapping URI (e.g. deleting `/tasks` would
    * otherwise sweep `/tasks-private#read`) is never touched.
    */
@@ -285,7 +285,7 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
      * `org.sempods.pods.grants.ScopePermission`, kept as plain strings here so the persistence
      * layer does not reach up into the grants service package.
      */
-    val CONTEXT_PERMISSIONS = listOf("read", "write", "manage")
+    val CONTEXT_PERMISSIONS = listOf("read", "read**", "write", "write**", "manage")
 
     private fun anchoredScopes(contextUri: String): List<String> =
       CONTEXT_PERMISSIONS.map { "$contextUri#$it" }

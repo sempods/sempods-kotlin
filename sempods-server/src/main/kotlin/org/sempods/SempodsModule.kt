@@ -475,7 +475,7 @@ class SempodsModule : BaseModule() {
    */
   /**
    * Binds the authorization seam ([PodAuthorizer]) to [GrantStorePodAuthorizer] — durable
-   * per-context grants, resolved per request, with the `<root>#manage` cascade and `public-read`
+   * per-context grants, resolved per request, with subtree grants (`read**`, `write**`, `manage`) and `public-read`
    * as an additive feature scope.
    *
    * A single unconditional binding, like [bindAdminAuthorizer] and unlike [bindAiService]: every

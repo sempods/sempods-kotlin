@@ -158,8 +158,10 @@ already says whose they are.
 
 [`SempodsUpdater`](../src/main/kotlin/org/sempods/updates/SempodsUpdater.kt) is a small startup
 helper for registered maintenance tasks. It runs the list on every boot, keeps no run history,
-and logs task failures while startup continues. Its current task maintains the DCR fingerprint
-index. The execution contract is in
+and logs task failures while startup continues. One task maintains the DCR fingerprint index.
+[`ManageWithoutData`](../src/main/kotlin/org/sempods/updates/ManageWithoutData.kt) converts the
+`manage` grants stored before 0.4.0 and must not run twice, so it records that it ran as a row in
+`updates`, keyed by its name. The execution contract is in
 [`SempodsUpdate`](../src/main/kotlin/org/sempods/updates/SempodsUpdate.kt).
 
 Supported upgrades are a [deployment responsibility](../../docs/concepts/modularity.md#deployment-and-upgrades).

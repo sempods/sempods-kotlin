@@ -941,10 +941,10 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `PUT with bogus pod-root manage scope must not authorize writes anywhere in the pod`() {
-    // Hardening: `<pod-base>#manage` is rejected by [PodScopeValidator] (pod base is
+  fun `PUT with a subtree grant on the pod root authorizes writes nowhere in the pod`() {
+    // Hardening: `<pod-base>#write**` is rejected by [PodScopeValidator] (pod base is
     // not itself a context URI), but a string-matching authorizer would mistake the
-    // pod root as a manage root and grant write access to every `<pod-base>/*` context.
+    // pod root as a subtree root and grant write access to every `<pod-base>/*` context.
     // The resolver-side sanitizer drops the bogus scope before it reaches
     // [PodContextWriteAuthorizer], which independently validates via the scope
     // parser. This test exercises the full path: malformed JWT → 403, no writes.
@@ -957,7 +957,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
       label = null, description = null, createdBy = "test",
     )
     val podRoot = "${SempodsModule.config.apiBaseUrl}${pod.name}"
-    val bogusToken = mintScopedToken(pod.name, listOf("${podRoot}#manage"))
+    val bogusToken = mintScopedToken(pod.name, listOf("${podRoot}#write**"))
 
     val eventId = TestUtil.randomId()
     val eventUri = sempodsTestFactory.eventUri(podName = pod.name, eventId = eventId)
@@ -975,13 +975,13 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(
       403,
       response.statusCode,
-      "pod-root manage scope must NOT authorize writes (got ${response.statusCode})"
+      "pod-root write** grant must NOT authorize writes (got ${response.statusCode})"
     )
   }
 
   @Test
-  fun `PUT with manage scope on context root should reject writes to a sibling-prefix context`() {
-    // Regression: raw startsWith would let `tasks#manage` reach `tasks-private` because the
+  fun `PUT with write** on a context root is refused in a sibling-prefix context`() {
+    // Regression: raw startsWith would let `tasks#write**` reach `tasks-private` because the
     // string prefix matches. Manage must only authorize the root itself or slash-delimited
     // descendants.
     val pod = sempodsTestFactory.newPod()
@@ -999,7 +999,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
       contextUri = siblingContextUri.toString(),
       label = null, description = null, createdBy = "test",
     )
-    val manageRootToken = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#write**"))
 
     val eventId = TestUtil.randomId()
     val eventUri = sempodsTestFactory.eventUri(podName = pod.name, eventId = eventId)
@@ -1010,59 +1010,59 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
       withContext("${SempodsModule.config.apiBaseUrl}${pod.name}/events/$eventId", siblingContextUri.toString())
     )
       .addHeader("Content-Type", "application/n-quads")
-      .addHeader("Authorization", "Bearer $manageRootToken")
+      .addHeader("Authorization", "Bearer $subtreeToken")
       .setBody(nQuads)
       .execute()
 
     assertEquals(
       403,
       response.statusCode,
-      "manage on '$rootContextUri' must NOT authorize writes to sibling '$siblingContextUri'"
+      "write** on '$rootContextUri' must NOT authorize writes to sibling '$siblingContextUri'"
     )
   }
 
   @Test
-  fun `PUT with manage scope on context root should authorize writes to a slash-delimited descendant`() = withSetup {
+  fun `PUT with write** on a context root authorizes writes to a slash-delimited descendant`() = withSetup {
     val pod = sempodsTestFactory.newPod()
     val (rootContextUri, childContextUri) = registerRootAndChild(pod)
-    val manageRootToken = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#write**"))
     val eventUri = sempodsTestFactory.eventUri(podName = pod.name)
     val nQuads = """
       <${eventUri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://schema.org/Event> <${childContextUri}> .
       <${eventUri}> <https://schema.org/name> "manage-descendant-${TestUtil.randomId()}" <${childContextUri}> .
     """.trimIndent()
 
-    val put = podAs(pod.name, bearer = manageRootToken).resources()
+    val put = podAs(pod.name, bearer = subtreeToken).resources()
       .put(eventUri.toString(), SempodsGraphFormat.N_QUADS, SempodsContent.of(nQuads), SempodsWriteOptions.inContext(childContextUri.toString()))
 
-    assertEquals(201, put.status, "manage on '$rootContextUri' must authorize writes to descendant '$childContextUri'")
+    assertEquals(201, put.status, "write** on '$rootContextUri' must authorize writes to descendant '$childContextUri'")
   }
 
   @Test
-  fun `GET with manage scope on context root should return statements from a slash-delimited descendant`() = withSetup {
-    // Read-side counterpart to "PUT with manage scope … descendant". A service token
-    // carrying only `<R>#manage` must reach `<R>/...` for reads too — otherwise a client
+  fun `GET with write** on a context root returns statements from a slash-delimited descendant`() = withSetup {
+    // Read-side counterpart to "PUT with write** grant … descendant". A service token
+    // carrying only `<R>#write**` must reach `<R>/...` for reads too — otherwise a client
     // can write `<R>/events/abc` and immediately get 404 on GET. See
     // `SPS-GRANT-007` (sempods-spec).
     val pod = sempodsTestFactory.newPod()
     val (rootContextUri, childContextUri) = registerRootAndChild(pod)
-    val manageRootToken = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#write**"))
     val eventUri = sempodsTestFactory.eventUri(podName = pod.name)
     val nameLiteral = "manage-descendant-read-${TestUtil.randomId()}"
-    putNQuads(pod.name, manageRootToken, eventUri, childContextUri, """
+    putNQuads(pod.name, subtreeToken, eventUri, childContextUri, """
       <${eventUri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://schema.org/Event> <${childContextUri}> .
       <${eventUri}> <https://schema.org/name> "$nameLiteral" <${childContextUri}> .
     """.trimIndent())
 
-    val read = podAs(pod.name, bearer = manageRootToken).resources().getText(eventUri.toString(), SempodsGraphFormat.N_QUADS)
+    val read = podAs(pod.name, bearer = subtreeToken).resources().getText(eventUri.toString(), SempodsGraphFormat.N_QUADS)
 
-    assertEquals(200, read.status, "manage on '$rootContextUri' must authorize reads on descendant '$childContextUri'")
+    assertEquals(200, read.status, "write** on '$rootContextUri' must authorize reads on descendant '$childContextUri'")
     assertTrue(read.body.orEmpty().contains(nameLiteral), "the read should include the literal stored in the descendant context")
   }
 
   @Test
-  fun `GET with manage scope on context root must not return statements from a sibling-prefix context`() {
-    // Regression: raw `startsWith` would let `<R>#manage` reach `<R>-private`. The read
+  fun `GET with write** on a context root returns no statements from a sibling-prefix context`() {
+    // Regression: raw `startsWith` would let `<R>#write**` reach `<R>-private`. The read
     // expansion must use the same slash-delimited rule the write authorizer uses
     // (see `PodContextWriteAuthorizer.kt`), so neither path crosses sibling-prefix
     // boundaries.
@@ -1100,19 +1100,19 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
       .execute()
     assertTrue(seedResponse.statusCode in 200..299, "precondition: seed must succeed")
 
-    // Now read with a token that has manage on the root only — sibling must stay invisible.
-    val manageRootToken = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    // Now read with a token that has write** on the root only — sibling must stay invisible.
+    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#write**"))
     val getResponse = httpClient.prepareGet(
       "${SempodsModule.config.apiBaseUrl}${pod.name}/events/$eventId"
     )
       .addHeader("Accept", "application/n-quads")
-      .addHeader("Authorization", "Bearer $manageRootToken")
+      .addHeader("Authorization", "Bearer $subtreeToken")
       .execute()
 
     assertEquals(
       404,
       getResponse.statusCode,
-      "manage on '$rootContextUri' must NOT authorize reads on sibling '$siblingContextUri'"
+      "write** on '$rootContextUri' must NOT authorize reads on sibling '$siblingContextUri'"
     )
   }
 

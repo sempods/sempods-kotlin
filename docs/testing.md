@@ -74,8 +74,8 @@ suite's own, as it is for any consumer holding names rather than pods. Two thing
 free choices:
 
 - **The seeder is an ordinary OAuth client, not the pod owner.** `PodContextWriteAuthorizer`
-  matches `<context>#write` or a covering `<root>#manage` and has no owner branch, and the scope
-  validator refuses a blanket `<pod-base>#manage`. So it holds per-context scopes, re-derived from
+  matches `<context>#write` or a covering `<root>#write**` and has no owner branch, and the scope
+  validator refuses a blanket `<pod-base>#write**`. So it holds per-context scopes, re-derived from
   the registry on each call — a token minted before a context existed carries no scope for it.
 - **It carries its own `clientId`/`webId`.** Grants are authoritative per `(pod, clientId, webId)`,
   so sharing an identity with `SempodsIntegrationTest.mintScopedToken` would let seeding revoke

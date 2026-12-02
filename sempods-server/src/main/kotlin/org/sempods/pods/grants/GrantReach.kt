@@ -1,0 +1,98 @@
+package org.sempods.pods.grants
+
+import org.sempods.commons.net.SempodsPodRoutes
+
+/**
+ * Reach and intersection of the grants of one pod (sempods-spec `spec/core/grants.md` §2, §3 and
+ * §5), over grants [PodScopeValidator] accepted. The read path, the write path, delegation, the
+ * cascades and the owner's grant listing ask here, so they cannot drift apart.
+ *
+ * **Reach** (`SPS-GRANT-007`). A plain `read` or `write` reaches its anchor. `read**`, `write**` and
+ * `manage` reach the anchor and every context whose IRI continues it with `/`, registered or not
+ * (`SPS-GRANT-033`). A raw `startsWith` would let `tasks` reach `tasks-private`. `manage` on the
+ * context namespace `{pod}/_system/contexts` reaches every context of the pod, those of an older
+ * shape outside the namespace included.
+ *
+ * **Intersection** (`SPS-GRANT-028`) is taken per permission and over reach, never over grant
+ * strings: `notes#write**` ∩ `notes#write` is `notes#write`, and `notes#write**` ∩
+ * `notes/work#read**` is `notes/work#read**`. The result is kept as grants with their reach, so a
+ * context created later below an anchor is reached by what the intersection kept.
+ */
+class GrantReach(podBaseUrl: String) {
+
+  private val podBase = podBaseUrl.trimEnd('/') + "/"
+
+  /** `{pod}/_system/contexts`: the anchor of a pod-wide `manage`, and of nothing else. */
+  val namespace: String = podBase + SempodsPodRoutes.CONTEXT_PATH_PREFIX.trimEnd('/')
+
+  /** Whether [grant] reaches [contextUri]. */
+  fun reaches(grant: ScopeValidationResult.Context, contextUri: String): Boolean =
+    if (grant.permission.subtree) covers(grant.contextUri, contextUri) else grant.contextUri == contextUri
+
+  /**
+   * Whether [contextUri] is [anchor] or lies below it, by the slash-delimited rule: the anchor, or
+   * the anchor followed by `/`. The namespace covers every IRI of the pod below it and beside it.
+   */
+  fun covers(anchor: String, contextUri: String): Boolean = when {
+    contextUri == anchor -> true
+    anchor == namespace -> contextUri.startsWith(podBase) && !isAtOrAboveNamespace(contextUri)
+    else -> contextUri.startsWith("$anchor/")
+  }
+
+  /** What [a] and [b] both allow, as one grant, or `null` where they share nothing. */
+  fun meet(a: ScopeValidationResult.Context, b: ScopeValidationResult.Context): ScopeValidationResult.Context? {
+    val reads = a.permission.reads && b.permission.reads
+    val writes = a.permission.writes && b.permission.writes
+    val administers = a.permission.administers && b.permission.administers
+    if (!reads && !administers) return null
+    val (anchor, subtree) = when {
+      a.permission.subtree && b.permission.subtree -> when {
+        covers(a.contextUri, b.contextUri) -> b.contextUri to true
+        covers(b.contextUri, a.contextUri) -> a.contextUri to true
+        else -> return null
+      }
+
+      a.permission.subtree -> if (covers(a.contextUri, b.contextUri)) b.contextUri to false else return null
+      b.permission.subtree -> if (covers(b.contextUri, a.contextUri)) a.contextUri to false else return null
+      a.contextUri == b.contextUri -> a.contextUri to false
+      else -> return null
+    }
+    val permission = ScopePermission.of(reads = reads, writes = writes, administers = administers, subtree = subtree)
+      ?: return null
+    return grant(anchor, permission)
+  }
+
+  /** Whether [outer] allows everything [inner] allows, wherever [inner] reaches. */
+  fun includes(outer: ScopeValidationResult.Context, inner: ScopeValidationResult.Context): Boolean =
+    meet(outer, inner)?.let { it.contextUri == inner.contextUri && it.permission == inner.permission } == true
+
+  /**
+   * What [held] and [wanted] have in common, per permission and reach (`SPS-GRANT-028`), without a
+   * grant another one of the result already includes.
+   */
+  fun intersect(
+    held: Collection<ScopeValidationResult.Context>,
+    wanted: Collection<ScopeValidationResult.Context>,
+  ): Set<ScopeValidationResult.Context> =
+    reduce(wanted.flatMap { w -> held.mapNotNull { h -> meet(h, w) } })
+
+  /** [grants] without the ones another of them includes, one of two equal ones kept. */
+  fun reduce(grants: Collection<ScopeValidationResult.Context>): Set<ScopeValidationResult.Context> {
+    val distinct = grants.distinctBy { it.contextUri to it.permission }
+    return distinct.filterTo(linkedSetOf()) { grant ->
+      distinct.none { other -> other !== grant && includes(other, grant) }
+    }
+  }
+
+  private fun isAtOrAboveNamespace(uri: String): Boolean {
+    val candidate = uri.trimEnd('/')
+    return namespace == candidate || namespace.startsWith("$candidate/")
+  }
+
+  companion object {
+
+    /** The grant [permission] on [anchor], as [PodScopeValidator] would read its string. */
+    fun grant(anchor: String, permission: ScopePermission): ScopeValidationResult.Context =
+      ScopeValidationResult.Context(raw = "$anchor#${permission.value}", contextUri = anchor, permission = permission)
+  }
+}

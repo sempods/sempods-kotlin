@@ -37,8 +37,10 @@ services. The owner selects the complete explicit grant set. **Confirming replac
 a provisional registration; confirming an empty selection removes every grant and keeps the
 registration active. Cancelling changes nothing.** Existing grants are preselected. Alice can
 choose existing contexts or create a private context. For a worker that creates its own child
-contexts, she can create `apps/notes-sync` and grant
-`https://pods.example/alice/_system/contexts/apps/notes-sync#manage`, which reaches that subtree only.
+contexts, she can create `apps/notes-sync` and grant it
+`https://pods.example/alice/_system/contexts/apps/notes-sync#write**`, which reads and writes that
+subtree, and `#manage` on the same context, which creates and deletes contexts in it and reads
+nothing.
 
 The consent URL proposes no contexts. A service name is self-declared: Alice should compare the
 client ID on the consent screen with the one her program shows.
@@ -228,7 +230,7 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 
 | Method and path | Result |
 |---|---|
-| `GET /_system/auth/grants` | For every registered context, how many `people`, `apps` and `services` reach it |
+| `GET /_system/auth/grants` | For every registered context, how many `people`, `apps` and `services` reach its data, and in `managers` how many only manage it |
 | `GET /_system/auth/grants/{context}` | Who holds grants reaching one context, grouped |
 | `PUT /_system/auth/grants/{context}/people/{webId}` | Make `{"permissions": [...]}` the person's direct grants there; answers their entry |
 | `DELETE /_system/auth/grants/{context}/people/{webId}` | Withdraw the person's direct grants there, and the apps acting for them that those grants backed |
@@ -245,10 +247,10 @@ the owner's apps are a group of their own:
   "context_iri": "https://pods.example/alice/_system/contexts/notes/work",
   "people": [{
     "web_id": "https://id.example/bob",
-    "permissions": ["read", "write", "manage"],
+    "permissions": ["read", "write"],
     "grants": [
       {"permission": "read", "inherited_from": null},
-      {"permission": "manage", "inherited_from": "https://pods.example/alice/_system/contexts/notes"}
+      {"permission": "write**", "inherited_from": "https://pods.example/alice/_system/contexts/notes"}
     ],
     "delegations": [{"client_id": "dyn:k3", "client_name": "Notes", "permissions": ["read"],
                      "grants": [{"permission": "read", "inherited_from": null}],
@@ -264,13 +266,26 @@ the owner's apps are a group of their own:
 Only explicit grants are listed. A public context is readable by anyone, and withdrawing grants
 leaves that as it is.
 
-`permissions` is what the holder can do, as the [context catalogue](oauth.md#managing-contexts)
-reports it. `grants` are the grants behind it. A service holding the management authority is listed
-with its grants and empty `permissions`, and the counts leave it out: its tokens reach no data. A grant with `inherited_from` is a `#manage` grant
-on that ancestor; here Bob's `notes#manage` reaches `notes/work`. Withdrawing Bob on `notes/work`
-removes his `read` there and leaves `notes#manage` standing. Where only an inherited grant reaches
-the context, the pod answers `409` with `inherited_from`: withdraw it on the ancestor, which ends it
-on every context it covers.
+`grants` are the grants reaching the context, each with one of the five permissions `read`,
+`read**`, `write`, `write**` and `manage`. `permissions` is what the holder can do with them, as the
+[context catalogue](oauth.md#managing-contexts) reports it: `write` implies `read`, and `manage`
+implies neither. A grant with `inherited_from` is a subtree grant on that ancestor — the context
+namespace `{pod}/_system/contexts` for a `manage` reaching every context. Here Bob's `notes#write**`
+reaches `notes/work`; withdrawing Bob on `notes/work` removes his `read` there and leaves
+`notes#write**` standing. Where only an inherited grant reaches the context, the pod answers `409`
+with `inherited_from`: withdraw it on the ancestor, which ends it on every context it covers.
+
+A holder whose `permissions` are `["manage"]` administers the context and reaches none of its data.
+The counts leave such holders out and count them in `managers`, so a console can show who reads a
+context apart from who only manages it. A service holding the management authority is listed with
+its grants and empty `permissions`, and counted nowhere:
+
+<!-- doc-example: illustrative; answer shape checked against PodGrantManagementRoutes and PodGrantsEndpointHttpTest -->
+```json
+{"contexts": [{"context_iri": "https://pods.example/alice/_system/contexts/notes",
+               "people": 1, "apps": 1, "services": 0,
+               "managers": {"people": 1, "apps": 0, "services": 0}}]}
+```
 
 `last_used_at` is when the holder last received a token: a service through Client Credentials, an
 app a refresh token for that person. A request with a token already held does not move it. The
@@ -284,20 +299,20 @@ can still be listed with delegations there, such as a former owner. Withdrawing 
 delegations on this context alone; one reaching it from an ancestor answers `409` like a grant. An
 app left holding nothing loses its refresh tokens.
 
-Setting a person's grants replaces their direct grants on that one context. Alice's console gives
-Bob read and write on `notes`:
+Setting a person's grants replaces their direct grants on that one context, with any of the five
+permissions. Alice's console gives Bob read and write on `notes`:
 
 <!-- doc-example: illustrative; checked against PodGrantsEndpointHttpTest -->
 ```http
 PUT /alice/_system/auth/grants/aHR0cHM6Ly9wb2RzLmV4YW1wbGUvYWxpY2UvX3N5c3RlbS9jb250ZXh0cy9ub3Rlcw/people/aHR0cHM6Ly9pZC5leGFtcGxlL2JvYg
 Content-Type: application/json
 
-{"permissions": ["read", "write"]}
+{"permissions": ["write"]}
 ```
 
 The answer is Bob's entry as the listing shows it. A later `{"permissions": ["read"]}` also takes
 `write` from the apps acting for Bob there; a wider set gives those apps nothing until Bob delegates
-it in his own consent. A `#manage` grant from an ancestor stays as it is. The person is named by an
+it in his own consent. A subtree grant from an ancestor stays as it is. The person is named by an
 absolute `http` or `https` WebID, and not the owner's. No version is checked: two consoles setting
 Bob's grants on `notes` at the same moment can leave him both sets, and the next set replaces them.
 Apps and services are not granted here.

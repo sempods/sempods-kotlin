@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org">
-<!-- The grant selection every consent dialog shares: the context rows with read, write and manage,
-     and creating a context. A dialog shell includes these fragments and carries everything that is
+<!-- The grant selection every consent dialog shares: the context rows, each with a choice of data
+     access and a box for manage, and creating a context. A dialog shell includes these fragments and carries everything that is
      about its recipient — the header, the lifetime control, public-read, the way out.
 
      The fragments read the shell's variables: `contexts` (a list of `PodConsentContext`),
@@ -63,6 +63,15 @@
       color: #424245;
       cursor: pointer;
       user-select: none;
+    }
+
+    .permissions select {
+      font-size: .8125rem;
+      padding: .25rem .375rem;
+      border: 1px solid #d2d2d7;
+      border-radius: 6px;
+      background: #fff;
+      color: #1d1d1f;
     }
 
     .permissions input[type="checkbox"] {
@@ -189,34 +198,31 @@
   <div th:fragment="contexts" class="contexts-list" th:if="${!contexts.isEmpty()}">
     <h2>Contexts</h2>
     <div class="context-item" th:each="ctx : ${contexts}">
-      <div class="context-name" th:text="${ctx.relativePath}">public/tasks</div>
+      <div class="context-name" th:text="${ctx.wholePod} ? 'Every context of this pod' : ${ctx.relativePath}">public/tasks</div>
       <div class="context-path" th:text="${ctx.uri}">https://pod.example.com/public/tasks</div>
-      <!-- A note without a box: the grant it describes is the root's, and unticking the root
-           above takes it back. -->
-      <div class="context-note" th:if="${ctx.managedVia != null}">
-        Also reached through <em>Manage</em> on <span th:text="${ctx.managedVia}">apps/notes</span>.
+      <!-- A note without a control: the grant it describes is the ancestor's, and changing the
+           ancestor's row changes it. -->
+      <div class="context-note" th:if="${ctx.reachedVia != null}">
+        Also reached through a grant on <span th:text="${ctx.reachedVia}">apps/notes</span>.
       </div>
       <div class="permissions">
-        <label>
-          <input type="checkbox"
-                 th:name="'scope'"
-                 th:value="${ctx.uri + '#read'}"
-                 th:checked="${ctx.readGranted}"/>
-          Read
-        </label>
-        <label>
-          <input type="checkbox"
-                 th:name="'scope'"
-                 th:value="${ctx.uri + '#write'}"
-                 th:checked="${ctx.writeGranted}"/>
-          Write
-        </label>
-        <label>
+        <!-- One choice of data access. A choice of two grants posts both in one value, separated by
+             a space; "No access" posts nothing. -->
+        <select th:if="${!ctx.options.isEmpty()}"
+                th:name="'scope'"
+                th:attr="aria-label=${'Data access on ' + ctx.relativePath}">
+          <option value="" th:selected="${ctx.noAccess}">No access</option>
+          <option th:each="opt : ${ctx.options}"
+                  th:value="${opt.value}"
+                  th:text="${opt.label}"
+                  th:selected="${opt.selected}">Read</option>
+        </select>
+        <label th:if="${ctx.manageOffered}">
           <input type="checkbox"
                  th:name="'scope'"
                  th:value="${ctx.uri + '#manage'}"
                  th:checked="${ctx.manageGranted}"/>
-          Manage
+          <span th:text="${ctx.wholePod} ? 'Manage every context: create and delete contexts and give others access, without access to the data' : 'Manage: create and delete sub-contexts and give others access, without access to the data'">Manage</span>
         </label>
       </div>
     </div>
@@ -261,17 +267,19 @@
            their value is `<relative-path>#<permission>` and the server resolves it against the
            context it just created. Existing contexts below post their full IRI as `scope`. -->
       <div class="permissions">
+        <!-- `data-perms` holds the permissions of a choice; `addContext()` turns each into
+             `<relative-path>#<permission>`, two of them separated by a space. -->
+        <select name="new_context_scope" aria-label="Data access on the new context">
+          <option value="" data-perms="">No access</option>
+          <option value="" data-perms="read">Read</option>
+          <option value="" data-perms="read**">Read, sub-contexts too</option>
+          <option value="" data-perms="write" selected>Read and write</option>
+          <option value="" data-perms="write read**">Read and write, sub-contexts read only</option>
+          <option value="" data-perms="write**">Read and write, sub-contexts too</option>
+        </select>
         <label>
-          <input type="checkbox" name="new_context_scope" value="" data-perm="read" checked/>
-          Read
-        </label>
-        <label>
-          <input type="checkbox" name="new_context_scope" value="" data-perm="write" checked/>
-          Write
-        </label>
-        <label>
-          <input type="checkbox" name="new_context_scope" value="" data-perm="manage"/>
-          Manage
+          <input type="checkbox" name="new_context_scope" value="" data-perms="manage"/>
+          Manage: create and delete sub-contexts and give others access, without access to the data
         </label>
       </div>
     </div>
@@ -384,7 +392,7 @@
       }
       // Preview only — see the note on the input's data attributes.
       var previewUri = podBaseUrl + contextPrefix + value;
-      var existingScopes = document.querySelectorAll('.contexts-list input[name="scope"]');
+      var existingScopes = document.querySelectorAll('.contexts-list [name="scope"], .contexts-list [name="scope"] option');
       for (var j = 0; j < existingScopes.length; j++) {
         if (existingScopes[j].value.indexOf(previewUri + '#') === 0) {
           showError('“' + value + '” already exists on this pod — grant it above instead.');
@@ -396,8 +404,9 @@
       item.querySelector('input[name="new_context"]').value = value;
       item.querySelector('.context-name').textContent = value;
       item.querySelector('.context-path').textContent = previewUri;
-      item.querySelectorAll('input[name="new_context_scope"]').forEach(function(cb) {
-        cb.value = value + '#' + cb.getAttribute('data-perm');
+      item.querySelectorAll('[data-perms]').forEach(function(control) {
+        var perms = control.getAttribute('data-perms');
+        control.value = perms ? perms.split(' ').map(function(perm) { return value + '#' + perm; }).join(' ') : '';
       });
       item.querySelector('.remove-btn').onclick = function() { item.remove(); };
       container.appendChild(item);

@@ -47,6 +47,14 @@ internal object SempodsCollections {
   /** Media registry, one row per `(pod, media)`. Without it an upload is unreachable. */
   const val MEDIA = "media"
 
+  // --- The server's own ---
+
+  /**
+   * The startup updates that run once, one row each, keyed by the update's name: written when it
+   * finished, so a later boot skips it (`org.sempods.updates.SempodsUpdate`).
+   */
+  const val UPDATES = "updates"
+
   // --- OAuth ---
 
   /** Service clients (`client_credentials`) — how an operator-minted caller reaches a pod. */
@@ -104,6 +112,7 @@ internal object SempodsCollections {
     GRANTS,
     WEB_ID_GRANTS,
     MEDIA,
+    UPDATES,
     OAUTH_SERVICE_CLIENTS,
     OAUTH_SERVICE_AUDIT_LOG,
     OAUTH_CLIENT_REGISTRATIONS,

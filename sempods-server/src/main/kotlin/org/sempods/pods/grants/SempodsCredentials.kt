@@ -27,14 +27,13 @@ data class SempodsCredentials @JvmOverloads constructor(
   val restrictedContexts: Set<URI>?,
   val oauthClientId: String? = null,
   /**
-   * Effective scope set used for authorization decisions: synthetic
-   * `<C>#read|write|manage` entries derived from manage-cascade expansion
-   * are included so the read and write paths agree. See
-   * [PodContextPermissionResolver.expandManageCascade].
+   * Effective scope set used for authorization decisions: the stored grants, and a plain
+   * `<C>#read|write|manage` for every registered context a subtree grant among them reaches, so the
+   * read and write paths agree. See [PodContextPermissionResolver.expandSubtrees].
    */
   val oauthScopes: Set<String> = emptySet(),
   /**
-   * The token's granted scopes before manage-cascade expansion, validator-sanitized. Use this on
+   * The token's granted scopes before subtree expansion, validator-sanitized. Use this on
    * surfaces that report what the client was granted (audit lines, the `authorize` tool's
    * idempotent response, the public-read upgrade check) so the count and contents do not shift
    * with the pod owner's context registry. The verbatim JWT scope claim is captured in the

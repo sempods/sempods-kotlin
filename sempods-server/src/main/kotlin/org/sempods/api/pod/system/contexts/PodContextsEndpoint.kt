@@ -38,8 +38,9 @@ import org.sempods.pods.ResourceValidator
  *
  * **Creating and deleting a context is not here.** That is the spec's optional `context-management`
  * module, served by `:sempods-context-management` on the same path through
- * [PodContextLifecycleRoutes]. Without it the catalogue reports no `manageableContext` and no
- * caller holds the registry authority below ([ServedModules]).
+ * [PodContextLifecycleRoutes]. Without it no caller holds the registry authority below
+ * ([ServedModules]); a context a `manage` grant reaches is reported as manageable all the same
+ * (`SPS-CTX-034`).
  *
  * The catalogue shows a bearer carrying the owner's approved [CONTEXTS_MANAGE_SCOPE] every registered
  * context as `manage` alone ([holdsRegistryAuthority]).
@@ -77,8 +78,9 @@ class PodContextsEndpoint @Inject internal constructor(
    * the graph. Every path below `_system/contexts/` lands here, so a write about a subject under it
    * is refused ([ContextPathRules.reservedSubjectReason]): no resource shares an IRI with a context.
    *
-   * Visibility follows the listing: a caller sees a context exactly when [list] would include it,
-   * and gets 404 otherwise — never a 403, which would confirm that the context exists.
+   * Visibility follows the listing: a caller sees a context exactly when [list] would include it —
+   * one it may read, or one its `manage` reaches — and gets 404 otherwise, never a 403, which would
+   * confirm that the context exists.
    */
   @GET
   @Path("{contextPath: .+}")
@@ -99,13 +101,13 @@ class PodContextsEndpoint @Inject internal constructor(
     val dbo = podContextsDao.fetchByContextUri(podId = podId, contextUri = contextUri.toString())
       ?: throw ContextRegistryResponses.unknownContext()
 
-    val effective = served.shown(contextPermissionResolver.describeEffectivePermissions(
+    val effective = contextPermissionResolver.describeEffectivePermissions(
       effectiveScopes = credentials.oauthScopes,
       rawScopes = credentials.oauthRawScopes,
       visibleContexts = credentials.restrictedContexts.orEmpty(),
       podBaseUrl = podBaseUrl,
       registryContexts = if (registryAuthority) listOf(dbo.contextUri) else emptyList(),
-    ))
+    )
     val entry = effective.byContext[dbo.contextUri]
       ?: throw ContextRegistryResponses.unknownContext()
 
@@ -132,13 +134,13 @@ class PodContextsEndpoint @Inject internal constructor(
     // Effective context permissions are resolved server-side per request from durable grants
     // through the shared resolver — the same logic MCP `list_contexts` uses — so REST and MCP
     // cannot drift.
-    val effective = served.shown(contextPermissionResolver.describeEffectivePermissions(
+    val effective = contextPermissionResolver.describeEffectivePermissions(
       effectiveScopes = credentials.oauthScopes,
       rawScopes = credentials.oauthRawScopes,
       visibleContexts = credentials.restrictedContexts.orEmpty(),
       podBaseUrl = podBaseUrl,
       registryContexts = if (holdsRegistryAuthority(pod, credentials)) rows.map { it.contextUri } else emptyList(),
-    ))
+    )
 
     val format = ContextRegistryNegotiation.select(httpHeaders.getHeaderString(HttpHeaders.ACCEPT)) ?: return ContextRegistryResponses.notAcceptable()
     val model = PodContextRegistryRdf.catalogue(podBaseUrl = podBaseUrl, rows = rows, effective = effective)

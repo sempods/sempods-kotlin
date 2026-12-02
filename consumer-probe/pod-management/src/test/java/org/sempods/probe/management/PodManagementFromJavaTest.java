@@ -28,7 +28,9 @@ import org.sempods.client.SempodsPodBase;
 import org.sempods.client.SempodsRequestAuth;
 import org.sempods.client.SempodsSession;
 import org.sempods.client.SempodsStatusException;
+import org.sempods.management.SempodsContextHolderCounts;
 import org.sempods.management.SempodsContextHolders;
+import org.sempods.management.SempodsGrantPermission;
 import org.sempods.management.SempodsGrantPerson;
 import org.sempods.management.SempodsPodGrants;
 import org.sempods.management.SempodsReachingGrant;
@@ -110,15 +112,26 @@ class PodManagementFromJavaTest {
     // doc-example:end withdraw-direct
 
     assertEquals(Set.of(SempodsPermission.READ), holders.getPeople().get(0).getPermissions());
+    assertEquals(SempodsGrantPermission.READ, holders.getPeople().get(0).getGrants().get(0).getPermission());
+    assertTrue(holders.getPeople().get(0).getReachesData());
     assertEquals("GET /alice/_system/auth/grants/" + b64(CONTEXT), paths.get(0));
     assertEquals("DELETE /alice/_system/auth/grants/" + b64(CONTEXT) + "/people/" + b64(BOB), paths.get(1));
   }
 
   @Test
   void readsTheCountsOfEveryContext() throws IOException {
-    body = "{\"contexts\":[{\"context_iri\":\"" + CONTEXT + "\",\"people\":2,\"apps\":1,\"services\":0}]}";
+    body = "{\"contexts\":[{\"context_iri\":\"" + CONTEXT + "\",\"people\":2,\"apps\":1,\"services\":0,"
+        + "\"managers\":{\"people\":1,\"apps\":0,\"services\":0}}]}";
 
-    assertEquals(2, grants.counts().getBody().get(0).getPeople());
+    SempodsContextHolderCounts counts = grants.counts().getBody().get(0);
+    assertEquals(2, counts.getPeople());
+    assertEquals(1, counts.getManagers().getPeople());
+  }
+
+  @Test
+  void namesAGrantsPermissionWithItsReach() {
+    assertEquals(SempodsGrantPermission.WRITE_SUBTREE, SempodsGrantPermission.of("write**"));
+    assertTrue(SempodsGrantPermission.MANAGE.getReachesSubtree());
   }
 
   @Test

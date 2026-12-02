@@ -72,6 +72,8 @@ These pages describe the current implementation.
 
 - [Migration to 0.2](migration/0.2.md) — changes a 0.1 client needs to make.
 - [Migration to 0.3](migration/0.3.md) — changes a 0.2 deployment, embedding or client needs to make.
+- [Migration to 0.4](migration/0.4.md) — what changes with `manage` reaching no data, for an operator,
+  a client and the pod-management client.
 
 ## Instructions for contributors, human and AI
 

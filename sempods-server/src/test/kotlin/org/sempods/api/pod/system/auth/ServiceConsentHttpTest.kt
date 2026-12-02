@@ -77,12 +77,12 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a manage grant creates and writes below its root, and nowhere beside it`() {
+  fun `write** and manage on a root create and write below it, and nowhere beside it`() {
     val owned = ownedPod()
     val root = owned.context("r")
     owned.context("r-other")
     val service = services.register(owned.pod)
-    confirm(owned, service, setOf("$root#manage"))
+    confirm(owned, service, setOf("$root#write**", "$root#manage"))
     val token = services.accessToken(owned.pod, service)
 
     val created = createContext(owned, "r/x", token)

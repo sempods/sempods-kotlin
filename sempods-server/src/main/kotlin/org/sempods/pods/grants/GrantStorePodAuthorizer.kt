@@ -52,9 +52,9 @@ class GrantStorePodAuthorizer @Inject constructor(
       else -> podContextPermissionResolver.resolve(podId, token, podBaseUrl)
     }
 
-    // `oauthScopes` = manage-expanded context grants ∪ token feature scopes (authorization keys off
+    // `oauthScopes` = subtree-expanded context grants ∪ token feature scopes (authorization keys off
     // this). `oauthRawScopes` = pre-expansion grants ∪ token feature scopes (the public-read check
-    // below, plus manage-source provenance in the listing surfaces).
+    // below, plus the grant source in the listing surfaces).
     val effectiveScopes = resolved.effectiveScopes + tokenFeatureScopes
     val rawScopes = resolved.rawContextScopes + tokenFeatureScopes
 

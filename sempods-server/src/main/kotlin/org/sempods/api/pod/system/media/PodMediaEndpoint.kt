@@ -63,7 +63,7 @@ import java.nio.file.Path as FilePath
  * there is no synchronisation path to drift.
  *
  * **Authorization is the context model, not a new one.** Writes go through
- * [PodContextWriteAuthorizer] exactly as the LOD and slot layers do, manage-cascade included; reads
+ * [PodContextWriteAuthorizer] exactly as the LOD and slot layers do, `write**` included; reads
  * intersect the media's assignments with `SempodsCredentials.restrictedContexts`. Media therefore
  * inherits anonymous access to public contexts, `public-read`, and revocation without a line of its
  * own.

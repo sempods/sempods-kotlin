@@ -218,5 +218,5 @@ Code / Web, ChatGPT, Copilot / VS Code, Open-Code) see
 - [sempods-spec `spec/core/auth.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/auth.md) — the OAuth flows, refresh rotation
   and the public-read flow.
 - [sempods-spec `spec/core/grants.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md) — the grant grammar, the
-  slash-delimited `manage` rule ([`SPS-GRANT-007`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-007)) and
+  slash-delimited reach of subtree grants ([`SPS-GRANT-007`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-007)) and
   server-side enforcement.

@@ -168,11 +168,7 @@ class PodConsentFlow @Inject internal constructor(
 
     val isOwner = podGrantsFacade.isPodOwner(pod, identity.allUris)
 
-    val rawSubmitted = form.scopes
-      ?.map { it.trim() }
-      ?.filter { it.isNotBlank() }
-      ?.toSet()
-      ?: emptySet()
+    val rawSubmitted = ConsentSelection.postedScopes(form.scopes)
 
     // ── A privileged feature scope is the whole of its own screen ─────────
     // What was put to the person came from the transaction rather than from the form: it is the

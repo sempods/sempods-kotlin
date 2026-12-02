@@ -51,12 +51,12 @@ class PodServiceClientStore @Inject constructor(
    * Registers a new service client on [pod], and answers with it plus the freshly minted
    * plaintext secret — the only moment the secret is available outside the registering caller.
    *
-   * Each scope is validated against [podScopeValidator]: only well-formed
-   * `<context-iri>#read|write|manage` strings inside the pod's own namespace are
-   * accepted. OIDC scopes (`openid`, `offline_access`) and the `public-read`
+   * Each scope is validated against [podScopeValidator]: only well-formed context grants
+   * (`<context-iri>#` and one of `read`, `read**`, `write`, `write**`, `manage`) inside the pod's
+   * own namespace are accepted. OIDC scopes (`openid`, `offline_access`) and the `public-read`
    * pseudo-scope are not applicable to service clients (no person behind
    * the token, no public-anonymous use case) and are rejected. Any other malformed
-   * input — most importantly `<pod-base>#manage` (pod root, not a context),
+   * input — most importantly `<pod-base>#write**` (pod root, not a context),
    * which a downstream string-matching authorizer could mistake for a
    * pod-wide wildcard — throws [IllegalArgumentException] before the row is
    * persisted, so the bad scope never reaches a JWT or the resource layer.

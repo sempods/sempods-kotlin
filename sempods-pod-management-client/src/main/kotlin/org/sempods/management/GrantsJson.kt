@@ -21,11 +21,17 @@ internal object GrantsJson {
 
   /** The answer of `GET {pod}/_system/auth/grants`. */
   fun counts(json: String): List<SempodsContextHolderCounts> = objects(objectOf(json), "contexts").map { entry ->
+    val managers = entry["managers"] as? ObjectNode ?: throw IllegalArgumentException("the answer has no object member 'managers'")
     SempodsContextHolderCounts.of(
       contextIri = text(entry, "context_iri"),
       people = count(entry, "people"),
       apps = count(entry, "apps"),
       services = count(entry, "services"),
+      managers = SempodsManagerCounts.of(
+        people = count(managers, "people"),
+        apps = count(managers, "apps"),
+        services = count(managers, "services"),
+      ),
     )
   }
 
@@ -69,7 +75,7 @@ internal object GrantsJson {
   )
 
   private fun grants(document: ObjectNode): List<SempodsReachingGrant> = objects(document, "grants").map {
-    SempodsReachingGrant.of(permission = permission(text(it, "permission")), inheritedFrom = optionalText(it, "inherited_from"))
+    SempodsReachingGrant.of(permission = grantPermission(text(it, "permission")), inheritedFrom = optionalText(it, "inherited_from"))
   }
 
   private fun permissions(document: ObjectNode): Set<SempodsPermission> =
@@ -82,6 +88,10 @@ internal object GrantsJson {
    */
   private fun permission(value: String): SempodsPermission =
     SempodsPermission.of(value) ?: throw IllegalArgumentException("the answer names a permission this client does not know")
+
+  /** A grant's permission this client knows, failing the answer as [permission] does. */
+  private fun grantPermission(value: String): SempodsGrantPermission =
+    SempodsGrantPermission.of(value) ?: throw IllegalArgumentException("the answer names a permission this client does not know")
 
   private fun count(document: ObjectNode, member: String): Int =
     document[member]?.takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue()?.takeIf { it >= 0 }

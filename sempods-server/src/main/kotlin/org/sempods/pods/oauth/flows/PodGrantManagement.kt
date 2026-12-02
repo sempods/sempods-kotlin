@@ -31,9 +31,10 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
  * ([PodOwnerAuthority]); the owner is checked on every call. Owner-only, because the listing shows
  * every person and app on a context.
  *
- * **Only a direct grant is withdrawn on a context.** One reaching it from an ancestor's `#manage`
- * is refused with that ancestor named ([PodGrantManagementRefusal.INHERITED]), since withdrawing it
- * here would mean withdrawing it on every context it covers.
+ * **Only a direct grant is withdrawn on a context.** One reaching it from an ancestor's subtree
+ * grant (`read**`, `write**`, `manage`) is refused with that ancestor named
+ * ([PodGrantManagementRefusal.INHERITED]), since withdrawing it here would mean withdrawing it on
+ * every context it covers.
  */
 class PodGrantManagement @Inject internal constructor(
   private val ownerAuthority: PodOwnerAuthority,
@@ -73,8 +74,13 @@ class PodGrantManagement @Inject internal constructor(
    * |---|---|
    * | holds a direct grant there | their grants anchored there, under every WebID they hold them under |
    * | holds only an inherited one | nothing: [PodGrantManagementRefusal.INHERITED] |
-   * | holds none reaching there, and delegated directly there | those delegations, anchored there ([PodGrantsFacade.withdrawDelegationsOn]) |
+   * | holds none reaching there, and delegated directly there | what of their delegations there and below nothing backs ([PodGrantsFacade.narrowDelegationsOn]) |
    * | holds none, and delegated only from an ancestor | nothing: [PodGrantManagementRefusal.INHERITED] |
+   * | holds nothing reaching there, and delegated below it what nothing backs | that, with `before` empty; otherwise [PodGrantManagementRefusal.NOT_HELD] |
+   *
+   * The last two rows are what makes sending a withdrawal again finish one that was interrupted after
+   * it took the person's grants: the delegations those grants backed are narrowed then. They are
+   * also what `SPS-GRANT-015` asks for the delegations of a former owner, which nothing backs.
    */
   internal fun withdrawPerson(
     pod: HostedPod,
@@ -82,17 +88,27 @@ class PodGrantManagement @Inject internal constructor(
     contextUri: String,
     webId: String,
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller) { authority ->
-    val context = holders.snapshot(pod).on(contextUri)
+    val snapshot = holders.snapshot(pod)
+    val context = snapshot.on(contextUri)
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
     val person = context.people.firstOrNull { it.uris.any(spellings::contains) }
-      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    if (person == null) {
+      val known = snapshot.personKnownBy(spellings)
+        ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+      val repaired = podGrantsFacade.narrowDelegationsOn(pod, known, contextUri)
+      return@authorized if (repaired.deletedAppGrants > 0) {
+        PodGrantManagementResult.Done(GrantChange(before = emptySet(), value = Unit))
+      } else {
+        PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+      }
+    }
     val delegated = person.delegations.flatMap { it.grants }
     val withdrawn = when {
       person.grants.isNotEmpty() -> directOrRefused(person.grants, contextUri) {
         podGrantsFacade.withdrawWebIdGrantsOn(pod, person.grantWebIds, person.uris, contextUri)
       }
-      else -> directOrRefused(delegated, contextUri) { podGrantsFacade.withdrawDelegationsOn(pod, person.uris, contextUri) }
+      else -> directOrRefused(delegated, contextUri) { podGrantsFacade.narrowDelegationsOn(pod, person.uris, contextUri) }
     }
     if (withdrawn is PodGrantManagementResult.Done) {
       logger.info {
@@ -112,7 +128,7 @@ class PodGrantManagement @Inject internal constructor(
    * shares the owner's data; one approved under the first text is refused with
    * [PodOwnerAuthorityRefusal.CONSENT_OUTDATED]. The owner holds no WebID grants on their own pod
    * and is refused ([PodGrantManagementRefusal.OWNER]). A grant reaching the context from an
-   * ancestor's `#manage` stays as it is. Narrowing ends what the person's apps no longer have
+   * ancestor's subtree grant stays as it is. Narrowing ends what the person's apps no longer have
    * behind them; widening gives an app nothing ([PodGrantsFacade.setWebIdGrantsOn]).
    */
   internal fun setPerson(
@@ -281,7 +297,7 @@ internal enum class PodGrantManagementRefusal {
   /** The holder named reaches nothing on that context, or is no holder of that kind. */
   NOT_HELD,
 
-  /** The holder reaches the context only through an ancestor's `#manage` grant. */
+  /** The holder reaches the context only through an ancestor's subtree grant (`read**`, `write**`, `manage`). */
   INHERITED,
 
   /** A service's grants are no longer at the version `If-Match` names. */
