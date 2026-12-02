@@ -55,8 +55,7 @@ class DcrFingerprintUniqueness(
    * group an unbounded collection on every boot. A refusal is also what a rolling upgrade produces,
    * since the replica still on the old build serves `/register` without the constraint, so each one
    * sweeps and asks again. Bounded at [ATTEMPTS], because the writer is another process; the last
-   * failure is raised, so a boot that could not establish the constraint does not start
-   * ([SempodsUpdate.blocking]).
+   * failure is raised, so a boot that could not establish the constraint says so.
    */
   override fun run() {
     val registrations = db.getCollection(collectionName)

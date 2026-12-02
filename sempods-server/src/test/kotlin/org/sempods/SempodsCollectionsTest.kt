@@ -30,7 +30,6 @@ class SempodsCollectionsTest {
         "grants",
         "webIdGrants",
         "media",
-        "updates",
         "oauth.serviceClients",
         "oauth.serviceAuditLog",
         "oauth.clientRegistrations",

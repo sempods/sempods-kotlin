@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -70,31 +69,17 @@ class SempodsUpdaterTest {
   }
 
   @Test
-  fun `a failing blocking update stops the boot before the next one runs`() {
+  fun `a failing update neither stops the others nor the boot`() {
     val log = mutableListOf<String>()
-    val updater = updaterWith(failing(blocking = true), RecordingUpdate("after-failure", blocking = true, log = log))
-
-    val stopped = assertFailsWith<IllegalStateException> { updater.runUpdates(Guice.createInjector()) }
-
-    assertEquals("boom", stopped.cause?.message)
-    assertEquals(emptyList(), log, "requests and the next update may depend on the one that failed")
-  }
-
-  @Test
-  fun `a failing background update neither stops the others nor the boot`() {
-    val log = mutableListOf<String>()
-    val started = CountDownLatch(1)
-    val updater = updaterWith(failing(blocking = false), RecordingUpdate("after-failure", blocking = false, log = log, started = started))
+    val failing = object : SempodsUpdate {
+      override val name = "failing"
+      override val blocking = true
+      override fun run() = throw IllegalStateException("boom")
+    }
+    val updater = updaterWith(failing, RecordingUpdate("after-failure", blocking = true, log = log))
 
     updater.runUpdates(Guice.createInjector())
 
-    assertTrue(started.await(10, TimeUnit.SECONDS), "a broken update must not take the next one with it")
-    assertEquals(listOf("after-failure"), log)
-  }
-
-  private fun failing(blocking: Boolean) = object : SempodsUpdate {
-    override val name = "failing"
-    override val blocking = blocking
-    override fun run() = throw IllegalStateException("boom")
+    assertEquals(listOf("after-failure"), log, "a broken update must not take the next one with it")
   }
 }

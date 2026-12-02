@@ -26,7 +26,9 @@ storage. Shared interfaces cannot prescribe one data migration procedure for bot
 
 The supplied composition supports development and evaluation and has no supported upgrade path.
 The reference implementation provides no universal migration system for every combination of
-components.
+components. A release that changes what stored data means says so in its migration guide, with the
+rule that converts it; a deployment applies that rule, and the supplied composition does not
+convert such data at startup.
 
 ## The pattern
 

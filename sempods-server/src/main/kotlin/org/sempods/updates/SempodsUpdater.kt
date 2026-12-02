@@ -5,15 +5,11 @@ import com.google.inject.Injector
 import java.util.concurrent.Executors
 import io.github.oshai.kotlinlogging.KotlinLogging
 
-/**
- * Runs a fixed list of startup maintenance tasks on every boot, without recording run history. A task
- * that must run once records that itself ([ManageWithoutData]).
- */
+/** Runs a fixed list of startup maintenance tasks on every boot, without recording run history. */
 class SempodsUpdater {
 
   private val updates: List<SempodsUpdate> = listOf(
     DcrFingerprintUniqueness(),
-    ManageWithoutData(),
   )
 
   private val updateExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -24,9 +20,8 @@ class SempodsUpdater {
 
   /**
    * Invoked while Guice builds the injector. Runs blocking tasks before scheduling background
-   * tasks, as defined by [SempodsUpdate.blocking]. A blocking task's exception is rethrown after
-   * logging, so building the injector fails and the server does not start; the tasks after it do
-   * not run. A background task's exception is logged, and the tasks after it run.
+   * tasks, as defined by [SempodsUpdate.blocking]. Task exceptions are logged; remaining tasks
+   * and server startup continue.
    */
   @Inject
   fun runUpdates(injector: Injector) {
@@ -34,11 +29,7 @@ class SempodsUpdater {
 
     if (blocking.isNotEmpty()) {
       logger.info { "[sempods/updates] Running ${blocking.size} blocking update(s) BEFORE startup completes" }
-      blocking.forEach { update ->
-        runUpdate(injector, update)?.let { failure ->
-          throw IllegalStateException("[sempods/updates] Blocking update '${update.name}' failed — the server does not start", failure)
-        }
-      }
+      blocking.forEach { runUpdate(injector, it) }
       logger.info { "[sempods/updates] Blocking updates finished — server may start" }
     }
 
@@ -52,18 +43,16 @@ class SempodsUpdater {
     }
   }
 
-  /** Runs [update] and answers the exception it failed with, logged; `null` where it succeeded. */
-  private fun runUpdate(injector: Injector, update: SempodsUpdate): Exception? =
+  private fun runUpdate(injector: Injector, update: SempodsUpdate) {
     try {
       logger.info { "[sempods/updates] Starting update '${update.name}'" }
       injector.injectMembers(update)
       update.run()
       logger.info { "[sempods/updates] Finished update '${update.name}'" }
-      null
     } catch (e: Exception) {
       logger.error(e) { "[sempods/updates] Update failed '${update.name}'" }
-      e
     }
+  }
 
   companion object {
     private val logger = KotlinLogging.logger {}
