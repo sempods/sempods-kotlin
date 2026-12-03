@@ -130,7 +130,6 @@ import org.sempods.retrieval.spi.FindExecutor
 import org.sempods.retrieval.ResourceExpander
 import org.sempods.retrieval.impls.sparql.SparqlResourceExpander
 import org.sempods.retrieval.impls.sparql.SparqlTextFindAdapter
-import org.sempods.updates.SempodsUpdater
 import java.net.URI
 import java.time.Duration
 import java.time.InstantSource
@@ -263,7 +262,6 @@ class SempodsModule : BaseModule() {
     bind<PodServiceClientDao>().asSingleton()
     bind<PodServiceClientStore>().asSingleton()
     bind<PodServiceAuditLogDao>().asSingleton()
-    bind<SempodsUpdater>().asSingleton(eager = true)
 
     // Graph-retrieval `find`. New search engines (vector, OpenSearch, …) subscribe by
     // contributing a FindAdapter to this set binder — no change to the endpoint or FindService.

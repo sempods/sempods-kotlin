@@ -154,12 +154,11 @@ deployment can point elsewhere.
 the service prefix: the signing keys are `oauth.signingKeys` in all three, because the database name
 already says whose they are.
 
-## Startup maintenance
+## Indexes over existing data
 
-[`SempodsUpdater`](../src/main/kotlin/org/sempods/updates/SempodsUpdater.kt) is a small startup
-helper for registered maintenance tasks. It runs the list on every boot, keeps no run history,
-and logs task failures while startup continues. Its current task maintains the DCR fingerprint
-index. The execution contract is in
-[`SempodsUpdate`](../src/main/kotlin/org/sempods/updates/SempodsUpdate.kt).
-
-Supported upgrades are a [deployment responsibility](../../docs/concepts/modularity.md#deployment-and-upgrades).
+Each DAO builds its indexes when it is constructed
+([conventions](../../sempods-commons-mongo/docs/document-contract.md#conventions)). Converting
+stored rows that an index refuses is a
+[deployment's job](../../docs/concepts/modularity.md#deployment-and-upgrades). On a database that
+never ran 0.2 or 0.3, `oauth.clientRegistrations` can hold such rows; the
+[0.4 migration guide](../../docs/migration/0.4.md) states their conversion.

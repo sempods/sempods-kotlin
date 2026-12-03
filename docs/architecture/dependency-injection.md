@@ -8,10 +8,8 @@ worth introducing at all is
 ## Composition roots
 
 `Guice.createInjector` appears in a `*Starter` / `*Main`, in a module's integration-test base
-class, in the handful of tests that assert a module's own bindings (`SempodsMediaModuleTest`,
-`SempodsAuthCoreModuleTest`), and where the unit under test *takes* an injector —
-`SempodsUpdaterTest` hands `runUpdates` an empty one, because the service-locator argument is the
-thing being exercised. Nowhere in application code. Three production injectors, one per
+class, and in the handful of tests that assert a module's own bindings (`SempodsMediaModuleTest`,
+`SempodsAuthCoreModuleTest`). Nowhere in application code. Three production injectors, one per
 service:
 
 | Injector | Root | Composes |
@@ -76,23 +74,22 @@ the right answer.
 **Singleton is the default scope.** Everything holding state is bound singleton — HTTP clients and
 connection pools (`OkHttpClient`, `MongoClient`, the Jetty `Server`),
 caches, executors, DAOs, facades, endpoints. `asSingleton(eager = true)` where a boot-time side
-effect is the point: `PodWebIdGrantsDao` creates its index before the first request,
-`SempodsUpdater` runs updates at startup. There is no request scope, and nothing needs one.
+effect is the point: `PodWebIdGrantsDao` creates its index before the first request. There is no
+request scope, and nothing needs one.
 
 The consequence is in [`../testing.md`](../testing.md) §"Stubbing an external API", under the cache
 warning: one injector per test JVM means a singleton keeps whatever a test put in it.
 
 **Constructor injection**, with a handful of exceptions. Field `@Inject` is the shape under a base
 class — `PodBaseEndpoint` and the routes below it — because a subclass would otherwise repeat the
-super constructor's argument list. A few older
-classes (`SempodsUpdater`) still use it without that reason. New code takes its dependencies as
-constructor parameters.
+super constructor's argument list. An older class (`SempodsPromptBuilder`) still uses it without
+that reason. New code takes its dependencies as constructor parameters.
 
 **Injecting `Injector` is a service locator**, and is allowed only where the type is genuinely not
-known until runtime. A short list in production code, all of that shape: `JaxRsServerModule`
-(instantiates the registered endpoint classes), `SempodsUpdater` (runs update classes) and
-`SempodsPromptBuilderFactory`. Everywhere else, take the dependency. Explicit bindings apply to
-these lookups too, so what they resolve is still declared somewhere.
+known until runtime. In production code that is `JaxRsServerModule` (instantiates the
+registered endpoint classes) and `SempodsPromptBuilderFactory`. Everywhere else,
+take the dependency. Explicit bindings apply to these lookups too, so what they resolve is still
+declared somewhere.
 
 **Every module extends `org.sempods.commons.guice.BaseModule`** — `bind<T>()` and `asSingleton()`,
 and one shape for a module to have. Guice is `compileOnly` in `sempods-commons` so that a consumer without

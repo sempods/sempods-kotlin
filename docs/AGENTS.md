@@ -31,7 +31,7 @@ request or a path against it.
   helpers implement, the two query asymmetries that follow from it, and the DAOs that bypass the
   helpers and therefore do not keep it
 - `sempods-server/docs/collections.md` — the pod server's collection layer: hand-written driver
-  DAOs, which database, and startup maintenance
+  DAOs, which database, and indexes over existing data
 - `docs/ai-layer.md` — AI provider abstraction
 - `docs/media.md` — pod-owned binaries: routes, authorization, the store seam and its
   three configuration states, the reference-counting lifecycle, and what is deliberately outside
