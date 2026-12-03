@@ -20,6 +20,10 @@ selection:
 - **Deployments** own supported version transitions, execution order, backups, verification and
   recovery. A successful server start alone does not verify an upgrade.
 
+The kit runs no data updates at startup. A deployment owns its migration runner, the order of its
+steps and the record of what ran. Storage implementations still set up their own indexes; where the
+stored data refuses one, the start fails and no row changes.
+
 For example, a deployment using the MongoDB implementation must account for changes to its
 collections. A deployment supplying a different implementation needs the upgrade steps for its own
 storage. Shared interfaces cannot prescribe one data migration procedure for both.
