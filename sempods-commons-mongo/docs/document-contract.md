@@ -59,7 +59,8 @@ so there is no layout for a new row to match and what holds is the field *set*.
   `expiresAt_1`. That is load-bearing rather than a shortcut: `createIndex` throws
   `IndexOptionsConflict` when an existing index's options differ, so against a database whose
   indexes were created unnamed, adding an explicit name turns a harmless no-op at boot into a
-  failure to boot. `PodServiceAuditLogDao` names the two it measured on the running database.
+  failure to boot. `PodServiceAuditLogDao` names the two it measured on the running database, and
+  `DynamicClientRegistrationDao` the unique fingerprint index that 0.2 and 0.3 built under a name.
 - **The collection name is a constructor parameter**, with the production name either on an
   `@Inject` secondary constructor (where Guice constructs the DAO) or as a default (where a
   `@Provides` method does). That is the whole cost of giving a test a collection of its own
