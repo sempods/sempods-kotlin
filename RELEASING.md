@@ -89,7 +89,7 @@ Then, per release:
    <!-- doc-example: illustrative; needs the signing key, variables checked against the signing block in build.gradle.kts -->
    ```bash
    export SIGNING_KEY="$(gpg --armor --export-secret-keys <key-id>)"
-   # Read, not typed into the command line, so the passphrase stays out of the shell history.
+   # Read from the terminal, so the passphrase stays out of the shell history.
    printf 'Key passphrase: ' && read -rs SIGNING_PASSWORD && echo && export SIGNING_PASSWORD
    ./gradlew publishToMavenLocal
    ```
