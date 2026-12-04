@@ -84,6 +84,10 @@ internal data class PodConsentContext(
   /** Whether no choice of data access is preset: the recipient holds none anchored here. */
   val noAccess: Boolean get() = options.none { it.selected }
 
+  /** Every grant this row can post: those of each choice of data access, and `manage` where it has the box. */
+  val offeredGrants: Set<String>
+    get() = ConsentSelection.postedScopes(options.map { it.value }) + listOfNotNull("$uri#manage".takeIf { manageOffered })
+
   companion object {
     /** [uri]'s path after the pod name segment: `…/alice/public/tasks` is `public/tasks`. */
     fun relativePathOf(uri: String): String = (URI(uri).path?.trimStart('/') ?: uri).let { it.substringAfter('/', it) }

@@ -133,7 +133,7 @@ class PodFacade @Inject constructor(
     podContextsDao.delete(podId = podId, contextUri = contextUri)
     // Again once the registry row is gone: a grant write writes, then asks the registry
     // (`PodGrantsFacade.replaceGrants`), so one of the two sees the other.
-    podGrantsFacade.revokeServiceClientScopes(podDbo.toHostedPod(sempodsUriBuilder), contextUri)
+    podGrantsFacade.revokeAnchoredAfterRemoval(podDbo.toHostedPod(sempodsUriBuilder), contextUri)
 
     if (resourcesChanged) {
       podDao.updateLastModifiedAt(podName)

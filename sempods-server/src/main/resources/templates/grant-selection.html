@@ -222,7 +222,7 @@
                  th:name="'scope'"
                  th:value="${ctx.uri + '#manage'}"
                  th:checked="${ctx.manageGranted}"/>
-          <span th:text="${ctx.wholePod} ? 'Manage every context: create and delete contexts and give others access, without access to the data' : 'Manage: create and delete sub-contexts and give others access, without access to the data'">Manage</span>
+          <span th:text="${ctx.wholePod} ? 'Manage every context: create and delete contexts and give others access, without access to the data' : 'Manage: delete this context, create and delete its sub-contexts, and give others access, without access to the data'">Manage</span>
         </label>
       </div>
     </div>
@@ -279,7 +279,7 @@
         </select>
         <label>
           <input type="checkbox" name="new_context_scope" value="" data-perms="manage"/>
-          Manage: create and delete sub-contexts and give others access, without access to the data
+          Manage: delete this context, create and delete its sub-contexts, and give others access, without access to the data
         </label>
       </div>
     </div>

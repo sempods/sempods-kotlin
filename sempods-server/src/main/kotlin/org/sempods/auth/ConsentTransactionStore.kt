@@ -35,9 +35,9 @@ import java.time.Duration
  * back on submission. What it was rendered under is compared with what stands.
  *
  * **The screen also carries its request.** A token issued with a [ConsentBinding] holds the authorization
- * request the page answers and the rows it offered, and the submission reads both from here. A form
- * cannot then redirect the answer to another client, drop the PKCE challenge, or tick a row the
- * person was never shown.
+ * request the page answers and the grants its rows offered, and the submission reads both from here.
+ * A form cannot then redirect the answer to another client, drop the PKCE challenge, or tick a row
+ * or a permission the person was never shown.
  *
  * The same store holds the service consent's screens ([ConsentBinding.service]), under the same rules.
  *
@@ -95,7 +95,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
         putNotNull("state", binding.state)
         putNotNull("codeChallenge", binding.codeChallenge)
         putNotNull("codeChallengeMethod", binding.codeChallengeMethod)
-        putStrings("offeredContexts", binding.offeredContexts)
+        putStrings("offeredGrants", binding.offeredGrants)
         put("publicReadOffered", binding.publicReadOffered)
         put("contextCreationOffered", binding.contextCreationOffered)
         // A management screen under a field of its own, which a node from before it does not read:
@@ -139,7 +139,9 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
             state = getString("state"),
             codeChallenge = getString("codeChallenge"),
             codeChallengeMethod = getString("codeChallengeMethod"),
-            offeredContexts = getStringSet("offeredContexts"),
+            // Absent on a screen a node before 0.4 rendered, which recorded its rows without their
+            // permissions: its submission is then refused, and authorization restarts.
+            offeredGrants = getStringSet("offeredGrants"),
             publicReadOffered = getBoolean("publicReadOffered") ?: false,
             contextCreationOffered = getBoolean("contextCreationOffered") ?: false,
             service = service,

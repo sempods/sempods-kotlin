@@ -552,6 +552,32 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a delegation written between a deletion's sweep and its registry delete is dropped after it`() {
+    // The person reads `reports` and below it, so `reports#read**` backs `reports/q1` after its own
+    // grants went. The consent's check still saw `reports/q1` registered; the deletion looks again.
+    val pod = sempodsTestFactory.newPod()
+    val webId = newPerson()
+    val parent = contextUri(pod.name, "reports")
+    val child = contextUri(pod.name, "reports/q1")
+    listOf("reports", "reports/q1").forEach { createContext(pod, it) }
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$parent#read**"), grantedBy = null)
+
+    podGrantsFacade.revokeContextGrants(pod.hosted, child)
+    val granted = podGrantsFacade.replaceGrants(
+      pod = pod.hosted,
+      recipient = GrantRecipient.Delegation(clientId = testClientId, webId = webId, aliases = listOf(webId)),
+      selection = setOf("$child#read"),
+      grantedBy = webId,
+    ).granted
+    assertEquals(setOf("$child#read"), granted, "the consent's own check saw the context registered")
+
+    podContextsDao.delete(podId = checkNotNull(pod.id), contextUri = child)
+    podGrantsFacade.revokeAnchoredAfterRemoval(pod.hosted, child)
+
+    assertEquals(emptySet(), appGrants(pod, webId))
+  }
+
+  @Test
   fun `a delegated replace keeps public-read when the raced context grant is dropped`() {
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()

@@ -102,20 +102,15 @@ internal class ConsentSelection @Inject constructor(
   /**
    * What the dialog put to the person.
    *
-   * @param contexts the IRI of every context row it rendered, each with its choice of data access
-   *   and its `manage` box; the context namespace's row has the box only.
+   * @param grants every grant its context rows could post ([PodConsentContext.offeredGrants]): a
+   *   permission a row did not offer is as foreign as a row it did not render.
    * @param publicRead whether it rendered the `public-read` box.
    * @param contextCreation whether it let the person create contexts.
    */
-  data class Offer(val contexts: Set<String>, val publicRead: Boolean, val contextCreation: Boolean) {
+  data class Offer(val grants: Set<String>, val publicRead: Boolean, val contextCreation: Boolean) {
 
-    /** Whether [scope] is one of the boxes this dialog rendered. */
-    fun offers(scope: String): Boolean =
-      if (scope == PUBLIC_READ_SCOPE) {
-        publicRead
-      } else {
-        scope.substringBeforeLast('#') in contexts && ScopePermission.of(scope.substringAfterLast('#')) != null
-      }
+    /** Whether [scope] is one of the grants this dialog offered. */
+    fun offers(scope: String): Boolean = if (scope == PUBLIC_READ_SCOPE) publicRead else scope in grants
   }
 
   /**
@@ -174,10 +169,10 @@ internal class ConsentSelection @Inject constructor(
     val unoffered = scopes.filterNot(offer::offers)
     if (unoffered.isNotEmpty()) {
       logger.warn {
-        "[oauth/consent] rejected: rows this dialog did not offer (pod='${pod.name}', " +
+        "[oauth/consent] rejected: grants this dialog did not offer (pod='${pod.name}', " +
             "rows=${LogSafeText.of(unoffered.sorted().joinToString(" "))})"
       }
-      return Parsed.Refused(OAuthErrorCode.INVALID_SCOPE, "a context this dialog did not offer")
+      return Parsed.Refused(OAuthErrorCode.INVALID_SCOPE, "a grant this dialog did not offer")
     }
 
     // Nothing ticked is the empty confirmation, and it is answerable before any context is checked:
@@ -228,8 +223,8 @@ internal class ConsentSelection @Inject constructor(
    * The selection is intersected with what [approverUris] may delegate once the contexts exist, per
    * permission and reach (`SPS-GRANT-013`, `SPS-GRANT-028`), and stored with its reach. What the
    * person lost while the page was open drops out or narrows here, as do the permissions on a
-   * pending context somebody else created in the meantime. Both are races, and the rest of the
-   * submission stands.
+   * pending context somebody else created in the meantime. A row whose context was deleted meanwhile
+   * drops whole, before the intersection. All are races, and the rest of the submission stands.
    *
    * @param approverUris every URI that names the person deciding, and [approver] the one they are
    *   signed in as: the contexts' creator and the grants' `grantedBy`.
@@ -253,9 +248,17 @@ internal class ConsentSelection @Inject constructor(
     val pendingScopes = selection.pending.filter { it.uri in created }.flatMap { context ->
       context.permissions.map { "${context.uri}#${it.value}" }
     }
+    // A row whose context is gone drops before the intersection. Intersected, a subtree row would
+    // narrow to a sub-context that survived, which the person chose only as part of the deleted
+    // one, and which a delegation anchored there would not have kept either (`SPS-GRANT-017`).
+    val gone = podGrantsFacade.unanchored(pod, selection.scopes)
+    if (gone.isNotEmpty()) {
+      logger.info { "[oauth/consent] Rows whose context was deleted while the page was open: pod='${pod.name}', dropped=${gone.sorted()}" }
+    }
+    val rows = selection.scopes - gone
     val held = podGrantsFacade.resolveUserGrants(pod, approverUris)
-    val chosen = podGrantsFacade.delegatable(pod, held, selection.scopes + pendingScopes) +
-        selection.scopes.filter { it == PUBLIC_READ_SCOPE }
+    val chosen = podGrantsFacade.delegatable(pod, held, rows + pendingScopes) +
+        rows.filter { it == PUBLIC_READ_SCOPE }
     if (chosen.isEmpty()) return Applied(null, created)
     val replacement = podGrantsFacade.replaceGrants(pod, recipient, chosen, grantedBy = approver)
     return Applied(replacement, created)

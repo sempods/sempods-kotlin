@@ -2460,6 +2460,23 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, replay.statusCode, replay.responseBody)
   }
 
+  @Test
+  fun `tools call authorize acknowledged for a bearer reaching data settles the caller's own challenge`() {
+    // The call that only manages leaves a challenge, and the person approves reading in the round
+    // trip. Left pending, that challenge would acknowledge the next call that only manages after
+    // reading is withdrawn, although that caller needs the flow again.
+    val pod = sempodsTestFactory.newPod()
+    val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
+    val webId = "https://id.test/${TestUtil.randomId()}"
+
+    assertEquals(401, authorizeCall(pod, mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = webId)).statusCode)
+    val reader = mintScopedToken(pod.name, listOf("$contextUri#manage", "$contextUri#read"), webId = webId)
+    assertEquals(200, authorizeCall(pod, reader).statusCode, "the replay reaches data")
+
+    val withdrawn = mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = webId)
+    assertEquals(401, authorizeCall(pod, withdrawn).statusCode, "nothing is left to acknowledge it")
+  }
+
   private fun authorizeCall(pod: PodDbo, bearer: String?, reauthorize: Boolean = false): TestHttpResponse {
     val arguments = if (reauthorize) mapOf("reauthorize" to true) else emptyMap<String, Any>()
     val body = objectMapper.writeValueAsString(

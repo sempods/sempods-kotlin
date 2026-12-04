@@ -165,6 +165,8 @@ During a mixed rollout, an old consent token without a bound request stays valid
 fifteen minutes. Its posted rows are taken as offered; only rows the person can still delegate are
 granted. New forms submitted to an older node can return `400`, requiring authorization to restart.
 0.3 still accepts these tokens; [#341](https://github.com/sempods/sempods-kotlin/issues/341) removes them.
+A page a 0.3 node rendered recorded its rows without their permissions; a 0.4 node refuses its
+submission, and authorization restarts.
 
 ## Upgrading old delegations
 

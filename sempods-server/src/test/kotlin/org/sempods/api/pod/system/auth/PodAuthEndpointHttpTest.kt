@@ -3370,6 +3370,30 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `the manage box says that it lets the app delete the context itself`() {
+    // `manage` on a context removes that context too (`PodContextLifecycleRoutes.remove`), not only
+    // what is below it. A box that named sub-contexts alone would undersell what the person approves.
+    val ownerUser = sempodsTestFactory.newOwner()
+    val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
+    val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
+    createContextViaDao(checkNotNull(pod.id), pod.name, "public/tasks")
+
+    val page = http.prepareGet(authorizeUrl(pod.name))
+      .addQueryParam("response_type", "code")
+      .addQueryParam("client_id", testClientId)
+      .addQueryParam("redirect_uri", testRedirectUri)
+      .addQueryParam("state", "manage-label")
+      .executeSignedInAs(ownerWebId)
+    assertEquals(200, page.statusCode)
+    val html = page.responseBody
+
+    val existingRow = html.substringAfter("""value="${contextUri(pod.name, "public/tasks")}#manage"""").substringBefore("</label>")
+    assertTrue(existingRow.contains("delete this context"), "the existing context's box:\n$existingRow")
+    val newContextRow = html.substringAfter("""data-perms="manage"""").substringBefore("</label>")
+    assertTrue(newContextRow.contains("delete this context"), "a new context's box:\n$newContextRow")
+  }
+
+  @Test
   fun `the consent form carries the naming rules as data, not as a copy`() {
     // The dialog validates the name before submitting, because a name the server refuses is
     // otherwise just missing from the grant list with nothing on screen to explain it. Its check

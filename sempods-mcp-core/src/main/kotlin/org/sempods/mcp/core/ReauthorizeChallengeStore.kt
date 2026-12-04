@@ -16,7 +16,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * The note a surface leaves itself when it answers `authorize(reauthorize=true)` with a 401.
+ * The note a surface leaves itself when it answers its `authorize` tool with a 401.
  *
  * Two calls that the server cannot otherwise tell apart carry the same arguments:
  *
@@ -110,6 +110,16 @@ class ReauthorizeChallengeStore(
     val anonymous = key(realm, null, null)
     if (own != anonymous && consume(own, currentJti, currentIssuedAt)) return true
     return consume(anonymous, currentJti, currentIssuedAt)
+  }
+
+  /**
+   * Drops the pending challenge of [clientId] / [sub] in [realm], without asking whether this call
+   * is its replay: for a surface that answers this caller without a challenge, so an entry the
+   * caller no longer needs cannot answer one of its later calls. Never an anonymous entry, which
+   * waits for whichever caller the flow it started produces.
+   */
+  fun discard(realm: String, clientId: String?, sub: String) {
+    challenges.deleteOne(Filters.eq("_id", key(realm, clientId, sub)))
   }
 
   /**

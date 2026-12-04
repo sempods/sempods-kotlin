@@ -435,7 +435,7 @@ class PodGrantsFacade @Inject constructor(
    *   above a deleted context still reaches its IRI, so the authority alone would keep them. For a
    *   service, the drop is bound to the registration, not its version, so a write landing in
    *   between cannot keep a deleted context's grant alive. A context deleted and re-created within
-   *   that gap loses its new grant.
+   *   that gap loses its new grant. The deletion's side of the check is [revokeAnchoredAfterRemoval].
    */
   internal fun <R : GrantReplacement> replaceGrants(
     pod: HostedPod,
@@ -555,11 +555,28 @@ class PodGrantsFacade @Inject constructor(
 
   /**
    * Strips the service-client grants anchored at [contextUri], moving each changed registration's
-   * version; answers how many registrations lost one. `PodFacade.removeContext` calls it a second
-   * time, after the registry row is gone, which is the half of [replaceGrants]'s check on this side.
+   * version; answers how many registrations lost one.
    */
-  internal fun revokeServiceClientScopes(pod: HostedPod, contextUri: String): Long =
+  private fun revokeServiceClientScopes(pod: HostedPod, contextUri: String): Long =
     podServiceClientStore.revokeByContextScope(pod = pod.id, contextUri = contextUri)
+
+  /**
+   * Drops the delegations and service-client grants anchored at [contextUri] once its registry row
+   * is gone: the half of [replaceGrants]'s check on the deletion's side. A replace landing after
+   * [revokeContextGrants] swept and before the row went still saw the context registered, so one of
+   * the two has to look again after its own write. Answers what it dropped.
+   */
+  internal fun revokeAnchoredAfterRemoval(pod: HostedPod, contextUri: String): GrantCascadeResult {
+    val delegated = podGrantsDao.deleteByContext(podId = pod.id.objectId(), contextUri = contextUri)
+    val services = revokeServiceClientScopes(pod, contextUri)
+    if (delegated > 0 || services > 0) {
+      logger.warn {
+        "[grants/context] A consent raced the deletion of '$contextUri' — dropped its grants: " +
+            "pod='${pod.name}', delegatedGrants=$delegated, serviceRegistrations=$services"
+      }
+    }
+    return GrantCascadeResult(deletedAppGrants = delegated, revokedRefreshTokens = 0, affectedApps = emptySet())
+  }
 
   /**
    * Revokes everything anchored at [contextUri] when the context itself is being deleted:
@@ -816,6 +833,12 @@ class PodGrantsFacade @Inject constructor(
    * between the read of [resolveUserGrants] and the writes would find, in its own cascade, nothing of
    * what was just written. Where the person's grants changed meanwhile, the sweep runs again over
    * the rows as they are, so a withdrawal in that gap takes the narrower grants too.
+   *
+   * **A known gap.** The narrower grant is derived from the rows as read. A consent for the same app
+   * and person landing between that read and the write, and dropping the context, gets it back.
+   * Asking afterwards whether the wider grant still exists would not help: the consent may have
+   * chosen the narrower grant too, and the check would delete it. Closing the gap needs grant writes
+   * serialized per pod ([#523](https://github.com/sempods/sempods-kotlin/issues/523)).
    *
    * After the writes the gap is already closed: access tokens carry no context permissions, so
    * the very next request resolves the reduced set. The refresh-token revocation that follows is

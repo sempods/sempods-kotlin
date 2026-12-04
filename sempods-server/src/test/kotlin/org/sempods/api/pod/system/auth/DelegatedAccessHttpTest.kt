@@ -188,6 +188,27 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a subtree row whose context was deleted while the dialog was open gives nothing on what survived below it`() {
+    // Intersected with what the owner holds after the deletion, `projects#write**` would narrow to
+    // `projects/alpha#write**`. A delegation anchored at `projects` would not have outlived it either.
+    val owned = ownedPod()
+    val projects = owned.context("projects")
+    val alpha = owned.context("projects/alpha")
+    val app = flow.register(owned.pod)
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
+    podFacade.removeContext(owned.pod.name, URI(projects))
+
+    val submitted = flow.submit(page, owned.cookie, scopes = setOf("$projects#write**", "$alpha#read"))
+    assertEquals(303, submitted.statusCode, submitted.responseBody)
+    val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
+    assertEquals(200, exchanged.statusCode, exchanged.responseBody)
+
+    val catalogue = catalogue(owned.pod, Tokens.of(exchanged).accessToken)
+    assertEquals(setOf(alpha), catalogue.readable, "the child's own row stands")
+    assertEquals(emptySet(), catalogue.writable)
+  }
+
+  @Test
   fun `a connected app lists its tools, reads and writes where granted, and is refused elsewhere`() {
     val owned = ownedPod()
     val notes = owned.context("notes")

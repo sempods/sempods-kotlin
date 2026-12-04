@@ -39,7 +39,7 @@ asks for something that needs more than public-read.
 
 `public-read` reaches only what every visitor reads, and `manage` reads and
 writes nothing, so neither counts as reading a context
-([`SPS-MCP-011`](https://github.com/sempods/sempods-spec/blob/main/spec/core/mcp.md#SPS-MCP-011)).
+([`SPS-MCP-011`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-011)).
 
 The 401 carries `WWW-Authenticate: Bearer
 resource_metadata="<…/.well-known/oauth-protected-resource>"`; the MCP
@@ -59,7 +59,10 @@ contexts) without losing the current session. The challenge of a
 than before, such as `manage` alone, and the replay then still reads
 nothing. It is recorded apart from the `reauthorize=true` challenges, and
 only a call that would be challenged otherwise consumes it, so a plain
-call never answers another client's explicit reauthorization. Two
+call never answers another client's explicit reauthorization. A plain
+call acknowledged because its bearer reads a context drops the caller's
+own pending challenge, so it cannot acknowledge a later call that needs
+the flow again. Two
 near-indistinguishable calls share the same arguments:
 
 1. The genuine extension request — must answer 401.

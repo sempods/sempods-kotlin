@@ -894,7 +894,15 @@ class McpEndpoint @Inject internal constructor(
     reauthorize: Boolean,
   ): AuthorizeToolDecision {
     if (!reauthorize) {
-      if (!needsOAuthUpgrade(credentials)) return AuthorizeToolDecision(startOAuthFlow = false, reauthorize = false)
+      if (!needsOAuthUpgrade(credentials)) {
+        // Settles this caller's own challenge, such as the one a `manage`-only call left before the
+        // person approved reading: left pending, it would acknowledge a later call that needs the
+        // flow again, after a withdrawal. Another caller's anonymous challenge stays for its replay.
+        credentials.tokenSub?.let { sub ->
+          reauthorizeChallengeStore.discard(challengeRealm(credentials, reauthorize = false), credentials.oauthClientId, sub)
+        }
+        return AuthorizeToolDecision(startOAuthFlow = false, reauthorize = false)
+      }
       // The person may approve no more than before, such as `manage` alone: the replay after the
       // round trip is acknowledged then, so the client does not loop (`SPS-MCP-011`, `SPS-MCP-013`).
       // Asked only of a call that would be challenged otherwise, so a client whose bearer already

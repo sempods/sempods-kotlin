@@ -93,14 +93,14 @@ pod URL (RFC 9207), as the metadata's `authorization_response_iss_parameter_supp
 Check `state` and `iss` before redeeming the code. An omitted or empty `state` is not returned.
 
 The consent form requires the pod session cookie and a single-use token bound to that screen's
-client, callback, PKCE parameters and offered rows. For ordinary delegated access:
+client, callback, PKCE parameters and the grants its rows offered. For ordinary delegated access:
 
 | Submission | Result |
 |---|---|
 | Selected contexts | Replace the app's explicit grants for the signed-in WebID with that selection; redirect with `code`. |
 | Nothing selected, or "Remove access" | Disconnect the app and remove its grants and refresh tokens; `access_denied`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
-| A row or privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
+| A row, a permission on a row or a privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
 | A context to create that is refused | `invalid_request`; nothing is written. |
 | No selected row the person can still delegate | `consent_required`; contexts created stay private, without grants. |
 | No session, a spent, foreign or outdated form token, a form for another request, or an unknown client or redirect | A `400`, `401` or `403` page, with no redirect. |

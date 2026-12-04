@@ -623,7 +623,7 @@ class PodAuthorizeFlow @Inject internal constructor(
       state = state,
       codeChallenge = codeChallenge,
       codeChallengeMethod = codeChallengeMethod,
-      offeredContexts = contexts.mapTo(mutableSetOf()) { it.uri },
+      offeredGrants = contexts.flatMapTo(mutableSetOf()) { it.offeredGrants },
       publicReadOffered = publicContexts.isNotEmpty(),
       contextCreationOffered = isOwner && privilegedFeatures.isEmpty(),
     )

@@ -489,7 +489,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       owned.pod.name, former, null, emptySet(), 0L,
       ConsentBinding(
         clientId = clientId, redirectUri = redirectUri, state = null, codeChallenge = challenge,
-        codeChallengeMethod = "S256", offeredContexts = emptySet(), publicReadOffered = false,
+        codeChallengeMethod = "S256", offeredGrants = emptySet(), publicReadOffered = false,
         contextCreationOffered = true,
       ),
     )
@@ -513,7 +513,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val parsed = consentSelection.parse(
       owned.pod,
       ConsentSelection.Submission(emptySet(), listOf(path), listOf("$path#write")),
-      ConsentSelection.Offer(contexts = emptySet(), publicRead = false, contextCreation = true),
+      ConsentSelection.Offer(grants = emptySet(), publicRead = false, contextCreation = true),
     )
     owned.context(path)
 
