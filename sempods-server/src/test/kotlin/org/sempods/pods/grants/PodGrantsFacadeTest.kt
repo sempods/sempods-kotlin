@@ -231,6 +231,29 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     // A wider grant later gives the app nothing it was not given.
     podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#write**", "$work#manage"), grantedBy = null)
     assertEquals(setOf("$notes#write", "$notes#read**"), appGrants(pod, webId))
+
+    // `notes#write` narrows to `notes#read`, which the kept `notes#read**` includes: it is not written.
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**"), grantedBy = null)
+    assertEquals(setOf("$notes#read**"), appGrants(pod, webId))
+  }
+
+  @Test
+  fun `narrowing keeps a replacement anchored below another one`() {
+    // `SPS-GRANT-017`: a delegation on a child context outlives the deletion of its parent, so the
+    // narrowed `notes/work#read**` stays beside `notes#read**`.
+    val pod = sempodsTestFactory.newPod()
+    val webId = newPerson()
+    val notes = contextUri(pod.name, "notes")
+    val work = contextUri(pod.name, "notes/work")
+    listOf("notes", "notes/work").forEach { createContext(pod, it) }
+
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$notes#write**"), grantedBy = null)
+    assertEquals(303, consent(pod, webId, listOf("$notes#write**", "$work#write**")).statusCode)
+    assertEquals(setOf("$notes#write**", "$work#write**"), appGrants(pod, webId))
+
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**"), grantedBy = null)
+
+    assertEquals(setOf("$notes#read**", "$work#read**"), appGrants(pod, webId))
   }
 
   @Test

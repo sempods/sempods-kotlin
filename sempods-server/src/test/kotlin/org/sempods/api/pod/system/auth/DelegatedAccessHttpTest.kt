@@ -135,6 +135,22 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a grant on a context that is not registered gets no row`() {
+    // A delegation anchored at an unregistered context is dropped when it is stored, so the dialog
+    // does not offer one.
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val unregistered = "${podBase(owned.pod)}/_system/contexts/unregistered-${randomId()}"
+    val bob = webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email)
+    podGrantsFacade.addWebIdGrants(owned.pod.toHostedPod(sempodsUriBuilder), bob, listOf("$notes#read", "$unregistered#write"), grantedBy = owned.webId)
+    val app = flow.register(owned.pod)
+
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, signIn(owned.pod.name, bob).cookie))
+
+    assertEquals(setOf(PUBLIC_READ_SCOPE, "$notes#read"), page.offered)
+  }
+
+  @Test
   fun `a child row ticked beside its parent's subtree outlives the deletion of the parent`() {
     // `SPS-GRANT-017`: the owner ticks `projects` with everything below it, and reading
     // `projects/alpha` on its own row. Deleting `projects` takes the first, and leaves the second.

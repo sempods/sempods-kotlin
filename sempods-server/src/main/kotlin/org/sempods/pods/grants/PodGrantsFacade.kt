@@ -165,6 +165,10 @@ class PodGrantsFacade @Inject constructor(
    * be narrower or empty: `notes#write**` becomes `notes#write` and `notes#read**` for a person who
    * holds those two. Never anything wider (`SPS-GRANT-019`). What is not a context grant, such as
    * `public-read`, is not a candidate and stays.
+   *
+   * A replacement another grant on the same context includes is left out, as [GrantReach.intersect]
+   * leaves it out: `notes#write` narrowed to `notes#read` beside a kept `notes#read**`. One anchored
+   * below another grant stays, since it outlives the deletion of that grant's context.
    */
   internal fun narrow(pod: HostedPod, held: Set<String>, grants: Collection<String>): Narrowing =
     narrow(pod, podContextPermissionResolver.parse(held, pod.baseUrl), grants)
@@ -173,15 +177,20 @@ class PodGrantsFacade @Inject constructor(
   private fun narrow(pod: HostedPod, held: List<ScopeValidationResult.Context>, grants: Collection<String>): Narrowing {
     val reach = GrantReach(pod.baseUrl)
     val dropped = mutableSetOf<String>()
-    val added = mutableSetOf<String>()
+    val added = mutableListOf<ScopeValidationResult.Context>()
     grants.forEach { raw ->
       val grant = podContextPermissionResolver.parse(listOf(raw), pod.baseUrl).singleOrNull() ?: return@forEach
       if (reach.backs(held, grant)) return@forEach
       dropped += raw
-      added += reach.intersect(held, listOf(grant)).map { it.raw }
+      added += reach.intersect(held, listOf(grant))
     }
     val kept = grants.toSet() - dropped
-    return Narrowing(kept = kept, dropped = dropped, added = added - kept)
+    val keptGrants = podContextPermissionResolver.parse(kept, pod.baseUrl)
+    val replacements = added.distinctBy { it.raw }.filter { it.raw !in kept }
+    val needed = replacements.filter { share ->
+      (keptGrants + replacements).none { other -> other.raw != share.raw && other.contextUri == share.contextUri && reach.includes(other, share) }
+    }
+    return Narrowing(kept = kept, dropped = dropped, added = needed.mapTo(mutableSetOf()) { it.raw })
   }
 
   /**
@@ -722,21 +731,9 @@ class PodGrantsFacade @Inject constructor(
   }
 
   /**
-   * Deletes every app-level grant of the subject identified by [targetUris] that the recomputed
-   * user level no longer covers.
-   *
-   * Only *context* grants are candidates. `grants` also holds the genuine OAuth feature
-   * scope `public-read`, which never appears in [resolveUserGrants]; sweeping by "not in the
-   * recomputed set" alone would delete it, and if it were the app's last remaining row the refresh
-   * exchange would read that as a full revocation and force a re-consent. Narrowing one context
-   * grant must not end a session.
-   *
-   * After the deletes the gap is already closed: access tokens carry no context permissions, so
-   * the very next request resolves the reduced set. The refresh-token revocation that follows is
-   * for determinism in the full-revocation case only — a surviving family can never re-hydrate
-   * context grants (the stored `scopes` hold feature scopes), it would merely keep issuing
-   * access tokens that no longer authorize anything. "Full" is measured over *all* remaining
-   * grants, feature scopes included: an app left holding only `public-read` keeps its session.
+   * Narrows every app-level grant of the subject identified by [targetUris] to what the recomputed
+   * user level still backs, through [sweepUnbackedAppGrants], which states what is a candidate and
+   * when a session ends.
    */
   private fun cascadeToAppGrants(
     pod: HostedPod,
@@ -824,7 +821,8 @@ class PodGrantsFacade @Inject constructor(
    * the very next request resolves the reduced set. The refresh-token revocation that follows is
    * for determinism in the full-revocation case only — a surviving family can never re-hydrate
    * context grants (the stored `scopes` hold feature scopes), it would merely keep issuing
-   * access tokens that no longer authorize anything.
+   * access tokens that no longer authorize anything. "Full" is measured over *all* remaining
+   * grants, feature scopes included: an app left holding only `public-read` keeps its session.
    */
   private fun sweepUnbackedAppGrants(
     pod: HostedPod,

@@ -137,7 +137,8 @@ class ReauthorizeChallengeStore(
   /**
    * The three key parts joined. The separator cannot be forged: a realm is a pod name or a profile,
    * and both are restricted to `[a-z0-9-]` at their own gate (`SempodsUriBuilder.POD_NAME_REGEX`,
-   * `ProfilePath`) — the same argument the hosted rate limiter's `"$profile|$user"` key makes. A
+   * `ProfilePath`), followed at most by a `#` suffix a surface names to keep two kinds of challenge
+   * apart — the same argument the hosted rate limiter's `"$profile|$user"` key makes. A
    * joined string rather than a composite `_id` document, whose field order would have to be
    * matched exactly on every lookup.
    */

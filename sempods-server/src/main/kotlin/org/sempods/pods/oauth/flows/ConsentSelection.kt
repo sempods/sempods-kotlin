@@ -37,9 +37,11 @@ internal class ConsentSelection @Inject constructor(
 ) {
 
   /**
-   * The rows a dialog lists: every context a grant of [userGrants] reaches, registered or the anchor
-   * of a grant, with one choice of data access and a separate box for `manage`; and first a row for
-   * the context namespace where [userGrants] manage every context of the pod, as the owner does.
+   * The rows a dialog lists: every registered context a grant of [userGrants] reaches, with one
+   * choice of data access and a separate box for `manage`; and first a row for the context namespace
+   * where [userGrants] manage every context of the pod, as the owner does. A context that is not
+   * registered gets no row: a delegation anchored there is dropped when it is stored
+   * ([PodGrantsFacade.unanchored]).
    *
    * A row offers what the person can delegate on it whole ([GrantReach.backs]), and what the
    * recipient holds anchored there now, which is what it is preset to. Never from a request: the
@@ -70,9 +72,9 @@ internal class ConsentSelection @Inject constructor(
         )
       }
 
-    val contextUris = (podFacade.getContexts(pod.name).map { it.toString() } + (held + existing).map { it.contextUri })
+    val contextUris = podFacade.getContexts(pod.name).map { it.toString() }
       .distinct()
-      .filter { uri -> uri != reach.namespace && held.any { reach.reaches(it, uri) } }
+      .filter { uri -> held.any { reach.reaches(it, uri) } }
       .sorted()
 
     val rows = contextUris.map { uri ->

@@ -57,7 +57,10 @@ verify a client picked up the trigger.
 contexts) without losing the current session. The challenge of a
 `reauthorize=false` call is recorded too: the person may approve no more
 than before, such as `manage` alone, and the replay then still reads
-nothing. Two near-indistinguishable calls share the same arguments:
+nothing. It is recorded apart from the `reauthorize=true` challenges, and
+only a call that would be challenged otherwise consumes it, so a plain
+call never answers another client's explicit reauthorization. Two
+near-indistinguishable calls share the same arguments:
 
 1. The genuine extension request — must answer 401.
 2. The MCP client's automatic replay after the OAuth roundtrip,
@@ -77,7 +80,8 @@ Iat is checked at second precision (JWT serialization rounds `iat` to
 seconds; recording is sub-second). A token issued in an earlier second
 is rejected — that excludes parallel-session bearers on the same
 client_id. Anonymous challenges have no client/sub yet and are keyed by
-pod only; the first fresh authenticated token on that pod consumes them.
+pod only; the first fresh authenticated token on that pod that makes the
+same kind of call consumes them.
 Anonymous entries are last-write-wins per pod; concurrent anonymous flows
 against the same pod may need to retry.
 

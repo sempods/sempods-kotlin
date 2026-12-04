@@ -2434,9 +2434,36 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(401, authorizeCall(pod, replayToken).statusCode, "the challenge is spent: a fresh call is challenged again")
   }
 
-  private fun authorizeCall(pod: PodDbo, bearer: String?): TestHttpResponse {
+  @Test
+  fun `tools call authorize with reauthorize=true is challenged although an anonymous call left a challenge`() {
+    // An anonymous challenge is keyed by the pod alone. One left by a plain `authorize` must not let
+    // another client's explicit `reauthorize=true` skip the consent screen it asked for.
+    val pod = sempodsTestFactory.newPod()
+    assertEquals(401, authorizeCall(pod, bearer = null).statusCode, "an anonymous caller is challenged")
+    val (_, other) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
+
+    assertEquals(401, authorizeCall(pod, other, reauthorize = true).statusCode)
+  }
+
+  @Test
+  fun `tools call authorize from a bearer reaching data leaves an anonymous challenge to its replay`() {
+    // A bearer that reaches data is acknowledged without spending anything, so the anonymous
+    // caller's replay with `manage` alone still finds its challenge.
+    val pod = sempodsTestFactory.newPod()
+    assertEquals(401, authorizeCall(pod, bearer = null).statusCode, "an anonymous caller is challenged")
+    // Issued after the challenge, as a token that could consume it is.
+    val (contextUri, other) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
+
+    assertEquals(200, authorizeCall(pod, other).statusCode, "a bearer reaching data is acknowledged")
+    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+    val replay = authorizeCall(pod, replayToken)
+    assertEquals(200, replay.statusCode, replay.responseBody)
+  }
+
+  private fun authorizeCall(pod: PodDbo, bearer: String?, reauthorize: Boolean = false): TestHttpResponse {
+    val arguments = if (reauthorize) mapOf("reauthorize" to true) else emptyMap<String, Any>()
     val body = objectMapper.writeValueAsString(
-      mapOf("jsonrpc" to "2.0", "id" to 126, "method" to "tools/call", "params" to mapOf("name" to "authorize", "arguments" to emptyMap<String, Any>())),
+      mapOf("jsonrpc" to "2.0", "id" to 126, "method" to "tools/call", "params" to mapOf("name" to "authorize", "arguments" to arguments)),
     )
     val request = httpClient.preparePost(mcpUrl(pod.name)).addHeader("Content-Type", "application/json").setBody(body)
     if (bearer != null) request.addHeader("Authorization", "Bearer $bearer")
