@@ -67,7 +67,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `revoking a manage-root WebID grant sweeps the derived descendant app grants`() {
+  fun `revoking a subtree WebID grant sweeps the derived descendant app grants`() {
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()
 
@@ -77,19 +77,19 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     val sibling = contextUri(pod.name, "projects-private")
     listOf("projects", "projects/alpha", "projects-private").forEach { createContext(pod, it) }
 
-    // One single owner-level grant, on the manage root.
-    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$root#manage"), grantedBy = null)
+    // One single owner-level grant, on the subtree root.
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$root#write**"), grantedBy = null)
     // Plus an unrelated one on the sibling, to prove isolation.
     podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$sibling#read"), grantedBy = null)
 
-    // The descendant is offered at consent even though no grant names it — expandManageCascade.
+    // The descendant is offered at consent even though no grant names it: `write**` reaches it.
     assertEquals(303, consent(pod, webId, listOf("$child#write", "$sibling#read")).statusCode)
     assertEquals(
       setOf("$child#write", "$sibling#read"),
       appGrants(pod, webId),
     )
 
-    val result = podGrantsFacade.revokeWebIdGrants(pod.hosted, webId, listOf("$root#manage"))
+    val result = podGrantsFacade.revokeWebIdGrants(pod.hosted, webId, listOf("$root#write**"))
 
     // The derived descendant goes even though its text never equalled the revoked grant — this is
     // the case a plain string match would miss.
@@ -99,9 +99,9 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `deleting a manage root sweeps app grants derived for its surviving descendants`() {
+  fun `deleting a subtree root sweeps app grants derived for its surviving descendants`() {
     // Context deletion does not cascade into sub-contexts, so `<root>/child` outlives `<root>`.
-    // But deleting `<root>` removes the `<root>#manage` grant the person's authority rested on,
+    // But deleting `<root>` removes the `<root>#write**` grant the person's authority rested on,
     // and the derived app grant names the *descendant* — no string match reaches it. Without the
     // recompute the app would keep writing to a context that still exists.
     val pod = sempodsTestFactory.newPod()
@@ -111,7 +111,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     val child = contextUri(pod.name, "projects/alpha")
     listOf("projects", "projects/alpha").forEach { createContext(pod, it) }
 
-    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$root#manage"), grantedBy = null)
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$root#write**"), grantedBy = null)
     assertEquals(303, consent(pod, webId, listOf("$child#write")).statusCode)
     assertEquals(setOf("$child#write"), appGrants(pod, webId))
 
@@ -137,7 +137,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     val child = contextUri(pod.name, "projects/alpha")
     listOf("projects", "projects/alpha").forEach { createContext(pod, it) }
 
-    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$root#manage"), grantedBy = null)
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$root#write**"), grantedBy = null)
     assertEquals(303, consent(pod, webId, listOf("$child#write")).statusCode)
 
     // The state a crashed attempt would leave behind: owner-level authority gone, app grant stale.
@@ -167,7 +167,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     listOf("projects", "projects/alpha", "notes").forEach { createContext(pod, it) }
 
     podWebIdGrantsDao.addGrants(
-      checkNotNull(pod.id), webId, listOf("$root#manage", "$unrelated#read"), grantedBy = null,
+      checkNotNull(pod.id), webId, listOf("$root#write**", "$unrelated#read"), grantedBy = null,
     )
     assertEquals(303, consent(pod, webId, listOf("$child#write", "$unrelated#read")).statusCode)
 
@@ -177,7 +177,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `deleting a manage root leaves the owner's delegations on surviving descendants intact`() {
+  fun `deleting a subtree root leaves the owner's delegations on surviving descendants intact`() {
     // The owner's authority is implicit over every *registered* context, and the descendant stays
     // registered — so the same deletion must not strip their delegation.
     val ownerUser = sempodsTestFactory.newOwner()
@@ -197,21 +197,63 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `narrowing a WebID grant from write to read removes only the write app grant`() {
+  fun `narrowing a WebID grant from write to read narrows the app's write to read`() {
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()
     val ctx = contextUri(pod.name, "reports")
     createContext(pod, "reports")
 
-    podWebIdGrantsDao.addGrants(
-      checkNotNull(pod.id), webId, listOf("$ctx#read", "$ctx#write"), grantedBy = null,
-    )
-    assertEquals(303, consent(pod, webId, listOf("$ctx#read", "$ctx#write")).statusCode)
-    assertEquals(setOf("$ctx#read", "$ctx#write"), appGrants(pod, webId))
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$ctx#write"), grantedBy = null)
+    assertEquals(303, consent(pod, webId, listOf("$ctx#write")).statusCode)
+    assertEquals(setOf("$ctx#write"), appGrants(pod, webId))
 
     podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$ctx#read"), grantedBy = null)
 
-    assertEquals(setOf("$ctx#read"), appGrants(pod, webId))
+    assertEquals(setOf("$ctx#read"), appGrants(pod, webId), "what the person still backs stays (SPS-GRANT-015)")
+  }
+
+  @Test
+  fun `narrowing write** re-intersects the app's delegation, and never widens it`() {
+    val pod = sempodsTestFactory.newPod()
+    val webId = newPerson()
+    val notes = contextUri(pod.name, "notes")
+    val work = contextUri(pod.name, "notes/work")
+    listOf("notes", "notes/work", "diary").forEach { createContext(pod, it) }
+
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$notes#write**"), grantedBy = null)
+    assertEquals(303, consent(pod, webId, listOf("$notes#write**")).statusCode)
+    assertEquals(setOf("$notes#write**"), appGrants(pod, webId))
+
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#write", "$notes#read**"), grantedBy = null)
+
+    assertEquals(setOf("$notes#write", "$notes#read**"), appGrants(pod, webId))
+
+    // A wider grant later gives the app nothing it was not given.
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#write**", "$work#manage"), grantedBy = null)
+    assertEquals(setOf("$notes#write", "$notes#read**"), appGrants(pod, webId))
+
+    // `notes#write` narrows to `notes#read`, which the kept `notes#read**` includes: it is not written.
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**"), grantedBy = null)
+    assertEquals(setOf("$notes#read**"), appGrants(pod, webId))
+  }
+
+  @Test
+  fun `narrowing keeps a replacement anchored below another one`() {
+    // `SPS-GRANT-017`: a delegation on a child context outlives the deletion of its parent, so the
+    // narrowed `notes/work#read**` stays beside `notes#read**`.
+    val pod = sempodsTestFactory.newPod()
+    val webId = newPerson()
+    val notes = contextUri(pod.name, "notes")
+    val work = contextUri(pod.name, "notes/work")
+    listOf("notes", "notes/work").forEach { createContext(pod, it) }
+
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$notes#write**"), grantedBy = null)
+    assertEquals(303, consent(pod, webId, listOf("$notes#write**", "$work#write**")).statusCode)
+    assertEquals(setOf("$notes#write**", "$work#write**"), appGrants(pod, webId))
+
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**"), grantedBy = null)
+
+    assertEquals(setOf("$notes#read**", "$work#read**"), appGrants(pod, webId))
   }
 
   @Test
@@ -385,14 +427,14 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     val ctx = contextUri(pod.name, "reports")
     createContext(pod, "reports")
 
-    assertEquals(303, consent(pod, ownerWebId, listOf("$ctx#read", "$ctx#write")).statusCode)
-    assertEquals(setOf("$ctx#read", "$ctx#write"), appGrants(pod, ownerWebId))
+    assertEquals(303, consent(pod, ownerWebId, listOf("$ctx#write")).statusCode)
+    assertEquals(setOf("$ctx#write"), appGrants(pod, ownerWebId))
 
     // A redundant owner-level row, then revoke everything the owner holds at that level.
     podWebIdGrantsDao.addGrants(checkNotNull(pod.id), ownerWebId, listOf("$ctx#read"), grantedBy = null)
     val result = podGrantsFacade.revokeAllWebIdGrants(pod.hosted, ownerWebId)
 
-    assertEquals(setOf("$ctx#read", "$ctx#write"), appGrants(pod, ownerWebId))
+    assertEquals(setOf("$ctx#write"), appGrants(pod, ownerWebId))
     assertEquals(0L, result.deletedAppGrants)
   }
 
@@ -507,6 +549,44 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
 
     assertEquals(emptySet(), persisted, "an unbacked grant must not survive the write")
     assertEquals(emptySet(), appGrants(pod, webId))
+  }
+
+  @Test
+  fun `a delegation written between a deletion's sweep and its registry delete is dropped after it`() {
+    // The person reads `reports` and below it, so `reports#read**` backs `reports/q1` after its own
+    // grants went. The consent's check still saw `reports/q1` registered; the deletion looks again.
+    val pod = sempodsTestFactory.newPod()
+    val webId = newPerson()
+    val parent = contextUri(pod.name, "reports")
+    val child = contextUri(pod.name, "reports/q1")
+    listOf("reports", "reports/q1").forEach { createContext(pod, it) }
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$parent#read**"), grantedBy = null)
+
+    podGrantsFacade.revokeContextGrants(pod.hosted, child)
+    val granted = podGrantsFacade.replaceGrants(
+      pod = pod.hosted,
+      recipient = GrantRecipient.Delegation(clientId = testClientId, webId = webId, aliases = listOf(webId)),
+      selection = setOf("$child#read"),
+      grantedBy = webId,
+    ).granted
+    assertEquals(setOf("$child#read"), granted, "the consent's own check saw the context registered")
+    val issued = refreshTokenStore.issueNewFamily(
+      pod = pod.podId(),
+      podName = pod.name,
+      clientId = testClientId,
+      webId = webId,
+      scopes = emptySet(),
+      lifetime = PodRefreshTokenStore.Lifetime.DURABLE,
+    )
+
+    podContextsDao.delete(podId = checkNotNull(pod.id), contextUri = child)
+    podGrantsFacade.revokeAnchoredAfterRemoval(pod.hosted, child)
+
+    assertEquals(emptySet(), appGrants(pod, webId))
+    assertNotNull(
+      refreshTokenStore.findByFamily(issued.token.familyId).single().revokedAt,
+      "the connection this pass left holding nothing loses its session, as after the first pass",
+    )
   }
 
   @Test

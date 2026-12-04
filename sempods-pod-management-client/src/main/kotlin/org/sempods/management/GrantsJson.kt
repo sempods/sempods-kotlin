@@ -19,13 +19,30 @@ internal object GrantsJson {
 
   private val mapper = JsonMapper.builder().build()
 
-  /** The answer of `GET {pod}/_system/auth/grants`. */
+  private val NO_MANAGERS = SempodsManagerCounts.of(people = 0, apps = 0, services = 0)
+
+  /**
+   * The answer of `GET {pod}/_system/auth/grants`.
+   *
+   * A pod of 0.3 sends no `managers`, and for it none is the true count: there, `manage` read and
+   * wrote too, so nobody only managed a context. Where the member is sent, it is checked like the rest.
+   */
   fun counts(json: String): List<SempodsContextHolderCounts> = objects(objectOf(json), "contexts").map { entry ->
+    val managers = when (val member = entry["managers"]) {
+      null -> NO_MANAGERS
+      is ObjectNode -> SempodsManagerCounts.of(
+        people = count(member, "people"),
+        apps = count(member, "apps"),
+        services = count(member, "services"),
+      )
+      else -> throw IllegalArgumentException("the answer's 'managers' is not an object")
+    }
     SempodsContextHolderCounts.of(
       contextIri = text(entry, "context_iri"),
       people = count(entry, "people"),
       apps = count(entry, "apps"),
       services = count(entry, "services"),
+      managers = managers,
     )
   }
 
@@ -69,7 +86,7 @@ internal object GrantsJson {
   )
 
   private fun grants(document: ObjectNode): List<SempodsReachingGrant> = objects(document, "grants").map {
-    SempodsReachingGrant.of(permission = permission(text(it, "permission")), inheritedFrom = optionalText(it, "inherited_from"))
+    SempodsReachingGrant.of(permission = grantPermission(text(it, "permission")), inheritedFrom = optionalText(it, "inherited_from"))
   }
 
   private fun permissions(document: ObjectNode): Set<SempodsPermission> =
@@ -82,6 +99,10 @@ internal object GrantsJson {
    */
   private fun permission(value: String): SempodsPermission =
     SempodsPermission.of(value) ?: throw IllegalArgumentException("the answer names a permission this client does not know")
+
+  /** A grant's permission this client knows, failing the answer as [permission] does. */
+  private fun grantPermission(value: String): SempodsGrantPermission =
+    SempodsGrantPermission.of(value) ?: throw IllegalArgumentException("the answer names a permission this client does not know")
 
   private fun count(document: ObjectNode, member: String): Int =
     document[member]?.takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue()?.takeIf { it >= 0 }

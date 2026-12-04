@@ -5,7 +5,6 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.auth.core.DidWeb
 import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
-import org.sempods.pods.PodFacade
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.GrantReplacement
 import org.sempods.pods.grants.PodGrantsFacade
@@ -15,7 +14,6 @@ import org.sempods.pods.oauth.PrivilegedAuthority
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.ServiceClientRegistration
-import java.net.URI
 import org.sempods.pods.oauth.serviceclients.ServiceClientSecretRotation
 
 /**
@@ -30,7 +28,6 @@ class PodServiceClientManagement @Inject internal constructor(
   private val serviceClients: PodServiceClientStore,
   private val ownerAuthority: PodOwnerAuthority,
   private val podGrantsFacade: PodGrantsFacade,
-  private val podFacade: PodFacade,
 ) {
 
   /** Every registration on [pod], with no secret. */
@@ -92,8 +89,9 @@ class PodServiceClientManagement @Inject internal constructor(
    * provisional registration is activated: the owner's authority is the owner's consent.
    *
    * Any registration on the pod, an operator-provisioned one included: its grants are the owner's.
-   * Every scope has to be a context grant the owner can give, on a context registered on the pod.
-   * A scope that is not is refused whole, before anything is written.
+   * Every scope has to be a context grant the owner can give, on a context registered on the pod
+   * or `manage` on the context namespace ([PodGrantsFacade.unanchored]). A scope that is not is
+   * refused whole, before anything is written.
    *
    * An authority approved under the first consent text, which promised only to take access away,
    * may narrow the grants of an active `svc:` registration and nothing more.
@@ -122,13 +120,11 @@ class PodServiceClientManagement @Inject internal constructor(
       if (registration.grantsVersion != expectedVersion) {
         return@authorized PodServiceClientManagementResult.Refused(PodServiceClientManagementRefusal.VERSION_MISMATCH)
       }
-      // The authority is the owner's, who can give any registered context: asked per context rather
-      // than by listing every context the pod has.
+      // The authority is the owner's, who can give any registered context.
       val invalid = serviceClients.ungrantable(pod, scopes)
-      val unregistered = scopes.filterNot { it in invalid }.map { it.substringBeforeLast('#') }.distinct()
-        .filterNot { podFacade.contextExists(pod, URI(it)) }.toSet()
+      val unanchored = podGrantsFacade.unanchored(pod, scopes - invalid.keys)
       val refused = scopes.sorted().mapNotNull { scope ->
-        val reason = invalid[scope] ?: "no context registered on this pod".takeIf { scope.substringBeforeLast('#') in unregistered }
+        val reason = invalid[scope] ?: "no context registered on this pod".takeIf { scope in unanchored }
         reason?.let { "'$scope': $it" }
       }
       if (refused.isNotEmpty()) {

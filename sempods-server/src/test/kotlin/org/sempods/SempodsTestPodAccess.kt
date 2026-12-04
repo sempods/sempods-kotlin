@@ -37,8 +37,8 @@ import java.util.concurrent.ConcurrentHashMap
  * The seeding credential is an ordinary OAuth caller, because nothing else would work: the
  * write path
  * ([org.sempods.api.pod.resources.PodContextWriteAuthorizer.authorizeWriteOrThrow]) matches
- * `<context>#write` or a covering `<root>#manage` and has no pod-owner branch, and a bare
- * `<pod-base>#manage` is refused by the scope validator by design. So there is no "seed as the
+ * `<context>#write` or a covering `<root>#write**` and has no pod-owner branch, and a bare
+ * `<pod-base>#write**` is refused by the scope validator by design. So there is no "seed as the
  * owner" shortcut to take, and the seeder gets exactly the permissions a client would have to
  * hold.
  *

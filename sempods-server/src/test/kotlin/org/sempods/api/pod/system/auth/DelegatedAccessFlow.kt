@@ -70,8 +70,9 @@ internal class DelegatedAccessFlow {
    *
    * @property action where the form posts.
    * @property hidden every hidden field, by name.
-   * @property offered the value of every `scope` checkbox.
-   * @property ticked those of [offered] rendered ticked.
+   * @property offered every grant a `scope` control can post: the value of each checkbox, and each
+   *   grant an option of a choice of data access names, one value naming two where it posts both.
+   * @property ticked those of [offered] rendered ticked or selected.
    * @property durableTicked whether the lifetime control is rendered ticked; `false` where there is none.
    */
   class ConsentPage private constructor(
@@ -98,12 +99,18 @@ internal class DelegatedAccessFlow {
         val hidden = inputs.filter { attribute(it, "type") == "hidden" }
           .associate { checkNotNull(attribute(it, "name")) to attribute(it, "value").orEmpty() }
         val scopes = inputs.filter { attribute(it, "type") == "checkbox" && attribute(it, "name") == "scope" }
+        // A choice posts its selected option's value, which names one grant or two.
+        val options = Regex("""(<select\b[^>]*>)(.*?)</select>""", RegexOption.DOT_MATCHES_ALL).findAll(form)
+          .filter { attribute(it.groupValues[1], "name") == "scope" }
+          .flatMap { select -> Regex("<option\\b[^>]*>").findAll(select.groupValues[2]).map { it.value } }
+          .toList()
+        fun grants(tag: String): List<String> = attribute(tag, "value").orEmpty().split(' ').filter { it.isNotBlank() }
         val durable = inputs.singleOrNull { attribute(it, "name") == "durable" }
         return ConsentPage(
           action = action,
           hidden = hidden,
-          offered = scopes.map { checkNotNull(attribute(it, "value")) }.toSet(),
-          ticked = scopes.filter { isChecked(it) }.map { checkNotNull(attribute(it, "value")) }.toSet(),
+          offered = (scopes + options).flatMap(::grants).toSet(),
+          ticked = (scopes.filter { isChecked(it) } + options.filter { isSelected(it) }).flatMap(::grants).toSet(),
           durableTicked = durable != null && isChecked(durable),
           form = form,
         )
@@ -113,6 +120,8 @@ internal class DelegatedAccessFlow {
         Regex("""\s$name="([^"]*)"""").find(tag)?.groupValues?.get(1)?.let(::unescape)
 
       private fun isChecked(tag: String): Boolean = Regex("""\schecked\b""").containsMatchIn(tag)
+
+      private fun isSelected(tag: String): Boolean = Regex("""\sselected\b""").containsMatchIn(tag)
 
       /** `escapeHtml`'s five entities undone, as a browser does before it submits a value. */
       private fun unescape(value: String): String =
@@ -155,7 +164,7 @@ internal class DelegatedAccessFlow {
   /**
    * Submits [page] the way a browser does: to its action, with every hidden field it rendered.
    *
-   * @param scopes the ticked `scope` boxes. Each must be one the page offers.
+   * @param scopes the grants to post as `scope`, ticked or chosen. Each must be one the page offers.
    * @param newContexts the contexts added with the page's "Create Context" control, by relative path,
    *   each with the permissions left ticked. The page must offer the control.
    * @param action the button pressed: `null` for Authorize, or `cancel`, `disconnect` or `signout`.

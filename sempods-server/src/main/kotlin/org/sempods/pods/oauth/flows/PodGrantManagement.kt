@@ -9,6 +9,7 @@ import org.sempods.pods.grants.ContextHolderCounts
 import org.sempods.pods.grants.ContextHolders
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PersonHolder
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.grants.GrantHoldersSnapshot
@@ -31,9 +32,10 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
  * ([PodOwnerAuthority]); the owner is checked on every call. Owner-only, because the listing shows
  * every person and app on a context.
  *
- * **Only a direct grant is withdrawn on a context.** One reaching it from an ancestor's `#manage`
- * is refused with that ancestor named ([PodGrantManagementRefusal.INHERITED]), since withdrawing it
- * here would mean withdrawing it on every context it covers.
+ * **Only a direct grant is withdrawn on a context.** One reaching it from an ancestor's subtree
+ * grant (`read**`, `write**`, `manage`) is refused with that ancestor named
+ * ([PodGrantManagementRefusal.INHERITED]), since withdrawing it here would mean withdrawing it on
+ * every context it covers.
  */
 class PodGrantManagement @Inject internal constructor(
   private val ownerAuthority: PodOwnerAuthority,
@@ -72,9 +74,16 @@ class PodGrantManagement @Inject internal constructor(
    * | The person | Withdrawn |
    * |---|---|
    * | holds a direct grant there | their grants anchored there, under every WebID they hold them under |
-   * | holds only an inherited one | nothing: [PodGrantManagementRefusal.INHERITED] |
-   * | holds none reaching there, and delegated directly there | those delegations, anchored there ([PodGrantsFacade.withdrawDelegationsOn]) |
+   * | holds only an inherited one, and delegated there or below it what that does not back | that, narrowed to what it backs, with `before` empty |
+   * | holds only an inherited one otherwise | nothing: [PodGrantManagementRefusal.INHERITED] |
+   * | holds none reaching there, and delegated directly there | what of their delegations there and below nothing backs ([PodGrantsFacade.narrowDelegationsOn]) |
    * | holds none, and delegated only from an ancestor | nothing: [PodGrantManagementRefusal.INHERITED] |
+   * | holds nothing reaching there, and delegated below it what nothing backs | that, with `before` empty; otherwise [PodGrantManagementRefusal.NOT_HELD] |
+   *
+   * The rows with `before` empty are what makes sending a withdrawal again finish one that was
+   * interrupted after it took the person's grants: the delegations those grants backed are narrowed
+   * then. They are also what `SPS-GRANT-015` asks for the delegations of a former owner, which
+   * nothing backs.
    */
   internal fun withdrawPerson(
     pod: HostedPod,
@@ -82,17 +91,30 @@ class PodGrantManagement @Inject internal constructor(
     contextUri: String,
     webId: String,
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller) { authority ->
-    val context = holders.snapshot(pod).on(contextUri)
+    val snapshot = holders.snapshot(pod)
+    val context = snapshot.on(contextUri)
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
     val person = context.people.firstOrNull { it.uris.any(spellings::contains) }
-      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    if (person == null) {
+      val known = snapshot.personKnownBy(spellings)
+        ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+      return@authorized narrowedOr(pod, known, contextUri, PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD))
+    }
     val delegated = person.delegations.flatMap { it.grants }
     val withdrawn = when {
-      person.grants.isNotEmpty() -> directOrRefused(person.grants, contextUri) {
+      person.grants.any { it.inheritedFrom == null } -> directOrRefused(person.grants, contextUri) {
         podGrantsFacade.withdrawWebIdGrantsOn(pod, person.grantWebIds, person.uris, contextUri)
       }
-      else -> directOrRefused(delegated, contextUri) { podGrantsFacade.withdrawDelegationsOn(pod, person.uris, contextUri) }
+      // Their direct grants here may be what an interrupted withdrawal took: the delegations they
+      // backed are narrowed to what the inherited grant still backs.
+      person.grants.isNotEmpty() -> narrowedOr(
+        pod,
+        person.uris,
+        contextUri,
+        PodGrantManagementResult.Refused(PodGrantManagementRefusal.INHERITED, ancestors(person.grants)),
+      )
+      else -> directOrRefused(delegated, contextUri) { podGrantsFacade.narrowDelegationsOn(pod, person.uris, contextUri) }
     }
     if (withdrawn is PodGrantManagementResult.Done) {
       logger.info {
@@ -104,6 +126,23 @@ class PodGrantManagement @Inject internal constructor(
   }
 
   /**
+   * Narrows what the person known by [subjectUris] delegated at and below [contextUri] to what they
+   * still hold ([PodGrantsFacade.narrowDelegationsOn]), with `before` empty; [refusal] where that
+   * ended nothing.
+   */
+  private fun narrowedOr(
+    pod: HostedPod,
+    subjectUris: Set<String>,
+    contextUri: String,
+    refusal: PodGrantManagementResult.Refused,
+  ): PodGrantManagementResult<GrantChange<Unit>> =
+    if (podGrantsFacade.narrowDelegationsOn(pod, subjectUris, contextUri).deletedAppGrants > 0) {
+      PodGrantManagementResult.Done(GrantChange(before = emptySet(), value = Unit))
+    } else {
+      refusal
+    }
+
+  /**
    * Makes [permissions] the direct grants of the person [webId] names on [contextUri], and answers
    * their entry as [holders] lists it. [webId] may be any URI the person is known by; a person who
    * holds none yet is written under [webId] as given.
@@ -111,9 +150,10 @@ class PodGrantManagement @Inject internal constructor(
    * Needs the authority approved under [PrivilegedAuthorityRows.GRANTS_CONSENT], which says it
    * shares the owner's data; one approved under the first text is refused with
    * [PodOwnerAuthorityRefusal.CONSENT_OUTDATED]. The owner holds no WebID grants on their own pod
-   * and is refused ([PodGrantManagementRefusal.OWNER]). A grant reaching the context from an
-   * ancestor's `#manage` stays as it is. Narrowing ends what the person's apps no longer have
-   * behind them; widening gives an app nothing ([PodGrantsFacade.setWebIdGrantsOn]).
+   * and is refused ([PodGrantManagementRefusal.OWNER]). On the context namespace a person is given
+   * `manage` alone, on every context ([PodGrantManagementRefusal.NAMESPACE]). A grant reaching the
+   * context from an ancestor's subtree grant stays as it is. Narrowing ends what the person's apps no
+   * longer have behind them; widening gives an app nothing ([PodGrantsFacade.setWebIdGrantsOn]).
    */
   internal fun setPerson(
     pod: HostedPod,
@@ -127,6 +167,9 @@ class PodGrantManagement @Inject internal constructor(
       val snapshot = holders.snapshot(pod)
       val context = snapshot.on(contextUri)
         ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
+      if (contextUri == GrantReach(pod.baseUrl).namespace && permissions != setOf(ScopePermission.manage)) {
+        return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NAMESPACE)
+      }
       val spellings = webIdUriDeriver.derivableAliases(webId) + webId
       if (spellings.any { it in snapshot.ownerUris }) {
         return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.OWNER)
@@ -272,8 +315,11 @@ internal sealed interface PodGrantManagementResult<out T> {
 /** Why a grant-management operation the bearer was authorized for did nothing. The adapter words each one. */
 internal enum class PodGrantManagementRefusal {
 
-  /** No context registered at that IRI on this pod. */
+  /** No context registered at that IRI on this pod, nor the context namespace. */
   UNKNOWN_CONTEXT,
+
+  /** A permission other than `manage` alone set on the context namespace, which takes no other. */
+  NAMESPACE,
 
   /** The person named is the pod's owner, who holds no WebID grants on their own pod. */
   OWNER,
@@ -281,7 +327,7 @@ internal enum class PodGrantManagementRefusal {
   /** The holder named reaches nothing on that context, or is no holder of that kind. */
   NOT_HELD,
 
-  /** The holder reaches the context only through an ancestor's `#manage` grant. */
+  /** The holder reaches the context only through an ancestor's subtree grant (`read**`, `write**`, `manage`). */
   INHERITED,
 
   /** A service's grants are no longer at the version `If-Match` names. */

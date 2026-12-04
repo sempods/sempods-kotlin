@@ -25,7 +25,9 @@ provides the services and clients.
    permission boundary. Not the resource, not the property — the context. One concept carries
    the whole access-control model.
 
-3. **Permissions are grants on contexts**: `<context-iri>#read`, `#write`, `#manage`.
+3. **Permissions are grants on contexts**: `<context-iri>#read` or `#write` on one context,
+   `#read**` or `#write**` on it and its sub-contexts, and `#manage`, which administers them without
+   reading.
    A grant is durable server-side policy; it never travels inside a token. Apps acting for a
    person use Authorization Code + PKCE; services acting as themselves use Client Credentials. The
    [auth overview](docs/auth/README.md) explains both flows and their client identities.
@@ -123,8 +125,8 @@ its routes unregistered. See [AI providers](docs/ai-layer.md#providers-ist) for 
 ## Using it as a library
 
 Start with the [client guide](sempods-client/README.md) for the client API, module selection and
-examples. [Migration from 0.1](docs/migration/0.2.md) and [from 0.2](docs/migration/0.3.md) cover
-the breaking changes.
+examples. [Migration from 0.1](docs/migration/0.2.md), [from 0.2](docs/migration/0.3.md) and
+[from 0.3](docs/migration/0.4.md) cover the breaking changes.
 
 The libraries are on Maven Central; the current release is `0.3.0`. One version covers the whole
 repository, so pin the platform and let the modules carry no version of their own:

@@ -9,6 +9,7 @@ import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.podId
+import org.sempods.pods.mongo.persist.toHostedPod
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -93,6 +94,26 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
 
     assertEquals("invalid_scope", flow.query(posted)["error"], posted.getHeader("Location"))
     assertEquals(setOf("$notes#read"), grants(owned, app), "the grants stay as they were")
+  }
+
+  @Test
+  fun `a permission the row did not offer refuses the submission, though the person holds it by then`() {
+    // Bob reads `notes` when the page is rendered, so his row offers reading it and nothing else.
+    // Writing it is granted to him while the page is open: he holds it now, but was never asked.
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val bob = webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email)
+    val pod = owned.pod.toHostedPod(sempodsUriBuilder)
+    podGrantsFacade.addWebIdGrants(pod, bob, listOf("$notes#read"), grantedBy = owned.webId)
+    val app = flow.register(owned.pod)
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, signIn(owned.pod.name, bob).cookie))
+    assertTrue("$notes#write" !in page.offered, "${page.offered}")
+    podGrantsFacade.addWebIdGrants(pod, bob, listOf("$notes#write"), grantedBy = owned.webId)
+
+    val posted = flow.submit(page, signIn(owned.pod.name, bob).cookie, scopes = emptySet(), extra = listOf("scope" to "$notes#write"))
+
+    assertEquals("invalid_scope", flow.query(posted)["error"], posted.getHeader("Location"))
+    assertEquals(emptySet(), podGrantsFacade.appGrants(owned.pod.podId(), app.clientId, listOf(bob)).filterTo(mutableSetOf()) { '#' in it })
   }
 
   @Test

@@ -8,6 +8,7 @@ import com.mongodb.client.model.Indexes
 import com.mongodb.client.model.Sorts
 import com.mongodb.client.model.Updates
 import org.sempods.SempodsCollections
+import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.commons.mongo.getInstant
 import org.sempods.commons.mongo.getStringList
 import org.sempods.commons.mongo.getStringSet
@@ -109,8 +110,8 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
    * Context-deletion cascade — the static-registration counterpart of the user-grant deletion in
    * `PodGrantsFacade.revokeContextGrants`: strips every scope anchored exactly at
    * [contextUri] from the pod's service clients. Without this,
-   * deleting a `#manage` root would revoke the user grants but leave the
-   * static client able to mint fresh tokens for the deleted root — and with them manage
+   * deleting a subtree root would revoke the user grants but leave the
+   * static client able to mint fresh tokens for the deleted root — and with them reach
    * surviving descendants or recreate the root. A registration's context scopes are read by the
    * resolver on every request, which is what distinguishes them from the feature scopes a refresh
    * row carries. Outstanding service tokens ride out
@@ -124,7 +125,7 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
    * changes, and only those: the filter names the scopes it pulls.
    */
   internal fun revokeByContextScope(podId: ObjectId, contextUri: String): Long {
-    val anchoredScopes = listOf("$contextUri#read", "$contextUri#write", "$contextUri#manage")
+    val anchoredScopes = PodGrantsDao.anchoredScopes(contextUri)
     return serviceClients.updateMany(
       Filters.and(
         Filters.eq(PodServiceClientDboFields.podId, podId),

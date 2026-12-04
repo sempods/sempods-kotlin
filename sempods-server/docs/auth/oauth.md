@@ -93,23 +93,27 @@ pod URL (RFC 9207), as the metadata's `authorization_response_iss_parameter_supp
 Check `state` and `iss` before redeeming the code. An omitted or empty `state` is not returned.
 
 The consent form requires the pod session cookie and a single-use token bound to that screen's
-client, callback, PKCE parameters and offered rows. For ordinary delegated access:
+client, callback, PKCE parameters and the grants its rows offered. For ordinary delegated access:
 
 | Submission | Result |
 |---|---|
 | Selected contexts | Replace the app's explicit grants for the signed-in WebID with that selection; redirect with `code`. |
 | Nothing selected, or "Remove access" | Disconnect the app and remove its grants and refresh tokens; `access_denied`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
-| A row or privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
+| A row, a permission on a row or a privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
 | A context to create that is refused | `invalid_request`; nothing is written. |
 | No selected row the person can still delegate | `consent_required`; contexts created stay private, without grants. |
 | No session, a spent, foreign or outdated form token, a form for another request, or an unknown client or redirect | A `400`, `401` or `403` page, with no redirect. |
 
 [OAuth errors](../../../docs/auth/oauth-errors.md) lists each `error_description` and its recovery.
 
-Existing grants are preselected. A `#manage` grant still reaches descendants even when a child has
-no explicit grant of its own. Grants under linked identities survive replacement under the current
-WebID; removing the app's access clears those too. Context creation is available to the owner and
+Each context offers one choice of data access — none, read, or read and write, on the context alone
+or on its sub-contexts too — and a separate box for `manage`, which administers the context and its
+sub-contexts without reading them. A person whose `manage` reaches every context, the owner among
+them, is offered it for the whole pod in a row of its own. Existing grants are preselected. What the
+app receives is the selection intersected with what the person holds, per permission and reach
+(`SPS-GRANT-013`, `SPS-GRANT-028`). Grants under linked identities survive replacement under the
+current WebID; removing the app's access clears those too. Context creation is available to the owner and
 creates private contexts. [Operational limits](operations.md#consent-and-grant-updates) cover
 concurrent changes and rollout.
 
@@ -282,10 +286,9 @@ describe operations and version checks.
 Creating and deleting contexts is the specification's optional `context-management` module, served
 by the `:sempods-context-management` module beside the server. The sempods deployment installs it.
 A pod without it serves the catalogue and the descriptions alone: `PUT` and `DELETE` on a context
-answer `405`, `/authorize` refuses `contexts:manage` with `invalid_scope`, the scope is in neither
-`scopes_supported` nor `sempods_service_management_scopes`, and the registry reports no
-`manage`, in the catalogue's `manageableContext` and in the `application/json` envelopes alike, also
-not for a `#manage` grant, which keeps covering writes and sub-contexts.
+answer `405`, `/authorize` refuses `contexts:manage` with `invalid_scope`, and the scope is in neither
+`scopes_supported` nor `sempods_service_management_scopes`. The catalogue still reports a context a
+`#manage` grant reaches as `manageableContext` (`SPS-CTX-034`).
 The rest of this section describes a pod that serves it.
 
 Request `contexts:manage` through owner consent to create or delete any context using
@@ -296,16 +299,13 @@ For example, authority over `apps/notes` does not authorize deletion of `contact
 A service client can hold the same authority lastingly; see
 [Managing a pod as a service](service-clients.md#managing-a-pod-as-a-service).
 
-This privileged scope reads no data, but deleting a context deletes its data. The catalogue
-reports management-only permission, unlike a normal `#manage` grant; see
-[specification deviations](#specification-deviations).
+This privileged scope reads no data, but deleting a context deletes its data. The catalogue reports
+every context as `manage` alone, as for a `#manage` grant.
 
 ## Specification deviations
 
 | Behavior | Deviates from | Tracked in |
 |---|---|---|
-| [`contexts:manage`](#managing-contexts) reports management-only permission in the catalogue | `SPS-CTX-034`, `SPS-GRANT-009` | [sempods-spec#114](https://github.com/sempods/sempods-spec/issues/114) |
-| A pod without [context management](#managing-contexts) reports no `manageableContext` for a `#manage` grant, as the Context proposal recommends | `SPS-CTX-034` | [#499](https://github.com/sempods/sempods-kotlin/issues/499), sempods-spec#68 |
 | A pod without [context management](#managing-contexts) may hold no registered context: creating the pod registers none, as the Context proposal's empty registry allows. Only provisioning a service client registers one, its `apps/{clientId}` root | `SPS-CTX-028` | [#499](https://github.com/sempods/sempods-kotlin/issues/499), sempods-spec#68 |
 | Pod access tokens carry no `aud` claim ([sharp edge](operations.md#sharp-edges)) | `SPS-MCP-038` | — |
 | A [`did:web` service](service-clients.md#didweb-services) registers, and the pod reads its DID document for its keys | `SPS-AUTH-003`, `SPS-AUTH-007` | [sempods-spec#154](https://github.com/sempods/sempods-spec/issues/154) |

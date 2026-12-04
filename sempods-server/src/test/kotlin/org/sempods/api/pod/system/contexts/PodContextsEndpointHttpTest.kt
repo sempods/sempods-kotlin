@@ -860,10 +860,11 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a delegated app's catalogue and reads end at its manage root, though its token names the owner`() {
-    // Both sides of the line a delegated manage root rests on: approved `apps/notely#manage`,
-    // the app sees and reads that root and its descendants with every right, and nothing beside
-    // them. The owner's own authority, beside it, manages everything and reads nothing.
+  fun `a delegated app's catalogue and reads end at its subtree root, though its token names the owner`() {
+    // Both sides of the line a delegated subtree root rests on: approved `apps/notely#write**` and
+    // `apps/notely#manage`, the app sees and reads that root and its descendants with every right,
+    // and nothing beside them. The owner's own authority, beside it, manages everything and reads
+    // nothing.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
@@ -874,13 +875,13 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val drafts = contextUri(pod.name, "apps/notely/drafts")
     val draft = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(drafts), name = "draft-${TestUtil.randomId()}")
     val contact = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(contextUri(pod.name, "contacts")), name = "contact-${TestUtil.randomId()}")
-    val app = mintScopedToken(pod.name, listOf("$root#manage"), webId = ownerWebId)
+    val app = mintScopedToken(pod.name, listOf("$root#write**", "$root#manage"), webId = ownerWebId)
 
     val json = listedByJson(pod.name, app)
     assertEquals(setOf(root, drafts), json.contexts.map { it.contextIri }.toSet())
     json.contexts.forEach { entry ->
       assertEquals(listOf("manage", "read", "write"), entry.permissions.sorted(), entry.contextIri)
-      assertEquals("manage", entry.source, entry.contextIri)
+      assertEquals("grant", entry.source, entry.contextIri)
     }
     assertEquals(200, lodGet(draft, app).statusCode, "inside the root")
     assertEquals(404, lodGet(contact, app).statusCode, "beside the root")
@@ -992,11 +993,10 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `list contexts with manage root token should include slash-delimited descendants with grants`() {
-    // A service token carrying only `<R>#manage` must surface every registered
-    // descendant `<R>/...` in the listing, with read/write/manage permissions —
-    // matching the slash-delimited authorization rule (sempods-spec `spec/core/grants.md` §"manage
-    // semantics"). Sibling-prefix contexts (`<R>-private`) must stay out.
+  fun `a subtree grant lists every registered descendant, and manage alone lists them as manageable only`() {
+    // `<R>#write**` reaches every registered `<R>/...` with read and write; `<R>#manage` reaches the
+    // same contexts and administers them without their data (`SPS-GRANT-009`, `SPS-CTX-034`).
+    // Sibling-prefix contexts (`<R>-private`) stay out of both.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val podId = checkNotNull(pod.id)
@@ -1009,35 +1009,34 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     createContextViaDao(podId = podId, podName = pod.name, contextPath = childPath)
     createContextViaDao(podId = podId, podName = pod.name, contextPath = grandchildPath)
     createContextViaDao(podId = podId, podName = pod.name, contextPath = siblingPath)
-
     val rootContextUri = contextUri(pod.name, rootPath)
-    val manageScope = "${rootContextUri}#manage"
-    val oauthToken = mintScopedToken(pod.name, listOf(manageScope))
+    val reached = listOf(rootPath, childPath, grandchildPath).map { contextUri(pod.name, it) }.toSet()
 
-    val response = http.prepareGet(contextsBaseUrl(pod.name))
-      .addHeader("Accept", "application/json")
-      .addHeader("Authorization", "Bearer $oauthToken")
-      .execute()
+    fun listed(permission: String): PodContextsListResponse {
+      val token = mintScopedToken(pod.name, listOf("$rootContextUri#$permission"))
+      val response = http.prepareGet(contextsBaseUrl(pod.name))
+        .addHeader("Accept", "application/json")
+        .addHeader("Authorization", "Bearer $token")
+        .execute()
+      assertEquals(200, response.statusCode, response.responseBody)
+      return jsonUtil.read(response.responseBody, PodContextsListResponse::class.java)
+    }
 
-    assertEquals(200, response.statusCode)
-    val payload = jsonUtil.read(response.responseBody, PodContextsListResponse::class.java)
-    val byContext = payload.contexts.associateBy { it.contextIri }
+    val writes = listed("write**")
+    assertEquals(reached, writes.contexts.map { it.contextIri }.toSet(), "a sibling-prefix context stays out")
+    writes.contexts.forEach { entry ->
+      assertEquals(listOf("read", "write"), entry.permissions.sorted(), entry.contextIri)
+      assertEquals("grant", entry.source, entry.contextIri)
+    }
+    assertEquals(reached, writes.writableContexts.toSet())
 
-    val rootItem = assertNotNull(byContext[contextUri(pod.name, rootPath)], "root context must be listed")
-    assertEquals(listOf("manage", "read", "write"), rootItem.permissions.sorted())
-    assertEquals("manage", rootItem.source, "manage-covered context should be sourced as 'manage'")
-
-    val childItem = assertNotNull(byContext[contextUri(pod.name, childPath)], "slash-delimited child must be listed")
-    assertEquals(listOf("manage", "read", "write"), childItem.permissions.sorted())
-    assertEquals("manage", childItem.source)
-
-    val grandchildItem = assertNotNull(byContext[contextUri(pod.name, grandchildPath)], "grandchild must be listed")
-    assertEquals(listOf("manage", "read", "write"), grandchildItem.permissions.sorted())
-
-    assertTrue(
-      byContext[contextUri(pod.name, siblingPath)] == null,
-      "sibling-prefix context must NOT be visible to a `${rootPath}#manage` token (got ${payload.contexts.map { it.contextIri }})"
-    )
+    val manages = listed("manage")
+    assertEquals(reached, manages.contexts.map { it.contextIri }.toSet(), "a sibling-prefix context stays out")
+    manages.contexts.forEach { entry ->
+      assertEquals(listOf("manage"), entry.permissions, entry.contextIri)
+      assertEquals("manage", entry.source, entry.contextIri)
+    }
+    assertTrue(manages.writableContexts.isEmpty(), "${manages.writableContexts}")
   }
 
   @Test

@@ -16,7 +16,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * The note a surface leaves itself when it answers `authorize(reauthorize=true)` with a 401.
+ * The note a surface leaves itself when it answers its `authorize` tool with a 401.
  *
  * Two calls that the server cannot otherwise tell apart carry the same arguments:
  *
@@ -113,6 +113,16 @@ class ReauthorizeChallengeStore(
   }
 
   /**
+   * Drops the pending challenge of [clientId] / [sub] in [realm], without asking whether this call
+   * is its replay: for a surface that answers this caller without a challenge, so an entry the
+   * caller no longer needs cannot answer one of its later calls. Never an anonymous entry, which
+   * waits for whichever caller the flow it started produces.
+   */
+  fun discard(realm: String, clientId: String?, sub: String) {
+    challenges.deleteOne(Filters.eq("_id", key(realm, clientId, sub)))
+  }
+
+  /**
    * The whole replay predicate as one conditional `findOneAndDelete`, so exactly one of N
    * concurrent confirmation calls consumes the challenge and a non-matching one leaves it in place
    * for the proper replay still to come (or for the TTL reaper).
@@ -137,7 +147,8 @@ class ReauthorizeChallengeStore(
   /**
    * The three key parts joined. The separator cannot be forged: a realm is a pod name or a profile,
    * and both are restricted to `[a-z0-9-]` at their own gate (`SempodsUriBuilder.POD_NAME_REGEX`,
-   * `ProfilePath`) — the same argument the hosted rate limiter's `"$profile|$user"` key makes. A
+   * `ProfilePath`), followed at most by a `#` suffix a surface names to keep two kinds of challenge
+   * apart — the same argument the hosted rate limiter's `"$profile|$user"` key makes. A
    * joined string rather than a composite `_id` document, whose field order would have to be
    * matched exactly on every lookup.
    */

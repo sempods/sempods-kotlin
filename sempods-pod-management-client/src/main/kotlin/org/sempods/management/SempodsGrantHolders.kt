@@ -59,8 +59,9 @@ class SempodsGrantPerson private constructor(
 ) {
 
   /**
-   * What the person can do on the context, as the context catalogue reports it: every permission
-   * their grants imply (`SPS-GRANT-009`), in declaration order.
+   * What the person can do on the context, as the context catalogue reports it: `read` where a grant
+   * of theirs reads it, `write` where one writes it, `manage` where one administers it
+   * (`SPS-GRANT-009`), in declaration order. `manage` implies neither of the others.
    */
   val permissions: Set<SempodsPermission> = permissionSet(permissions)
 
@@ -69,6 +70,12 @@ class SempodsGrantPerson private constructor(
 
   /** The apps acting for this person that reach the context. */
   val delegations: List<SempodsGrantApp> = Collections.unmodifiableList(delegations.toList())
+
+  /**
+   * Whether the person reaches the context's data, through a grant of theirs or an app acting for
+   * them. `false` for someone who only manages it, whom [SempodsContextHolderCounts.managers] counts.
+   */
+  val reachesData: Boolean get() = SempodsPermission.READ in permissions || delegations.any { it.reachesData }
 
   override fun equals(other: Any?): Boolean =
     other is SempodsGrantPerson && other.webId == webId && other.permissions == permissions && other.grants == grants &&
@@ -105,6 +112,9 @@ class SempodsGrantApp private constructor(
 
   /** Its grants that reach the context, each with where it is anchored. */
   val grants: List<SempodsReachingGrant> = Collections.unmodifiableList(grants.toList())
+
+  /** Whether the app reaches the context's data; `false` where it only manages it. */
+  val reachesData: Boolean get() = SempodsPermission.READ in permissions
 
   override fun equals(other: Any?): Boolean =
     other is SempodsGrantApp && other.clientId == clientId && other.clientName == clientName && other.permissions == permissions &&
@@ -148,6 +158,9 @@ class SempodsGrantService private constructor(
   /** Its grants that reach the context, each with where it is anchored. */
   val grants: List<SempodsReachingGrant> = Collections.unmodifiableList(grants.toList())
 
+  /** Whether the service reaches the context's data; `false` where it only manages it, or reaches nothing. */
+  val reachesData: Boolean get() = SempodsPermission.READ in permissions
+
   override fun equals(other: Any?): Boolean =
     other is SempodsGrantService && other.clientId == clientId && other.clientName == clientName && other.permissions == permissions &&
       other.grants == grants && other.lastUsedAt == lastUsedAt && other.grantsVersion == grantsVersion
@@ -177,9 +190,13 @@ class SempodsGrantService private constructor(
  * is withdrawn on [inheritedFrom], and with it on every context it covers.
  */
 class SempodsReachingGrant private constructor(
-  /** The permission the grant names, without what it implies. */
-  val permission: SempodsPermission,
-  /** The ancestor whose `#manage` grant this is, and null for a grant anchored at the context itself. */
+  /** The permission the grant names. */
+  val permission: SempodsGrantPermission,
+  /**
+   * The ancestor whose subtree grant (`read**`, `write**`, `manage`) this is — the context namespace
+   * `{pod}/_system/contexts` for a `manage` reaching every context — and null for a grant anchored at
+   * the context itself.
+   */
   val inheritedFrom: String?,
 ) {
 
@@ -196,13 +213,48 @@ class SempodsReachingGrant private constructor(
   internal companion object {
 
     @JvmSynthetic
-    internal fun of(permission: SempodsPermission, inheritedFrom: String?) = SempodsReachingGrant(permission, inheritedFrom)
+    internal fun of(permission: SempodsGrantPermission, inheritedFrom: String?) = SempodsReachingGrant(permission, inheritedFrom)
   }
 }
 
-/** How many of each group reach one context, as [SempodsPodGrants.counts] reads them. Inherited grants count. */
+/**
+ * How many of each group reach one context's data, as [SempodsPodGrants.counts] reads them, and
+ * apart from them [managers]: how many only manage it. Inherited grants count.
+ */
 class SempodsContextHolderCounts private constructor(
   val contextIri: String,
+  /** People other than the owner who reach the data, themselves or through an app acting for them. */
+  val people: Int,
+  /** The owner's own apps that reach the data. */
+  val apps: Int,
+  /** Service clients acting as themselves that reach the data. */
+  val services: Int,
+  /**
+   * Those of each group that only manage the context, and are in none of the three above. None from a
+   * pod of 0.3, where `manage` read and wrote too.
+   */
+  val managers: SempodsManagerCounts,
+) {
+
+  override fun equals(other: Any?): Boolean =
+    other is SempodsContextHolderCounts && other.contextIri == contextIri && other.people == people && other.apps == apps &&
+      other.services == services && other.managers == managers
+
+  override fun hashCode(): Int = listOf(contextIri, people, apps, services, managers).hashCode()
+
+  override fun toString(): String =
+    "SempodsContextHolderCounts(contextIri=$contextIri, people=$people, apps=$apps, services=$services, managers=$managers)"
+
+  internal companion object {
+
+    @JvmSynthetic
+    internal fun of(contextIri: String, people: Int, apps: Int, services: Int, managers: SempodsManagerCounts) =
+      SempodsContextHolderCounts(contextIri, people, apps, services, managers)
+  }
+}
+
+/** How many of each group only manage one context: `manage` reaches it, and nothing that reads it does. */
+class SempodsManagerCounts private constructor(
   /** People other than the owner. */
   val people: Int,
   /** The owner's own apps. */
@@ -212,17 +264,16 @@ class SempodsContextHolderCounts private constructor(
 ) {
 
   override fun equals(other: Any?): Boolean =
-    other is SempodsContextHolderCounts && other.contextIri == contextIri && other.people == people && other.apps == apps &&
-      other.services == services
+    other is SempodsManagerCounts && other.people == people && other.apps == apps && other.services == services
 
-  override fun hashCode(): Int = listOf(contextIri, people, apps, services).hashCode()
+  override fun hashCode(): Int = listOf(people, apps, services).hashCode()
 
-  override fun toString(): String = "SempodsContextHolderCounts(contextIri=$contextIri, people=$people, apps=$apps, services=$services)"
+  override fun toString(): String = "SempodsManagerCounts(people=$people, apps=$apps, services=$services)"
 
   internal companion object {
 
     @JvmSynthetic
-    internal fun of(contextIri: String, people: Int, apps: Int, services: Int) = SempodsContextHolderCounts(contextIri, people, apps, services)
+    internal fun of(people: Int, apps: Int, services: Int) = SempodsManagerCounts(people, apps, services)
   }
 }
 

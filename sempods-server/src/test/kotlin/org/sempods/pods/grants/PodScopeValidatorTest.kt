@@ -22,28 +22,37 @@ class PodScopeValidatorTest {
   }
 
   @Test
-  fun `the context namespace is not a context, nor is anything above it`() {
-    // `covers()` reads a scope's context URI as a subtree root, so every path-ancestor of the
-    // namespace is a pod-wide wildcard. `<pod>#manage` was already refused; these were not, and
-    // `sempods-server/docs/auth/service-clients.md` promised a service client is confined to a subtree.
+  fun `the context namespace takes manage only, and nothing above it anchors a grant`() {
+    // A subtree grant reaches every context below its anchor, so an ancestor of the namespace would
+    // reach the whole pod. The namespace itself anchors `manage`, which reads and writes nothing
+    // (`SPS-GRANT-005`, `SPS-GRANT-006`); a data grant there would read the whole pod.
+    val namespace = "https://sempods.org/my-pod/_system/contexts"
+    assertIs<ScopeValidationResult.Context>(validator.validate(scope = "$namespace#manage", podBaseUrl = podBaseUrl))
+    for (permission in listOf("read", "read**", "write", "write**")) {
+      assertIs<ScopeValidationResult.Invalid>(
+        validator.validate(scope = "$namespace#$permission", podBaseUrl = podBaseUrl),
+        "'$namespace#$permission' would reach the data of every context on the pod",
+      )
+    }
     for (root in listOf(
-      "https://sempods.org/my-pod/_system/contexts",
-      "https://sempods.org/my-pod/_system/contexts/",
+      "$namespace/",
       "https://sempods.org/my-pod/_system",
       "https://sempods.org/my-pod",
       "https://sempods.org/my-pod/",
     )) {
-      assertIs<ScopeValidationResult.Invalid>(
-        validator.validate(scope = "$root#manage", podBaseUrl = podBaseUrl),
-        "'$root#manage' would cover every context on the pod",
-      )
+      for (permission in listOf("manage", "write**")) {
+        assertIs<ScopeValidationResult.Invalid>(
+          validator.validate(scope = "$root#$permission", podBaseUrl = podBaseUrl),
+          "'$root#$permission' is at or above the context namespace",
+        )
+      }
     }
   }
 
   @Test
   fun `a sibling of the namespace is still a context, because only ancestors are wildcards`() {
     // The rule is "no ancestor of the context namespace", not "must be under it". A URI beside the
-    // namespace covers nothing through `covers()`, so refusing it would narrow what a context may
+    // namespace reaches nothing below the namespace, so refusing it would narrow what a context may
     // be named — a different change, and one that would retire the older shapes
     // `ContextPathRules` records. Pinned so the rule is not quietly widened later.
     assertIs<ScopeValidationResult.Context>(

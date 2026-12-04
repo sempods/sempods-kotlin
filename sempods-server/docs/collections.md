@@ -58,7 +58,7 @@ keeps the parked request under `payload` beside the sign-in's encrypted verifier
 TTL index plus a check on read because the reaper runs on its own schedule. They are two rather than one because the session says
 *who* is submitting a consent form and the transaction says *which screen* it is and that it has not
 been submitted before, which one value cannot answer. A consent transaction also holds the request
-its screen answers and the rows it offered; a row written without them by an older node is still
+its screen answers and the grants its rows offered; a row written without them by an older node is still
 read, as `ConsentTransactionStore` describes. A service consent's row adds the registration and its
 grants version, and may carry no redirect.
 

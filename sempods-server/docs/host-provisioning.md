@@ -53,12 +53,13 @@ the stored owner. It sets up no management service either. `GET` on the same add
 answers the pod as [listing an owner's pods](#listing-an-owners-pods) does, plus `exists`, so a
 caller can confirm the owner before it records the pod for a person.
 
-## Sandbox via manage-root
+## Sandbox via an app root
 
 The first provisioning creates or ensures the private context
-`{podUrl}/_system/contexts/apps/{clientId}` and grants the service `<contextRoot>#manage`.
-An existing public root is made private so subsequent writes are not exposed anonymously.
-The service can manage this subtree; it receives no host authority to create or delete pods.
+`{podUrl}/_system/contexts/apps/{clientId}` and grants the service `<contextRoot>#write**` and
+`<contextRoot>#manage`. An existing public root is made private so subsequent writes are not exposed
+anonymously. The service reads and writes this subtree and creates and deletes contexts in it; it
+receives no host authority to create or delete pods.
 
 ## Provisioning over the admin surface
 
@@ -73,7 +74,7 @@ the credential you still hold:
 |---|---|
 | Both identifiers match | `alreadyProvisioned`, no write and no secret in the response. |
 | An identifier is missing or stale | `provisioned`, a fresh secret for the same registration; `secretId` changes. |
-| No registration exists | Create it with a private app root and its `#manage` grant. |
+| No registration exists | Create it with a private app root and its `#write**` and `#manage` grants. |
 
 Later calls **never rewrite grants or restore the app root**. The owner may narrow access, remove
 it, delete the root or make it public; provisioning again preserves those decisions. Returned

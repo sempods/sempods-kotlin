@@ -1,6 +1,6 @@
 # JVM pod client
 
-[Repository documentation](../docs/README.md) · [OAuth overview](../docs/auth/README.md) · [Migration from 0.1](../docs/migration/0.2.md) · [from 0.2](../docs/migration/0.3.md)
+[Repository documentation](../docs/README.md) · [OAuth overview](../docs/auth/README.md) · [Migration from 0.1](../docs/migration/0.2.md) · [from 0.2](../docs/migration/0.3.md) · [from 0.3](../docs/migration/0.4.md)
 
 Use the client to read and write a remote pod from Kotlin or Java. You supply a pod URL and,
 for private data, a credential. Endpoint groups handle the HTTP paths and return status, headers

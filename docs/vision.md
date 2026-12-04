@@ -51,9 +51,10 @@ are possible as long as they follow the standard.
       *service access*, a client acting as itself.
     - Both obtain OAuth tokens. What they reach is decided by grants on contexts, resolved
       server-side on every request.
-    - Grant format: `<context-uri>#read`, `<context-uri>#write`, `<context-uri>#manage`.
-    - `manage` covers its context root and slash-delimited descendants. Client-facing creation
-      and deletion belong to the optional
+    - Grant format: `<context-uri>#` followed by `read`, `read**`, `write`, `write**` or `manage`.
+    - `read` and `write` reach one context; `read**`, `write**` and `manage` also reach its
+      slash-delimited descendants. `manage` administers them — grants, creation and deletion — and
+      reads no data. Client-facing creation and deletion belong to the optional
       [context-management module](https://github.com/sempods/sempods-spec/blob/main/spec/modules/context-management.md).
 
 3) Context-based access control (named graphs):

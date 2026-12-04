@@ -43,7 +43,7 @@ import org.sempods.SempodsServerVersion
 import org.sempods.api.InvalidBearerException
 import org.sempods.api.OAuthUpgradeRequiredException
 import org.sempods.pods.grants.carriesPrivilegedFeature
-import org.sempods.pods.grants.PUBLIC_READ_SCOPE
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
@@ -128,19 +128,23 @@ class McpEndpoint @Inject internal constructor(
     val podBaseUrl = "${config.apiBaseUrl}${pod}"
     val contexts = contextsForInstructions(pod, bearer)
 
+    // `manage` is left out: no tool here administers (`SPS-MCP-027`). A context it alone reaches is
+    // one this session can neither read nor write.
+    val reachable = contexts?.entries.orEmpty()
+      .mapNotNull { entry -> (entry.permissions - "manage").takeIf { it.isNotEmpty() }?.let { entry.contextIri to it } }
     val grantedBlock = when {
       contexts == null ->
         "- Contexts: (could not be listed right now — call `list_contexts`, which is authoritative)"
 
-      contexts.entries.isEmpty() -> "- Contexts: (none — only the pod metadata is reachable)"
+      reachable.isEmpty() -> "- Contexts: (none — only the pod metadata is reachable)"
 
       else -> {
-        val lines = contexts.entries.map { entry ->
+        val lines = reachable.map { (contextIri, permissions) ->
           // What the caller may do, and no longer why: the registry catalogue states rights as three
           // direct relations (`SPS-CTX-033`), so the provenance the old envelope carried as `source`
           // is not on the wire any more. Reading it from the registry instead would be the second
           // path into the pod this method exists to avoid.
-          "    - ${entry.contextIri}  →  ${entry.permissions.joinToString(" + ")}"
+          "    - $contextIri  →  ${permissions.joinToString(" + ")}"
         }
         "- Contexts:\n" + lines.joinToString("\n")
       }
@@ -184,8 +188,9 @@ class McpEndpoint @Inject internal constructor(
 
       ENTRY POINT — call `list_contexts` FIRST:
       - Returns the exact `context_iri` values this session can see and the permission
-        level on each (`read`, `read+write`, `read+write+manage`, or `manage` alone:
-        registry authority with no read or write, no reason to reauthorize). This is the
+        level on each: `read` or `read+write`, and `manage` where the session administers
+        the context. `manage` reads and writes nothing, so the Contexts list above
+        leaves it out; do not reauthorize for data because of it. This is the
         authoritative source — some MCP clients do not surface this `instructions`
         text to the model, so `list_contexts` is the only reliable way to know which
         contexts are writable. `writable_contexts` is authoritative for BOTH the
@@ -222,7 +227,8 @@ class McpEndpoint @Inject internal constructor(
       verifying via discovery first. Different pods use different vocabularies.
 
       WRITE TOOLS — `create_resource` / `update_resource` / `delete_resource`:
-      - Require a `<context_iri>#write` (or `#manage`) grant on the target context.
+      - Require a `<context_iri>#write` grant on the target context, or `#write**` on it or
+        an ancestor.
       $writableHint
       - The `context_iri` you use when calling a write tool MUST be one of the writable
         contexts listed above. Do not invent or derive IRIs — the server rejects writes
@@ -416,7 +422,7 @@ class McpEndpoint @Inject internal constructor(
       // into the OAuth flow advertised at oauth-protected-resource.
       val credentials = authenticate(pod, requestContext)
       val authenticated = credentials.authenticated
-      // Audit reports JWT truth, not the manage-cascade-expanded view, so
+      // Audit reports JWT truth, not the subtree-expanded view, so
       // the count stays stable as the pod owner registers new descendants.
       val scopesCount = credentials.oauthRawScopes.size
 
@@ -759,7 +765,9 @@ class McpEndpoint @Inject internal constructor(
       val decision = decideAuthorizeToolCall(credentials, arguments.path("reauthorize").asBoolean(false))
       if (decision.startOAuthFlow) {
         if (decision.endWhatTheClientHolds) endWhatTheClientHoldsForExplicitReauthorize(credentials)
-        if (decision.recordReplayChallenge) recordReauthorizeChallenge(credentials)
+        // Remembered, so the client's replay of this call after the round trip is acknowledged
+        // instead of causing a second 401 loop.
+        recordReauthorizeChallenge(credentials, challengeRealm(credentials, reauthorize = decision.reauthorize))
         throw upgradeRequired(credentials.pod.name)
       }
       return executeAuthorize(credentials)
@@ -846,14 +854,13 @@ class McpEndpoint @Inject internal constructor(
    * or private-read access. Cases:
    *
    * - Anonymous (no bearer at all): `!authenticated`.
-   * - Public-read-only bearer: `oauthRawScopes == { "public-read" }` — the caller
-   *   carries a token but it confers no write or context-scoped read
-   *   capability. They need to upgrade to a context-scoped grant. Use the raw
-   *   JWT scope set so the answer reflects what the client was actually
-   *   granted, not the manage-cascade-expanded view.
    * - Authenticated but no visible contexts: the bearer is syntactically valid, but the
-   *   durable grants behind this slim token were revoked or cascaded away. Trigger OAuth again
-   *   so the client can recover immediately instead of waiting for token expiry.
+   *   durable grants behind this slim token were revoked or cascaded away. Trigger OAuth again so
+   *   the client can recover immediately instead of waiting for token expiry.
+   * - A bearer none of whose context grants reads: it carries `public-read`, which reaches the
+   *   public contexts every visitor reads, or `manage`, which reads and writes nothing
+   *   (`SPS-MCP-011`), or both. Asked of the raw scope set, so the answer reflects what the client
+   *   was granted, not the subtree-expanded view.
    *
    * Used by the `authorize` tool's tools/list description (to phrase the
    * hint correctly) and its tools/call branch (to decide whether to throw
@@ -861,23 +868,24 @@ class McpEndpoint @Inject internal constructor(
    */
   private fun needsOAuthUpgrade(credentials: SempodsCredentials): Boolean =
     !credentials.authenticated ||
-        credentials.oauthRawScopes == setOf(PUBLIC_READ_SCOPE) ||
-        credentials.restrictedContexts.orEmpty().isEmpty()
+        credentials.restrictedContexts.orEmpty().isEmpty() ||
+        (credentials.oauthClientId != null && credentials.oauthRawScopes.none { ScopePermission.ofGrant(it)?.reads == true })
 
   /**
    * Pre-dispatch decision for the synthetic `authorize` tool.
    *
    * @property startOAuthFlow reply with 401 + `WWW-Authenticate` so the MCP client starts
-   *   or restarts the OAuth flow.
-   * @property recordReplayChallenge remember this 401 so the client's post-OAuth replay of
+   *   or restarts the OAuth flow, and remember the challenge so the client's post-OAuth replay of
    *   the same tool call can return success instead of causing a second 401 loop.
+   * @property reauthorize whether the call asked for `reauthorize=true`, which decides the realm the
+   *   challenge is remembered under ([challengeRealm]).
    * @property endWhatTheClientHolds invalidate the refresh tokens and the unexchanged
    *   authorization codes for explicit re-authorization, so the client can satisfy the 401
    *   neither by silently rotating a token nor by spending a code it was already holding.
    */
   private data class AuthorizeToolDecision(
     val startOAuthFlow: Boolean,
-    val recordReplayChallenge: Boolean = false,
+    val reauthorize: Boolean,
     val endWhatTheClientHolds: Boolean = false,
   )
 
@@ -885,31 +893,57 @@ class McpEndpoint @Inject internal constructor(
     credentials: SempodsCredentials,
     reauthorize: Boolean,
   ): AuthorizeToolDecision {
-    val needsUpgrade = needsOAuthUpgrade(credentials)
-
     if (!reauthorize) {
-      return AuthorizeToolDecision(startOAuthFlow = needsUpgrade)
+      if (!needsOAuthUpgrade(credentials)) {
+        // Settles this caller's own challenge, such as the one a `manage`-only call left before the
+        // person approved reading: left pending, it would acknowledge a later call that needs the
+        // flow again, after a withdrawal. Another caller's anonymous challenge stays for its replay.
+        credentials.tokenSub?.let { sub ->
+          reauthorizeChallengeStore.discard(challengeRealm(credentials, reauthorize = false), credentials.oauthClientId, sub)
+        }
+        return AuthorizeToolDecision(startOAuthFlow = false, reauthorize = false)
+      }
+      // The person may approve no more than before, such as `manage` alone: the replay after the
+      // round trip is acknowledged then, so the client does not loop (`SPS-MCP-011`, `SPS-MCP-013`).
+      // Asked only of a call that would be challenged otherwise, so a client whose bearer already
+      // reaches data never spends a challenge another client's replay is waiting for.
+      val replay = credentials.authenticated && consumeReplay(credentials, challengeRealm(credentials, reauthorize = false))
+      return AuthorizeToolDecision(startOAuthFlow = !replay, reauthorize = false)
     }
-
-    if (reauthorizeChallengeStore.consumeIfReplay(
-        realm = credentials.pod.name,
-        clientId = credentials.oauthClientId,
-        sub = credentials.tokenSub,
-        currentJti = credentials.tokenJti,
-        currentIssuedAt = credentials.tokenIssuedAt,
-      )) {
-      return AuthorizeToolDecision(startOAuthFlow = false)
+    if (consumeReplay(credentials, challengeRealm(credentials, reauthorize = true))) {
+      return AuthorizeToolDecision(startOAuthFlow = false, reauthorize = true)
     }
-
     return AuthorizeToolDecision(
       startOAuthFlow = true,
-      recordReplayChallenge = true,
+      reauthorize = true,
       // An app may end what it holds. An authority granted to perform one named operation may not:
       // it would raise the generation and revoke the families of the client it was minted for —
       // the app's own standing connection — on a route that never looks at a context.
       endWhatTheClientHolds = credentials.oauthClientId != null && !credentials.carriesPrivilegedFeature,
     )
   }
+
+  /**
+   * The realm a challenge of this call is remembered and consumed under: the pod's name for
+   * `reauthorize=true`, and a realm of its own for a call without it.
+   *
+   * Kept apart because an anonymous challenge is keyed by the realm alone, so the first fresh token
+   * on the pod consumes it ([ReauthorizeChallengeStore.record]). Every anonymous `authorize` call
+   * leaves one, since its replay may come back with `manage` alone. Under one realm, another
+   * client's `reauthorize=true` would consume it and skip the consent screen that client asked for.
+   * `#` keeps the second realm from meeting a pod's: a pod name is `[a-z0-9-]`.
+   */
+  private fun challengeRealm(credentials: SempodsCredentials, reauthorize: Boolean): String =
+    if (reauthorize) credentials.pod.name else "${credentials.pod.name}#authorize"
+
+  private fun consumeReplay(credentials: SempodsCredentials, realm: String): Boolean =
+    reauthorizeChallengeStore.consumeIfReplay(
+      realm = realm,
+      clientId = credentials.oauthClientId,
+      sub = credentials.tokenSub,
+      currentJti = credentials.tokenJti,
+      currentIssuedAt = credentials.tokenIssuedAt,
+    )
 
   private fun upgradeRequired(podName: String): OAuthUpgradeRequiredException =
     OAuthUpgradeRequiredException(
@@ -950,9 +984,9 @@ class McpEndpoint @Inject internal constructor(
     }
   }
 
-  private fun recordReauthorizeChallenge(credentials: SempodsCredentials) {
+  private fun recordReauthorizeChallenge(credentials: SempodsCredentials, realm: String) {
     reauthorizeChallengeStore.record(
-      realm = credentials.pod.name,
+      realm = realm,
       clientId = credentials.oauthClientId,
       sub = credentials.tokenSub,
       jti = credentials.tokenJti,
@@ -961,8 +995,9 @@ class McpEndpoint @Inject internal constructor(
 
   /**
    * Idempotent acknowledgement for an `authorize` tool-call by a caller that
-   * already holds context-scoped grants and did NOT pass `reauthorize=true`.
-   * Callers who need an upgrade (anonymous, public-read-only, or
+   * already holds context-scoped grants and did NOT pass `reauthorize=true`, and for the replay
+   * after the round trip, which may still read and write nothing (`SPS-MCP-011`).
+   * Other callers who need an upgrade (anonymous, public-read-only, `manage` alone, or
    * `reauthorize=true`) never reach this path — they bail out with
    * `OAuthUpgradeRequiredException` before dispatch.
    */
@@ -970,7 +1005,7 @@ class McpEndpoint @Inject internal constructor(
     val body = linkedMapOf<String, Any>(
       "authorized" to true,
       "client_id" to (credentials.oauthClientId ?: ""),
-      // Report the JWT-granted count, not the manage-cascade-expanded size.
+      // Report the JWT-granted count, not the subtree-expanded size.
       "scopes" to credentials.oauthRawScopes.size,
       "message" to "Session is already authorized. Pass reauthorize=true to request additional contexts.",
     )

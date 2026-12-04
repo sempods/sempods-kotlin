@@ -29,11 +29,17 @@ asks for something that needs more than public-read.
 ```
                                  │  reauthorize=false   │  reauthorize=true
 ─────────────────────────────────┼──────────────────────┼──────────────────────────
- anonymous / public-read-only    │  401 + WWW-Auth      │  401 + WWW-Auth
- context-scoped bearer           │  no-op JSON ack      │  401 + WWW-Auth
+ anonymous, or a bearer with no  │  401 + WWW-Auth      │  401 + WWW-Auth
+ context grant that reads        │  (replay challenge   │  (replay challenge
+ (public-read, manage)           │   recorded)          │   recorded)
+ bearer reading a context        │  no-op JSON ack      │  401 + WWW-Auth
                                  │                      │  (refresh tokens revoked,
                                  │                      │   replay challenge recorded)
 ```
+
+`public-read` reaches only what every visitor reads, and `manage` reads and
+writes nothing, so neither counts as reading a context
+([`SPS-MCP-011`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-011)).
 
 The 401 carries `WWW-Authenticate: Bearer
 resource_metadata="<…/.well-known/oauth-protected-resource>"`; the MCP
@@ -48,8 +54,16 @@ verify a client picked up the trigger.
 ### Reauthorize replay
 
 `reauthorize=true` is used to *extend* an existing grant (request more
-contexts) without losing the current session. Two near-indistinguishable
-calls share the same arguments:
+contexts) without losing the current session. The challenge of a
+`reauthorize=false` call is recorded too: the person may approve no more
+than before, such as `manage` alone, and the replay then still reads
+nothing. It is recorded apart from the `reauthorize=true` challenges, and
+only a call that would be challenged otherwise consumes it, so a plain
+call never answers another client's explicit reauthorization. A plain
+call acknowledged because its bearer reads a context drops the caller's
+own pending challenge, so it cannot acknowledge a later call that needs
+the flow again. Two
+near-indistinguishable calls share the same arguments:
 
 1. The genuine extension request — must answer 401.
 2. The MCP client's automatic replay after the OAuth roundtrip,
@@ -69,7 +83,8 @@ Iat is checked at second precision (JWT serialization rounds `iat` to
 seconds; recording is sub-second). A token issued in an earlier second
 is rejected — that excludes parallel-session bearers on the same
 client_id. Anonymous challenges have no client/sub yet and are keyed by
-pod only; the first fresh authenticated token on that pod consumes them.
+pod only; the first fresh authenticated token on that pod that makes the
+same kind of call consumes them.
 Anonymous entries are last-write-wins per pod; concurrent anonymous flows
 against the same pod may need to retry.
 
@@ -218,5 +233,5 @@ Code / Web, ChatGPT, Copilot / VS Code, Open-Code) see
 - [sempods-spec `spec/core/auth.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/auth.md) — the OAuth flows, refresh rotation
   and the public-read flow.
 - [sempods-spec `spec/core/grants.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md) — the grant grammar, the
-  slash-delimited `manage` rule ([`SPS-GRANT-007`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-007)) and
+  slash-delimited reach of subtree grants ([`SPS-GRANT-007`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-007)) and
   server-side enforcement.

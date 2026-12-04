@@ -442,7 +442,12 @@ class PodAuthorizeFlow @Inject internal constructor(
         identity.allUris.toSet() -> userGrants
         else -> podGrantsFacade.resolveUserGrants(pod, consentedUris)
       }
-      val effectiveContextGrants = existingGrants.intersect(backing)
+      // Narrowed: a delegation the person now backs only in part keeps that part, with its reach
+      // (`SPS-GRANT-015`). What is no context grant at all is not carried over.
+      val contextGrants = existingGrants.filterTo(mutableSetOf()) {
+        podScopeValidator.validate(it, pod.baseUrl) is ScopeValidationResult.Context
+      }
+      val effectiveContextGrants = podGrantsFacade.narrow(pod, backing, contextGrants).result
       // The feature scopes a row may still hand back without asking anyone. Privileged ones never
       // can: a privileged authority is granted at a dialog, every time, and a stored grant that
       // named one would let an ordinary reconnect hand it back in silence. `public-read` keeps its
@@ -460,7 +465,7 @@ class PodAuthorizeFlow @Inject internal constructor(
       // The facade re-derives after writing, so `persisted` may be narrower still if an
       // owner-level change raced us.
       var persisted = effectiveContextGrants + effectiveFeatureScopes
-      if (persisted.size != existingGrants.size) {
+      if (persisted != existingGrants) {
         persisted = podGrantsFacade.replaceGrants(
           pod = pod,
           recipient = GrantRecipient.Delegation(clientId = normalizedClientId, webId = identity.webId, aliases = consentedUris),
@@ -618,7 +623,7 @@ class PodAuthorizeFlow @Inject internal constructor(
       state = state,
       codeChallenge = codeChallenge,
       codeChallengeMethod = codeChallengeMethod,
-      offeredContexts = contexts.mapTo(mutableSetOf()) { it.uri },
+      offeredGrants = contexts.flatMapTo(mutableSetOf()) { it.offeredGrants },
       publicReadOffered = publicContexts.isNotEmpty(),
       contextCreationOffered = isOwner && privilegedFeatures.isEmpty(),
     )

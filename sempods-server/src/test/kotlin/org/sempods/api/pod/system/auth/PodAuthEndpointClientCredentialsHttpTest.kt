@@ -228,8 +228,8 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `service token writes inside its manage root and not in a sibling that shares its prefix`() = withSetup {
-    // The slash-delimited manage rule for a service-client token: a descendant of <app-root> is
+  fun `service token writes inside its write** root and not in a sibling that shares its prefix`() = withSetup {
+    // The slash-delimited subtree rule for a service-client token: a descendant of <app-root> is
     // covered, `<app-root>-private` is a different context that merely starts with the same string.
     val pod = sempodsTestFactory.newPod()
     val podBase = "${SempodsModule.config.apiBaseUrl}${pod.name}"
@@ -242,7 +242,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("$appRoot#manage"),
+      scopes = setOf("$appRoot#write**"),
     )
 
     val minted = tokensAs(pod.name, registered.registration.clientId, registered.secret).clientCredentials()

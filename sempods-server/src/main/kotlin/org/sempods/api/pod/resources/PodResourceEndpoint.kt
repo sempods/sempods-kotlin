@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.container.ContainerRequestContext
 import com.google.inject.Inject
 import org.sempods.SempodsUriBuilder
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.IriSyntax
 import org.sempods.rdf.RdfWriterUtil
@@ -244,13 +245,13 @@ class PodResourceEndpoint @Inject constructor(
    * - Reads (`GET`, `HEAD`, `OPTIONS`) are always available — the LOD layer is read-public
    *   by design; resources without readable statements return `404` at request time.
    * - Writes (`PUT`, `PATCH`, `DELETE`) are advertised only when the caller is authenticated
-   *   and holds at least one `<context>#write` or `<root>#manage` scope. We do not require a
+   *   and holds at least one `<context>#write` or `<root>#write**` grant. We do not require a
    *   specific context here because `?context=` is per-call and the caller may legitimately
    *   target different contexts on subsequent requests.
    */
   private fun buildAllowHeader(pod: String, resourcePath: String, credentials: SempodsCredentials): String {
     val methods = mutableListOf("GET", "HEAD", "OPTIONS")
-    val hasWriteScope = credentials.oauthScopes.any { it.endsWith("#write") || it.endsWith("#manage") }
+    val hasWriteScope = credentials.oauthScopes.any { ScopePermission.ofGrant(it)?.writes == true }
     if (hasWriteScope) {
       methods.addAll(listOf("PUT", "PATCH", "DELETE"))
     }
