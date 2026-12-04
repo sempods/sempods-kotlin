@@ -36,6 +36,28 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
   }
 
   @Test
+  fun `the counts of an older pod, which sends no managers, read as nobody only managing`() {
+    answer("/alice/_system/auth/grants", 200, """{"contexts":[{"context_iri":"$notes","people":2,"apps":1,"services":0}]}""")
+
+    val counts = checkNotNull(grants.counts().body)
+
+    assertEquals(
+      listOf(SempodsContextHolderCounts.of(notes, people = 2, apps = 1, services = 0, managers = SempodsManagerCounts.of(0, 0, 0))),
+      counts,
+    )
+  }
+
+  @Test
+  fun `managers that are sent but are not an object are a decoding failure`() {
+    answer(
+      "/alice/_system/auth/grants", 200,
+      """{"contexts":[{"context_iri":"$notes","people":0,"apps":0,"services":0,"managers":3}]}""",
+    )
+
+    assertThrows<SempodsDecodingException> { grants.counts() }
+  }
+
+  @Test
   fun `the counts are read for every context at once, with those who only manage it apart`() {
     answer(
       "/alice/_system/auth/grants", 200,

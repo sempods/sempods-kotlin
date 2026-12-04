@@ -570,11 +570,23 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
       grantedBy = webId,
     ).granted
     assertEquals(setOf("$child#read"), granted, "the consent's own check saw the context registered")
+    val issued = refreshTokenStore.issueNewFamily(
+      pod = pod.podId(),
+      podName = pod.name,
+      clientId = testClientId,
+      webId = webId,
+      scopes = emptySet(),
+      lifetime = PodRefreshTokenStore.Lifetime.DURABLE,
+    )
 
     podContextsDao.delete(podId = checkNotNull(pod.id), contextUri = child)
     podGrantsFacade.revokeAnchoredAfterRemoval(pod.hosted, child)
 
     assertEquals(emptySet(), appGrants(pod, webId))
+    assertNotNull(
+      refreshTokenStore.findByFamily(issued.token.familyId).single().revokedAt,
+      "the connection this pass left holding nothing loses its session, as after the first pass",
+    )
   }
 
   @Test

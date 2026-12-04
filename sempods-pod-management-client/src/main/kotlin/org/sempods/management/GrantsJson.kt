@@ -19,19 +19,30 @@ internal object GrantsJson {
 
   private val mapper = JsonMapper.builder().build()
 
-  /** The answer of `GET {pod}/_system/auth/grants`. */
+  private val NO_MANAGERS = SempodsManagerCounts.of(people = 0, apps = 0, services = 0)
+
+  /**
+   * The answer of `GET {pod}/_system/auth/grants`.
+   *
+   * A pod of 0.3 sends no `managers`, and for it none is the true count: there, `manage` read and
+   * wrote too, so nobody only managed a context. Where the member is sent, it is checked like the rest.
+   */
   fun counts(json: String): List<SempodsContextHolderCounts> = objects(objectOf(json), "contexts").map { entry ->
-    val managers = entry["managers"] as? ObjectNode ?: throw IllegalArgumentException("the answer has no object member 'managers'")
+    val managers = when (val member = entry["managers"]) {
+      null -> NO_MANAGERS
+      is ObjectNode -> SempodsManagerCounts.of(
+        people = count(member, "people"),
+        apps = count(member, "apps"),
+        services = count(member, "services"),
+      )
+      else -> throw IllegalArgumentException("the answer's 'managers' is not an object")
+    }
     SempodsContextHolderCounts.of(
       contextIri = text(entry, "context_iri"),
       people = count(entry, "people"),
       apps = count(entry, "apps"),
       services = count(entry, "services"),
-      managers = SempodsManagerCounts.of(
-        people = count(managers, "people"),
-        apps = count(managers, "apps"),
-        services = count(managers, "services"),
-      ),
+      managers = managers,
     )
   }
 

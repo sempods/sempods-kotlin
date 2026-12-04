@@ -229,7 +229,10 @@ class SempodsContextHolderCounts private constructor(
   val apps: Int,
   /** Service clients acting as themselves that reach the data. */
   val services: Int,
-  /** Those of each group that only manage the context, and are in none of the three above. */
+  /**
+   * Those of each group that only manage the context, and are in none of the three above. None from a
+   * pod of 0.3, where `manage` read and wrote too.
+   */
   val managers: SempodsManagerCounts,
 ) {
 

@@ -564,10 +564,16 @@ class PodGrantsFacade @Inject constructor(
    * Drops the delegations and service-client grants anchored at [contextUri] once its registry row
    * is gone: the half of [replaceGrants]'s check on the deletion's side. A replace landing after
    * [revokeContextGrants] swept and before the row went still saw the context registered, so one of
-   * the two has to look again after its own write. Answers what it dropped.
+   * the two has to look again after its own write. A connection this leaves holding nothing loses
+   * its session, as in [revokeContextGrants], whose note on reading the pairs first holds here too.
+   * Answers what it dropped.
    */
   internal fun revokeAnchoredAfterRemoval(pod: HostedPod, contextUri: String): GrantCascadeResult {
-    val delegated = podGrantsDao.deleteByContext(podId = pod.id.objectId(), contextUri = contextUri)
+    val storedPodId = pod.id.objectId()
+    val delegatedHere = podGrantsDao.fetchByContext(podId = storedPodId, contextUri = contextUri)
+      .map { it.appId to it.webId }
+      .toSet()
+    val delegated = podGrantsDao.deleteByContext(podId = storedPodId, contextUri = contextUri)
     val services = revokeServiceClientScopes(pod, contextUri)
     if (delegated > 0 || services > 0) {
       logger.warn {
@@ -575,7 +581,12 @@ class PodGrantsFacade @Inject constructor(
             "pod='${pod.name}', delegatedGrants=$delegated, serviceRegistrations=$services"
       }
     }
-    return GrantCascadeResult(deletedAppGrants = delegated, revokedRefreshTokens = 0, affectedApps = emptySet())
+    val orphaned = revokeEmptiedFamilies(pod, delegatedHere)
+    return GrantCascadeResult(
+      deletedAppGrants = delegated,
+      revokedRefreshTokens = orphaned.revokedRefreshTokens,
+      affectedApps = orphaned.affectedApps,
+    )
   }
 
   /**
