@@ -763,7 +763,9 @@ class McpEndpoint @Inject internal constructor(
       val decision = decideAuthorizeToolCall(credentials, arguments.path("reauthorize").asBoolean(false))
       if (decision.startOAuthFlow) {
         if (decision.endWhatTheClientHolds) endWhatTheClientHoldsForExplicitReauthorize(credentials)
-        if (decision.recordReplayChallenge) recordReauthorizeChallenge(credentials)
+        // Remembered, so the client's replay of this call after the round trip is acknowledged
+        // instead of causing a second 401 loop.
+        recordReauthorizeChallenge(credentials)
         throw upgradeRequired(credentials.pod.name)
       }
       return executeAuthorize(credentials)
@@ -865,18 +867,13 @@ class McpEndpoint @Inject internal constructor(
   private fun needsOAuthUpgrade(credentials: SempodsCredentials): Boolean =
     !credentials.authenticated ||
         credentials.restrictedContexts.orEmpty().isEmpty() ||
-        (credentials.oauthClientId != null && credentials.oauthRawScopes.none(::readsData))
-
-  /** Whether [scope] is a context grant that reads its data: `public-read` and `manage` are not. */
-  private fun readsData(scope: String): Boolean =
-    ScopePermission.of(scope.substringAfterLast('#', missingDelimiterValue = ""))?.reads == true
+        (credentials.oauthClientId != null && credentials.oauthRawScopes.none { ScopePermission.ofGrant(it)?.reads == true })
 
   /**
    * Pre-dispatch decision for the synthetic `authorize` tool.
    *
    * @property startOAuthFlow reply with 401 + `WWW-Authenticate` so the MCP client starts
-   *   or restarts the OAuth flow.
-   * @property recordReplayChallenge remember this 401 so the client's post-OAuth replay of
+   *   or restarts the OAuth flow, and remember the challenge so the client's post-OAuth replay of
    *   the same tool call can return success instead of causing a second 401 loop.
    * @property endWhatTheClientHolds invalidate the refresh tokens and the unexchanged
    *   authorization codes for explicit re-authorization, so the client can satisfy the 401
@@ -884,7 +881,6 @@ class McpEndpoint @Inject internal constructor(
    */
   private data class AuthorizeToolDecision(
     val startOAuthFlow: Boolean,
-    val recordReplayChallenge: Boolean = false,
     val endWhatTheClientHolds: Boolean = false,
   )
 
@@ -892,41 +888,24 @@ class McpEndpoint @Inject internal constructor(
     credentials: SempodsCredentials,
     reauthorize: Boolean,
   ): AuthorizeToolDecision {
-    val needsUpgrade = needsOAuthUpgrade(credentials)
-
-    if (!reauthorize) {
-      // The person may approve no more than before, such as `manage` alone: the replay after the
-      // round trip is acknowledged then, so the client does not loop (`SPS-MCP-011`,
-      // `SPS-MCP-013`). Asked even where no upgrade is needed, so that a replay
-      // that came back with data access spends its challenge, and a later `reauthorize=true` is
-      // not taken for it. An anonymous challenge is recorded too, for the first fresh token on
-      // this pod, as for `reauthorize=true` ([ReauthorizeChallengeStore.record]).
-      val replay = credentials.authenticated && reauthorizeChallengeStore.consumeIfReplay(
-        realm = credentials.pod.name,
-        clientId = credentials.oauthClientId,
-        sub = credentials.tokenSub,
-        currentJti = credentials.tokenJti,
-        currentIssuedAt = credentials.tokenIssuedAt,
-      )
-      return AuthorizeToolDecision(
-        startOAuthFlow = needsUpgrade && !replay,
-        recordReplayChallenge = needsUpgrade && !replay,
-      )
-    }
-
-    if (reauthorizeChallengeStore.consumeIfReplay(
-        realm = credentials.pod.name,
-        clientId = credentials.oauthClientId,
-        sub = credentials.tokenSub,
-        currentJti = credentials.tokenJti,
-        currentIssuedAt = credentials.tokenIssuedAt,
-      )) {
-      return AuthorizeToolDecision(startOAuthFlow = false)
-    }
+    // Without `reauthorize` the person may approve no more than before, such as `manage` alone: the
+    // replay after the round trip is acknowledged then, so the client does not loop (`SPS-MCP-011`,
+    // `SPS-MCP-013`). Asked even where no upgrade is needed, so that a replay that came back with
+    // data access spends its challenge, and a later `reauthorize=true` is not taken for it. An
+    // anonymous call is no replay, but its challenge is recorded too, for the first fresh token on
+    // this pod, as for `reauthorize=true` ([ReauthorizeChallengeStore.record]).
+    val replay = (reauthorize || credentials.authenticated) && reauthorizeChallengeStore.consumeIfReplay(
+      realm = credentials.pod.name,
+      clientId = credentials.oauthClientId,
+      sub = credentials.tokenSub,
+      currentJti = credentials.tokenJti,
+      currentIssuedAt = credentials.tokenIssuedAt,
+    )
+    if (replay) return AuthorizeToolDecision(startOAuthFlow = false)
+    if (!reauthorize) return AuthorizeToolDecision(startOAuthFlow = needsOAuthUpgrade(credentials))
 
     return AuthorizeToolDecision(
       startOAuthFlow = true,
-      recordReplayChallenge = true,
       // An app may end what it holds. An authority granted to perform one named operation may not:
       // it would raise the generation and revoke the families of the client it was minted for —
       // the app's own standing connection — on a route that never looks at a context.

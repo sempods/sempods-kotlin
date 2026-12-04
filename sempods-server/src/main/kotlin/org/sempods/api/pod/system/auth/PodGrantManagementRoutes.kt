@@ -16,6 +16,7 @@ import org.sempods.pods.grants.AppHolder
 import org.sempods.pods.grants.PersonHolder
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
+import org.sempods.pods.grants.HolderCounts
 import org.sempods.pods.grants.PodContextPermissionResolver
 import org.sempods.pods.grants.ReachingGrant
 import org.sempods.pods.grants.SempodsCredentials
@@ -54,15 +55,12 @@ class PodGrantManagementRoutes @Inject internal constructor(
   fun counts(pod: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.counts(p, caller) }) { counts ->
       ok(mapOf("contexts" to counts.map {
-        linkedMapOf(
-          "context_iri" to it.contextUri,
-          "people" to it.people,
-          "apps" to it.ownerApps,
-          "services" to it.services,
-          "managers" to linkedMapOf("people" to it.managers.people, "apps" to it.managers.ownerApps, "services" to it.managers.services),
-        )
+        linkedMapOf<String, Any>("context_iri" to it.contextUri) + holderCounts(it.data) + ("managers" to holderCounts(it.managers))
       }))
     }
+
+  private fun holderCounts(counts: HolderCounts): Map<String, Int> =
+    linkedMapOf("people" to counts.people, "apps" to counts.ownerApps, "services" to counts.services)
 
   /** Who holds grants reaching one context, grouped. */
   fun holders(
@@ -228,7 +226,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
 
   /** What the holder can do on the context, in the form the context catalogue reports it. */
   private fun permissions(grants: List<ReachingGrant>): List<String> =
-    if (grants.isEmpty()) emptyList() else resolver.collapse(grants.mapTo(mutableSetOf()) { it.permission })
+    resolver.collapse(grants.mapTo(mutableSetOf()) { it.permission })
 
   private fun grants(grants: List<ReachingGrant>): List<Map<String, Any?>> =
     grants.map { linkedMapOf("permission" to it.permission.value, "inherited_from" to it.inheritedFrom) }

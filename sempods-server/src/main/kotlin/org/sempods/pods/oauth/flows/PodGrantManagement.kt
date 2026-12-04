@@ -99,12 +99,7 @@ class PodGrantManagement @Inject internal constructor(
     if (person == null) {
       val known = snapshot.personKnownBy(spellings)
         ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
-      val repaired = podGrantsFacade.narrowDelegationsOn(pod, known, contextUri)
-      return@authorized if (repaired.deletedAppGrants > 0) {
-        PodGrantManagementResult.Done(GrantChange(before = emptySet(), value = Unit))
-      } else {
-        PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
-      }
+      return@authorized narrowedOr(pod, known, contextUri, PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD))
     }
     val delegated = person.delegations.flatMap { it.grants }
     val withdrawn = when {
@@ -113,11 +108,12 @@ class PodGrantManagement @Inject internal constructor(
       }
       // Their direct grants here may be what an interrupted withdrawal took: the delegations they
       // backed are narrowed to what the inherited grant still backs.
-      person.grants.isNotEmpty() -> if (podGrantsFacade.narrowDelegationsOn(pod, person.uris, contextUri).deletedAppGrants > 0) {
-        PodGrantManagementResult.Done(GrantChange(before = emptySet(), value = Unit))
-      } else {
-        PodGrantManagementResult.Refused(PodGrantManagementRefusal.INHERITED, ancestors(person.grants))
-      }
+      person.grants.isNotEmpty() -> narrowedOr(
+        pod,
+        person.uris,
+        contextUri,
+        PodGrantManagementResult.Refused(PodGrantManagementRefusal.INHERITED, ancestors(person.grants)),
+      )
       else -> directOrRefused(delegated, contextUri) { podGrantsFacade.narrowDelegationsOn(pod, person.uris, contextUri) }
     }
     if (withdrawn is PodGrantManagementResult.Done) {
@@ -128,6 +124,23 @@ class PodGrantManagement @Inject internal constructor(
     }
     withdrawn
   }
+
+  /**
+   * Narrows what the person known by [subjectUris] delegated at and below [contextUri] to what they
+   * still hold ([PodGrantsFacade.narrowDelegationsOn]), with `before` empty; [refusal] where that
+   * ended nothing.
+   */
+  private fun narrowedOr(
+    pod: HostedPod,
+    subjectUris: Set<String>,
+    contextUri: String,
+    refusal: PodGrantManagementResult.Refused,
+  ): PodGrantManagementResult<GrantChange<Unit>> =
+    if (podGrantsFacade.narrowDelegationsOn(pod, subjectUris, contextUri).deletedAppGrants > 0) {
+      PodGrantManagementResult.Done(GrantChange(before = emptySet(), value = Unit))
+    } else {
+      refusal
+    }
 
   /**
    * Makes [permissions] the direct grants of the person [webId] names on [contextUri], and answers

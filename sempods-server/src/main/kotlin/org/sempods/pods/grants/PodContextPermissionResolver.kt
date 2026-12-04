@@ -143,42 +143,25 @@ class PodContextPermissionResolver @Inject constructor(
    * Whether one of [scopes] writes [contextUri], registered or not (`SPS-GRANT-033`): `write` on it,
    * or `write**` on it or an ancestor by the slash-delimited rule. `manage` writes nothing.
    */
-  fun writesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean {
-    val reach = GrantReach(podBaseUrl)
-    return parse(scopes, podBaseUrl).any { it.permission.writes && reach.reaches(it, contextUri.toString()) }
-  }
+  fun writesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
+    reachedBy(scopes, podBaseUrl, contextUri) { it.writes }
 
   /**
    * Whether one of [scopes] administers [contextUri], registered or not: `manage` on it, on an
    * ancestor by the slash-delimited rule, or on the context namespace.
    */
-  fun managesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean {
-    val reach = GrantReach(podBaseUrl)
-    return parse(scopes, podBaseUrl).any { it.permission.administers && reach.reaches(it, contextUri.toString()) }
-  }
+  fun managesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
+    reachedBy(scopes, podBaseUrl, contextUri) { it.administers }
 
   /**
-   * The nearest anchor among [grants] whose subtree grant reaches [contextUri] from above, or `null`.
-   * A grant anchored at the context itself does not count.
+   * Whether a grant among [scopes] that [allows] reaches [contextUri]. Validated one at a time and
+   * stopped at the first: [scopes] carries a plain grant per context a subtree grant reaches.
    */
-  internal fun subtreeAnchorAbove(grants: Collection<ScopeValidationResult.Context>, podBaseUrl: String, contextUri: String): String? {
+  private fun reachedBy(scopes: Set<String>, podBaseUrl: String, contextUri: URI, allows: (ScopePermission) -> Boolean): Boolean {
     val reach = GrantReach(podBaseUrl)
-    return grants
-      .filter { it.permission.subtree && it.contextUri != contextUri && reach.reaches(it, contextUri) }
-      .maxByOrNull { it.contextUri.length }
-      ?.contextUri
-  }
-
-  /**
-   * Whether [grant] reaches [contextUri], and from where: anchored at the context itself
-   * ([ReachingGrant.inheritedFrom] `null`), or a subtree grant on an ancestor, the context namespace
-   * included. `null` where it does not reach it. The owner's grant listing asks this per context, over
-   * grants it has parsed once.
-   */
-  internal fun reaching(grant: ScopeValidationResult.Context, podBaseUrl: String, contextUri: String): ReachingGrant? = when {
-    grant.contextUri == contextUri -> ReachingGrant(grant.permission, inheritedFrom = null)
-    GrantReach(podBaseUrl).reaches(grant, contextUri) -> ReachingGrant(grant.permission, inheritedFrom = grant.contextUri)
-    else -> null
+    return scopes.asSequence()
+      .mapNotNull { podScopeValidator.validate(it, podBaseUrl) as? ScopeValidationResult.Context }
+      .any { allows(it.permission) && reach.reaches(it, contextUri.toString()) }
   }
 
   /**
@@ -222,14 +205,16 @@ class PodContextPermissionResolver @Inject constructor(
 
     val dataGrants = parse(rawScopes, podBaseUrl).filter { it.permission.reads }
     val visible = visibleContexts.map { it.toString() }.toSet()
+    val registry = registryContexts.toSet()
     val manageable = permissionsByContext.filterValues { perms -> perms.any { it.administers } }.keys
-    val byContext = (visible + manageable + registryContexts).sorted().associateWith { ctx ->
+    val byContext = (visible + manageable + registry).sorted().associateWith { ctx ->
       val perms = permissionsByContext[ctx].orEmpty()
-      val permissions = buildList {
-        if (ctx in visible || perms.any { it.reads }) add("read")
-        if (perms.any { it.writes }) add("write")
-        if (perms.any { it.administers } || ctx in registryContexts) add("manage")
-      }
+      val permissions = collapse(
+        perms + listOfNotNull(
+          ScopePermission.read.takeIf { ctx in visible },
+          ScopePermission.manage.takeIf { ctx in registry },
+        ),
+      )
       val source = when {
         dataGrants.any { reach.reaches(it, ctx) } -> ContextPermissionSource.GRANT
         ctx in visible -> ContextPermissionSource.PUBLIC

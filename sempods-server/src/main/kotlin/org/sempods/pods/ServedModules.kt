@@ -3,7 +3,6 @@ package org.sempods.pods
 import com.google.inject.Inject
 import org.sempods.pods.contexts.ContextManagementInstalled
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
-import org.sempods.pods.grants.EffectiveContextPermissions
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.OFFLINE_ACCESS_SCOPE
 import org.sempods.pods.grants.PodManagementInstalled

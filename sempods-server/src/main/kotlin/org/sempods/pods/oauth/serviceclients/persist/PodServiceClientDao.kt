@@ -125,7 +125,7 @@ class PodServiceClientDao internal constructor(db: MongoDatabase, collectionName
    * changes, and only those: the filter names the scopes it pulls.
    */
   internal fun revokeByContextScope(podId: ObjectId, contextUri: String): Long {
-    val anchoredScopes = PodGrantsDao.CONTEXT_PERMISSIONS.map { "$contextUri#$it" }
+    val anchoredScopes = PodGrantsDao.anchoredScopes(contextUri)
     return serviceClients.updateMany(
       Filters.and(
         Filters.eq(PodServiceClientDboFields.podId, podId),

@@ -161,6 +161,10 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
     "",
   )
 
+  /** The grant a write tool needs, and where to get it: the closing line of every write tool but `create_resource`. */
+  private val writeGrantRequired =
+    "Requires a `<context_iri>#write` grant, or `#write**` on the context or an ancestor.$authorizeHint"
+
   /**
    * The `target` line a worked example has to carry on `MULTI_POD`, where it is required.
    *
@@ -490,7 +494,7 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
         "      \"https://schema.org/oldField\": null\n" +
         "    }\n" +
         "  }\n\n" +
-        "Requires a `<context_iri>#write` grant, or `#write**` on the context or an ancestor.$authorizeHint",
+        writeGrantRequired,
       properties = mapOf(
         "context_iri" to prop("string", "Absolute IRI of the context (graph) the resource lives in."),
         "resource_iri" to prop("string", "Absolute IRI of the resource to patch — local or external (did:, urn:, foreign https://…)."),
@@ -503,8 +507,7 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
       "delete_resource",
       "Delete a resource from ONE context$oneTarget. ALWAYS confirm the target resource_iri and " +
         "context_iri with the user before calling. Optional `if_match` makes the delete conditional " +
-        "(no-op-safe lost-update protection). Requires a `<context_iri>#write` grant, or `#write**` on the " +
-        "context or an ancestor.$authorizeHint",
+        "(no-op-safe lost-update protection). $writeGrantRequired",
       properties = mapOf(
         "context_iri" to prop("string", "Absolute IRI of the context (graph) the resource lives in."),
         "resource_iri" to prop("string", "Absolute IRI of the resource to delete — local or external (did:, urn:, foreign https://…)."),
@@ -532,7 +535,7 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
         "`value` is a JSON-LD value object: `{\"@id\": \"<iri>\"}` for an IRI value, or " +
         "`{\"@value\": \"…\", \"@language\": \"…\"}` / `{\"@value\": \"…\", \"@type\": \"…\"}` for a " +
         "literal.\n\n" +
-        "Requires a `<context_iri>#write` grant, or `#write**` on the context or an ancestor.$authorizeHint",
+        writeGrantRequired,
       properties = mapOf(
         "context_iri" to prop("string", "Absolute IRI of the writable context. Use one of the writable_contexts from `list_contexts`."),
         "subject_iri" to prop("string", "Absolute IRI of the subject. May be a local pod resource or an external URI (did:, urn:, …)."),
@@ -549,7 +552,7 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
         "the new value), shrinking a multivalued slot, or wholesale replacing the values of one " +
         "property without touching other properties of the same resource.\n\n" +
         "`values` is a JSON array of JSON-LD value objects; an empty array clears the slot.\n\n" +
-        "Requires a `<context_iri>#write` grant, or `#write**` on the context or an ancestor.$authorizeHint",
+        writeGrantRequired,
       properties = mapOf(
         "context_iri" to prop("string", "Absolute IRI of the writable context."),
         "subject_iri" to prop("string", "Absolute IRI of the subject (local or external)."),
@@ -568,7 +571,7 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
         "exist\" patterns without a prior read.\n\n" +
         "Literal values cannot be removed with this tool — use `set_property_values` after reading " +
         "the slot client-side.\n\n" +
-        "Requires a `<context_iri>#write` grant, or `#write**` on the context or an ancestor.$authorizeHint",
+        writeGrantRequired,
       properties = mapOf(
         "context_iri" to prop("string", "Absolute IRI of the writable context."),
         "subject_iri" to prop("string", "Absolute IRI of the subject."),
@@ -585,7 +588,7 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
         "intact.\n\n" +
         "Idempotent: an already-empty slot succeeds with `outcome=already_empty` instead of " +
         "failing.\n\n" +
-        "Requires a `<context_iri>#write` grant, or `#write**` on the context or an ancestor.$authorizeHint",
+        writeGrantRequired,
       properties = mapOf(
         "context_iri" to prop("string", "Absolute IRI of the writable context."),
         "subject_iri" to prop("string", "Absolute IRI of the subject."),

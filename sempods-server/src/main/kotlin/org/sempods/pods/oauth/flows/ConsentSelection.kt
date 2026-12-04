@@ -41,7 +41,7 @@ internal class ConsentSelection @Inject constructor(
    * of a grant, with one choice of data access and a separate box for `manage`; and first a row for
    * the context namespace where [userGrants] manage every context of the pod, as the owner does.
    *
-   * A row offers what the person can delegate on it whole ([GrantReach.intersect]), and what the
+   * A row offers what the person can delegate on it whole ([GrantReach.backs]), and what the
    * recipient holds anchored there now, which is what it is preset to. Never from a request: the
    * person always decides their own data topology.
    *
@@ -54,9 +54,7 @@ internal class ConsentSelection @Inject constructor(
     val held = permissionResolver.parse(userGrants, pod.baseUrl)
     val existing = permissionResolver.parse(existingGrants, pod.baseUrl)
 
-    fun delegatable(wanted: List<ScopeValidationResult.Context>): Boolean =
-      reach.intersect(held, wanted).map { it.contextUri to it.permission }.toSet() ==
-          wanted.map { it.contextUri to it.permission }.toSet()
+    fun delegatable(wanted: List<ScopeValidationResult.Context>): Boolean = wanted.all { reach.backs(held, it) }
 
     val wholePod = GrantReach.grant(reach.namespace, ScopePermission.manage)
       .takeIf { delegatable(listOf(it)) }
@@ -73,8 +71,8 @@ internal class ConsentSelection @Inject constructor(
       }
 
     val contextUris = (podFacade.getContexts(pod.name).map { it.toString() } + (held + existing).map { it.contextUri })
-      .filter { uri -> uri != reach.namespace && held.any { reach.reaches(it, uri) } }
       .distinct()
+      .filter { uri -> uri != reach.namespace && held.any { reach.reaches(it, uri) } }
       .sorted()
 
     val rows = contextUris.map { uri ->
@@ -92,7 +90,7 @@ internal class ConsentSelection @Inject constructor(
         manageOffered = ScopePermission.manage in anchoredHere || delegatable(listOf(manage)),
         manageGranted = ScopePermission.manage in anchoredHere,
         // The nearest anchor, where several nest: it is the row a person changes to take this one.
-        reachedVia = permissionResolver.subtreeAnchorAbove(existing, pod.baseUrl, uri)
+        reachedVia = reach.subtreeAnchorAbove(existing, uri)
           ?.let { anchor -> if (anchor == reach.namespace) EVERY_CONTEXT else PodConsentContext.relativePathOf(anchor) },
       )
     }
@@ -303,7 +301,7 @@ internal enum class DataChoice(val permissions: List<ScopePermission>, val label
   fun grants(contextUri: String): List<ScopeValidationResult.Context> = permissions.map { GrantReach.grant(contextUri, it) }
 
   /** What the row posts: the grants on [contextUri], separated by a space. */
-  fun value(contextUri: String): String = permissions.joinToString(" ") { "$contextUri#${it.value}" }
+  fun value(contextUri: String): String = grants(contextUri).joinToString(" ") { it.raw }
 
   companion object {
 

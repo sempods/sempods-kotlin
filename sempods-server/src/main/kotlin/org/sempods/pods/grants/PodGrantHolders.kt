@@ -39,7 +39,6 @@ class PodGrantHolders @Inject internal constructor(
   private val podGrantsDao: PodGrantsDao,
   private val podServiceClientStore: PodServiceClientStore,
   private val refreshTokenStore: PodRefreshTokenStore,
-  private val podScopeValidator: PodScopeValidator,
   private val podContextPermissionResolver: PodContextPermissionResolver,
   private val podGrantsFacade: PodGrantsFacade,
   private val webIdUriDeriver: WebIdUriDeriver,
@@ -99,8 +98,7 @@ class PodGrantHolders @Inject internal constructor(
       ownerApps = apps(owner.rows),
       ownerUris = owner.uris,
       services = services,
-      resolver = podContextPermissionResolver,
-      podBaseUrl = pod.baseUrl,
+      reach = GrantReach(pod.baseUrl),
     )
   }
 
@@ -125,7 +123,7 @@ class PodGrantHolders @Inject internal constructor(
 
   /** The context grants among [scopes], parsed once; feature scopes such as `public-read` drop out. */
   private fun parse(pod: HostedPod, scopes: Collection<String>): List<ScopeValidationResult.Context> =
-    scopes.mapNotNull { podScopeValidator.validate(it, pod.baseUrl) as? ScopeValidationResult.Context }.distinct()
+    podContextPermissionResolver.parse(scopes, pod.baseUrl).distinct()
 
   /**
    * People being grouped. A set of URIs that shares one with a person is that person, and one that
@@ -197,8 +195,7 @@ internal class GrantHoldersSnapshot(
   /** Every URI the owner's delegations name: the owner's WebID, its twins, and the WebIDs linked to it. */
   val ownerUris: Set<String>,
   private val services: List<HeldService>,
-  private val resolver: PodContextPermissionResolver,
-  private val podBaseUrl: String,
+  private val reach: GrantReach,
 ) {
 
   /**
@@ -214,7 +211,7 @@ internal class GrantHoldersSnapshot(
    * there, and no other grant reaches it.
    */
   fun on(contextUri: String): ContextHolders? {
-    if (contextUri !in contexts && contextUri != GrantReach(podBaseUrl).namespace) return null
+    if (contextUri !in contexts && contextUri != reach.namespace) return null
     return ContextHolders(
       contextUri = contextUri,
       people = people.mapNotNull { person ->
@@ -242,17 +239,12 @@ internal class GrantHoldersSnapshot(
     val people = holders.people.map { person -> person.grants + person.delegations.flatMap { it.grants } }
     val ownerApps = holders.ownerApps.map { it.grants }
     val services = holders.services.filter { it.reachesData }.map { it.grants }
-    ContextHolderCounts(
-      contextUri = contextUri,
-      people = people.count { it.readsData() },
-      ownerApps = ownerApps.count { it.readsData() },
-      services = services.count { it.readsData() },
-      managers = HolderCounts(
-        people = people.count { !it.readsData() },
-        ownerApps = ownerApps.count { !it.readsData() },
-        services = services.count { !it.readsData() },
-      ),
+    fun count(readsData: Boolean) = HolderCounts(
+      people = people.count { it.readsData() == readsData },
+      ownerApps = ownerApps.count { it.readsData() == readsData },
+      services = services.count { it.readsData() == readsData },
     )
+    ContextHolderCounts(contextUri = contextUri, data = count(readsData = true), managers = count(readsData = false))
   }
 
   private fun List<ReachingGrant>.readsData(): Boolean = any { it.permission.reads }
@@ -261,7 +253,7 @@ internal class GrantHoldersSnapshot(
     reaching(grants, contextUri).takeIf { it.isNotEmpty() }?.let { AppHolder(clientId, name, it, lastUsedAt) }
 
   private fun reaching(grants: List<ScopeValidationResult.Context>, contextUri: String): List<ReachingGrant> =
-    grants.mapNotNull { resolver.reaching(it, podBaseUrl, contextUri) }
+    grants.mapNotNull { reach.reaching(it, contextUri) }
       .distinct()
       .sortedWith(compareBy<ReachingGrant>({ it.inheritedFrom ?: "" }, { it.permission.ordinal }))
 }
@@ -344,12 +336,10 @@ internal data class ServiceHolder(
   val reachesData: Boolean,
 )
 
-/** How many of each group reach one context's data, and [managers]: how many only manage it. */
+/** How many of each group reach one context's [data], and [managers]: how many only manage it. */
 internal data class ContextHolderCounts(
   val contextUri: String,
-  val people: Int,
-  val ownerApps: Int,
-  val services: Int,
+  val data: HolderCounts,
   val managers: HolderCounts,
 )
 

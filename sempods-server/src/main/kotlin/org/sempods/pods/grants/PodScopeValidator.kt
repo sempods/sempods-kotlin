@@ -1,6 +1,5 @@
 package org.sempods.pods.grants
 
-import org.sempods.commons.net.SempodsPodRoutes
 import java.net.URI
 
 /**
@@ -106,9 +105,9 @@ class PodScopeValidator {
       return ScopeValidationResult.Invalid("context URI must be absolute")
     }
 
-    val podBase = podBaseUrl.trimEnd('/') + "/"
-    if (!contextUri.startsWith(podBase)) {
-      return ScopeValidationResult.Invalid("context URI must be inside pod base '$podBase'")
+    val reach = GrantReach(podBaseUrl)
+    if (!contextUri.startsWith(reach.podBase)) {
+      return ScopeValidationResult.Invalid("context URI must be inside pod base '${reach.podBase}'")
     }
     // A subtree grant reaches every context below its anchor ([GrantReach]), so an ancestor of the
     // context namespace would reach every context on the pod. The namespace itself is the one anchor
@@ -119,20 +118,16 @@ class PodScopeValidator {
     // Stated as "no ancestor of the namespace" rather than "must be under it": the second would
     // also retire the older context shapes `ContextPathRules` records, which is a different rule with
     // a different blast radius.
-    val namespaceRoot = podBase + SempodsPodRoutes.CONTEXT_PATH_PREFIX.trimEnd('/')
-    if (contextUri == namespaceRoot) {
+    if (contextUri == reach.namespace) {
       if (permission != ScopePermission.manage) {
         return ScopeValidationResult.Invalid(
-          "the context namespace '$namespaceRoot' takes 'manage' only, which reaches no data",
+          "the context namespace '${reach.namespace}' takes 'manage' only, which reaches no data",
         )
       }
-    } else {
-      val candidate = contextUri.trimEnd('/')
-      if (namespaceRoot == candidate || namespaceRoot.startsWith("$candidate/")) {
-        return ScopeValidationResult.Invalid(
-          "'$contextUri' is at or above the context namespace '$namespaceRoot', so it is not a context",
-        )
-      }
+    } else if (reach.isAtOrAboveNamespace(contextUri)) {
+      return ScopeValidationResult.Invalid(
+        "'$contextUri' is at or above the context namespace '${reach.namespace}', so it is not a context",
+      )
     }
 
     return ScopeValidationResult.Context(
@@ -239,6 +234,13 @@ enum class ScopePermission(
   companion object {
     /** The permission [value] spells, or `null` where the grant grammar has no such permission. */
     fun of(value: String): ScopePermission? = entries.firstOrNull { it.value == value }
+
+    /**
+     * The permission [grant] names after its last `#`, or `null` where it names none, such as
+     * `public-read`. Its context is not checked: what [PodScopeValidator] already accepted, such as
+     * a resolved grant set, needs only the permission read back.
+     */
+    internal fun ofGrant(grant: String): ScopePermission? = of(grant.substringAfterLast('#', missingDelimiterValue = ""))
 
     /**
      * The permission allowing exactly what is asked for, or `null` where none does: no permission

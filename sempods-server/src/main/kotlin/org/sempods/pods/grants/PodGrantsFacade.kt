@@ -166,16 +166,19 @@ class PodGrantsFacade @Inject constructor(
    * holds those two. Never anything wider (`SPS-GRANT-019`). What is not a context grant, such as
    * `public-read`, is not a candidate and stays.
    */
-  internal fun narrow(pod: HostedPod, held: Set<String>, grants: Collection<String>): Narrowing {
+  internal fun narrow(pod: HostedPod, held: Set<String>, grants: Collection<String>): Narrowing =
+    narrow(pod, podContextPermissionResolver.parse(held, pod.baseUrl), grants)
+
+  /** [narrow] over [held] parsed already, for a cascade narrowing every app against the same person. */
+  private fun narrow(pod: HostedPod, held: List<ScopeValidationResult.Context>, grants: Collection<String>): Narrowing {
     val reach = GrantReach(pod.baseUrl)
-    val heldGrants = podContextPermissionResolver.parse(held, pod.baseUrl)
     val dropped = mutableSetOf<String>()
     val added = mutableSetOf<String>()
     grants.forEach { raw ->
       val grant = podContextPermissionResolver.parse(listOf(raw), pod.baseUrl).singleOrNull() ?: return@forEach
-      if (heldGrants.any { reach.includes(it, grant) }) return@forEach
+      if (reach.backs(held, grant)) return@forEach
       dropped += raw
-      added += reach.intersect(heldGrants, listOf(grant)).map { it.raw }
+      added += reach.intersect(held, listOf(grant)).map { it.raw }
     }
     val kept = grants.toSet() - dropped
     return Narrowing(kept = kept, dropped = dropped, added = added - kept)
@@ -358,10 +361,8 @@ class PodGrantsFacade @Inject constructor(
   }
 
   /**
-   * Withdraws what the person known by [subjectUris] delegated anchored at [contextUri]: to
-   * [clientId], or to every app where it is `null`. Nothing cascades and nothing else is touched —
-   * the owner holds no WebID grants, and neither does a person listed with delegations alone, such
-   * as a former owner.
+   * Withdraws what the person known by [subjectUris] delegated to [clientId] anchored at
+   * [contextUri]. Nothing cascades and nothing else is touched — the owner holds no WebID grants.
    *
    * Where an app is left holding nothing for the person, its refresh tokens end too, named before
    * the emptiness is asked, as [revokeEmptiedFamilies] names them: a consent restoring the grants
@@ -372,12 +373,12 @@ class PodGrantsFacade @Inject constructor(
     pod: HostedPod,
     subjectUris: Set<String>,
     contextUri: String,
-    clientId: String? = null,
+    clientId: String,
   ): GrantCascadeResult {
     val storedPodId = pod.id.objectId()
     val anchored = anchoredAt(contextUri)
     val connections = podGrantsDao.fetchGrantsForSubject(storedPodId, subjectUris)
-      .filter { clientId == null || it.appId == clientId }
+      .filter { it.appId == clientId }
       .map { it.appId to it.webId }
       .distinct()
     var deletedAppGrants = 0L
@@ -501,9 +502,10 @@ class PodGrantsFacade @Inject constructor(
    * such as `public-read`, is not either.
    */
   internal fun unanchored(pod: HostedPod, grants: Collection<String>): Set<String> {
+    val namespace = GrantReach(pod.baseUrl).namespace
     val anchors = grants.associateWith { grant ->
       (podScopeValidator.validate(grant, pod.baseUrl) as? ScopeValidationResult.Context)?.contextUri
-    }.filterValues { it != null && it != GrantReach(pod.baseUrl).namespace }
+    }.filterValues { it != null && it != namespace }
     if (anchors.isEmpty()) return emptySet()
     val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri }
     return anchors.filterValues { it !in registered }.keys
@@ -832,6 +834,7 @@ class PodGrantsFacade @Inject constructor(
   ): GrantCascadeResult {
     val podBaseUrl = pod.baseUrl
     val stillGranted = resolveUserGrants(pod, subjectUris)
+    val backing = podContextPermissionResolver.parse(stillGranted, podBaseUrl)
 
     var deletedAppGrants = 0L
     var revokedRefreshTokens = 0L
@@ -846,7 +849,7 @@ class PodGrantsFacade @Inject constructor(
           (podScopeValidator.validate(row.scope, podBaseUrl) as? ScopeValidationResult.Context)
             ?.let { isCandidateContext(it.contextUri) } == true
         }
-      val narrowing = narrow(pod, stillGranted, candidates.map { it.scope })
+      val narrowing = narrow(pod, backing, candidates.map { it.scope })
       if (narrowing.dropped.isEmpty()) return@forEach
 
       val held = appRows.map { it.scope }.toSet()

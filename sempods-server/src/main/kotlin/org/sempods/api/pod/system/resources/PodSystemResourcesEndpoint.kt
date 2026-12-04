@@ -6,6 +6,7 @@ import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.container.ContainerRequestContext
 import com.google.inject.Inject
 import org.sempods.commons.utils.UriEncodingUtil
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.api.pod.resources.PodContextWriteAuthorizer
 import org.sempods.api.pod.resources.PodResourceReadService
@@ -415,7 +416,7 @@ class PodSystemResourcesEndpoint @Inject constructor(
     // Reads are always available (LOD is read-public); writes only with a write or write** grant.
     // Mirrors PodResourceEndpoint.buildAllowHeader.
     val methods = mutableListOf("GET", "HEAD", "OPTIONS")
-    val hasWriteScope = credentials.oauthScopes.any { it.endsWith("#write") || it.endsWith("#write**") }
+    val hasWriteScope = credentials.oauthScopes.any { ScopePermission.ofGrant(it)?.writes == true }
     if (hasWriteScope) {
       methods.addAll(listOf("PUT", "PATCH", "DELETE"))
     }

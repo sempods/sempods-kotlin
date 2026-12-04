@@ -20,7 +20,8 @@ import org.sempods.commons.net.SempodsPodRoutes
  */
 class GrantReach(podBaseUrl: String) {
 
-  private val podBase = podBaseUrl.trimEnd('/') + "/"
+  /** The pod's base URL with one trailing `/`. */
+  internal val podBase = podBaseUrl.trimEnd('/') + "/"
 
   /** `{pod}/_system/contexts`: the anchor of a pod-wide `manage`, and of nothing else. */
   val namespace: String = podBase + SempodsPodRoutes.CONTEXT_PATH_PREFIX.trimEnd('/')
@@ -66,6 +67,31 @@ class GrantReach(podBaseUrl: String) {
   fun includes(outer: ScopeValidationResult.Context, inner: ScopeValidationResult.Context): Boolean =
     meet(outer, inner)?.let { it.contextUri == inner.contextUri && it.permission == inner.permission } == true
 
+  /** Whether one of [held] includes [grant] whole, so a person holding [held] can delegate it as it is. */
+  internal fun backs(held: Collection<ScopeValidationResult.Context>, grant: ScopeValidationResult.Context): Boolean =
+    held.any { includes(it, grant) }
+
+  /**
+   * Whether [grant] reaches [contextUri], and from where: anchored at the context itself
+   * ([ReachingGrant.inheritedFrom] `null`), or a subtree grant on an ancestor, the context namespace
+   * included. `null` where it does not reach it.
+   */
+  internal fun reaching(grant: ScopeValidationResult.Context, contextUri: String): ReachingGrant? = when {
+    grant.contextUri == contextUri -> ReachingGrant(grant.permission, inheritedFrom = null)
+    reaches(grant, contextUri) -> ReachingGrant(grant.permission, inheritedFrom = grant.contextUri)
+    else -> null
+  }
+
+  /**
+   * The nearest anchor among [grants] whose subtree grant reaches [contextUri] from above, or `null`.
+   * A grant anchored at the context itself does not count.
+   */
+  internal fun subtreeAnchorAbove(grants: Collection<ScopeValidationResult.Context>, contextUri: String): String? =
+    grants
+      .filter { it.permission.subtree && it.contextUri != contextUri && reaches(it, contextUri) }
+      .maxByOrNull { it.contextUri.length }
+      ?.contextUri
+
   /**
    * What [held] and [wanted] have in common, per permission and reach (`SPS-GRANT-028`), taken for
    * each of [wanted] on its own and without a grant another one includes, where both come from the
@@ -91,7 +117,8 @@ class GrantReach(podBaseUrl: String) {
     }
   }
 
-  private fun isAtOrAboveNamespace(uri: String): Boolean {
+  /** Whether [uri] is the context namespace or one of its ancestors, a trailing `/` ignored. */
+  internal fun isAtOrAboveNamespace(uri: String): Boolean {
     val candidate = uri.trimEnd('/')
     return namespace == candidate || namespace.startsWith("$candidate/")
   }

@@ -210,7 +210,7 @@ class PodWebIdGrantsDao internal constructor(db: MongoDatabase, collectionName: 
         Filters.eq(PodWebIdGrantDboFields.podId, podId),
         Filters.`in`(
           PodWebIdGrantDboFields.scope,
-          PodGrantsDao.CONTEXT_PERMISSIONS.map { "$contextUri#$it" },
+          PodGrantsDao.anchoredScopes(contextUri),
         ),
       ),
     ).deletedCount

@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.container.ContainerRequestContext
 import com.google.inject.Inject
 import org.sempods.SempodsUriBuilder
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.IriSyntax
 import org.sempods.rdf.RdfWriterUtil
@@ -250,7 +251,7 @@ class PodResourceEndpoint @Inject constructor(
    */
   private fun buildAllowHeader(pod: String, resourcePath: String, credentials: SempodsCredentials): String {
     val methods = mutableListOf("GET", "HEAD", "OPTIONS")
-    val hasWriteScope = credentials.oauthScopes.any { it.endsWith("#write") || it.endsWith("#write**") }
+    val hasWriteScope = credentials.oauthScopes.any { ScopePermission.ofGrant(it)?.writes == true }
     if (hasWriteScope) {
       methods.addAll(listOf("PUT", "PATCH", "DELETE"))
     }

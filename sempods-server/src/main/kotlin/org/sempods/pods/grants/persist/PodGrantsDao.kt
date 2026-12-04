@@ -287,7 +287,8 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
      */
     val CONTEXT_PERMISSIONS = listOf("read", "read**", "write", "write**", "manage")
 
-    private fun anchoredScopes(contextUri: String): List<String> =
+    /** Every grant string anchored at [contextUri], one per permission. */
+    fun anchoredScopes(contextUri: String): List<String> =
       CONTEXT_PERMISSIONS.map { "$contextUri#$it" }
 
     private fun contextFilter(podId: ObjectId, contextUri: String): Bson =
