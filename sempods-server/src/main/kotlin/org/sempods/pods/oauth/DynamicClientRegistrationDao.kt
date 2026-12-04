@@ -1,6 +1,7 @@
 package org.sempods.pods.oauth
 
 import com.google.inject.Inject
+import com.mongodb.DuplicateKeyException
 import com.mongodb.ErrorCategory
 import com.mongodb.MongoWriteException
 import com.mongodb.client.MongoDatabase
@@ -88,9 +89,44 @@ class DynamicClientRegistrationDao internal constructor(db: MongoDatabase, colle
       ),
     )
     registrations.createIndex(Indexes.ascending(DynamicClientRegistrationDboFields.registeredAt))
-    // Unique, which is what makes the dedup in [DynamicClientStore.register] hold: its lookup and
-    // its insert are two statements, and the index refuses the second of two that raced.
-    DcrFingerprintIndex.createOn(registrations)
+    createFingerprintIndex()
+  }
+
+  /**
+   * `(registeredForPodId, fingerprint)`, unique, which is what makes the dedup in
+   * [DynamicClientStore.register] hold: its lookup and its insert are two statements, and the index
+   * refuses the second of two that raced.
+   *
+   * Partial on the fingerprint existing: rows from before the dedup carry none, and unsetting the
+   * field retires a duplicate while its row, which the pod's grants hang off, stays. Named where the
+   * other four take MongoDB's default: 0.2 and 0.3 built it under [FINGERPRINT_INDEX], and the same
+   * index under the default name conflicts with it there.
+   *
+   * Rows that already share a fingerprint refuse the build. Clearing them is the deployment's
+   * conversion, so the constructor stops and states the rule.
+   */
+  private fun createFingerprintIndex() {
+    try {
+      registrations.createIndex(
+        Indexes.ascending(
+          DynamicClientRegistrationDboFields.registeredForPodId,
+          DynamicClientRegistrationDboFields.fingerprint,
+        ),
+        IndexOptions()
+          .name(FINGERPRINT_INDEX)
+          .unique(true)
+          .partialFilterExpression(Filters.exists(DynamicClientRegistrationDboFields.fingerprint, true)),
+      )
+    } catch (duplicates: DuplicateKeyException) {
+      // What a failed index *build* throws; an insert against the same constraint gets a
+      // `MongoWriteException` instead, which [create] reads.
+      throw IllegalStateException(
+        "cannot make (registeredForPodId, fingerprint) unique on ${registrations.namespace.fullName}" +
+          " — registrations of one pod still share a fingerprint. Unset `fingerprint` on every row " +
+          "of each group but the newest, keep the rows, and start again (docs/migration/0.4.md).",
+        duplicates,
+      )
+    }
   }
 
   /**
@@ -204,8 +240,7 @@ class DynamicClientRegistrationDao internal constructor(db: MongoDatabase, colle
    * The newest row matching [filter].
    *
    * Both lookups sort by `registeredAt` descending and take one, as they did under Morphia. Both
-   * filters are unique now, so there is only ever one row — the sort is what still answers
-   * deterministically on a pod whose duplicates `DcrFingerprintUniqueness` failed to clear.
+   * filters are unique now, so there is only ever one row.
    */
   private fun findNewest(filter: Bson): DynamicClientRegistrationDbo? =
     registrations.find(filter)
@@ -215,6 +250,8 @@ class DynamicClientRegistrationDao internal constructor(db: MongoDatabase, colle
       ?.toDbo()
 
   private companion object {
+
+    const val FINGERPRINT_INDEX = "registeredForPodId_1_fingerprint_1_unique"
 
     private fun keyFilter(podId: ObjectId, clientId: String): Bson = Filters.and(
       Filters.eq(DynamicClientRegistrationDboFields.registeredForPodId, podId),
