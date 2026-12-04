@@ -89,7 +89,8 @@ Then, per release:
    <!-- doc-example: illustrative; needs the signing key, variables checked against the signing block in build.gradle.kts -->
    ```bash
    export SIGNING_KEY="$(gpg --armor --export-secret-keys <key-id>)"
-   export SIGNING_PASSWORD='<the key passphrase>'
+   # Read from the terminal, so the passphrase stays out of the shell history.
+   printf 'Key passphrase: ' && read -rs SIGNING_PASSWORD && echo && export SIGNING_PASSWORD
    ./gradlew publishToMavenLocal
    ```
    Signing is skipped entirely when `SIGNING_KEY` is absent, which is why a normal build and a
@@ -138,9 +139,10 @@ Then, per release:
    ```
    `deploymentState` moves through `PENDING` and `VALIDATING` to `VALIDATED`, where it waits for
    you, or to `FAILED` with `errors` naming what Central refused. After you release it, it passes
-   `PUBLISHING` to `PUBLISHED`. Check the state before any retry: an upload whose answer was lost
-   may still have created a deployment.
-5. Once the Portal shows the deployment as published and the release resolves from Central —
+   `PUBLISHING` to `PUBLISHED`. `PUBLISHING` can last an hour or more, and nothing reaches
+   `repo1.maven.org` before it ends; go by the state this request reports. Check the state before
+   any retry: an upload whose answer was lost may still have created a deployment.
+5. Once the API reports `PUBLISHED` and the release resolves from Central —
    `https://repo1.maven.org/maven2/org/sempods/sempods-bom/$VERSION/` lists the BOM — tag the
    commit you built from, and cut a GitHub Release from the tag. First save the notes reviewed in
    the release pull request as `../release-notes.md`, beside the checkout so they stay out of the
