@@ -112,9 +112,10 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    *    authority still stands and names the pod's current owner ([PodOwnerAuthority]). It reaches
    *    every context, registered or not, and needs nothing granted — which is what lets a fresh pod
    *    get its first context from a program (`SPS-CTX-019`).
-   * 2. A `<root>#manage` grant covering [contextUri] via the slash-delimited rule shared with the
-   *    write enforcer ([PodContextWriteAuthorizer.isCoveredByManageScope]) — a service client, or
-   *    an app the owner or another person delegated it to.
+   * 2. A `manage` grant reaching [contextUri] — on it, on an ancestor by the slash-delimited rule, or
+   *    on the context namespace ([PodContextWriteAuthorizer.managesContext]) — a service client, or
+   *    an app the owner or another person delegated it to. It needs no write grant: deleting a
+   *    context is administration, not a write into it (`SPS-CTX-019`).
    *
    * **Ownership alone is neither.** A bearer whose `sub` owns the pod is an application holding
    * what was approved for it (`SPS-GRANT-011`, `SPS-GRANT-013`); an app approved for one context
@@ -133,7 +134,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
       }
     }
 
-    if (contextWriteAuthorizer.isCoveredByManageScope(credentials, contextUri)) {
+    if (contextWriteAuthorizer.managesContext(credentials, contextUri)) {
       return credentials.tokenSub ?: credentials.oauthClientId ?: throw WebApplicationException(
         Response.status(403).entity("this caller carries no identity to record as the context's creator").type("text/plain").build()
       )

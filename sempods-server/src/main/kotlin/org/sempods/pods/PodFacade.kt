@@ -107,9 +107,10 @@ class PodFacade @Inject constructor(
    *
    * Does NOT cascade into sub-contexts. `R/sub` is a separate context with its own
    * grants and resources; deleting `R` leaves them intact. Subtree *authority* however cannot
-   * live on past its root: deleting `R` removes an `R#manage` grant, and
-   * [PodGrantsFacade.revokeContextGrants] then re-derives the app level so delegations that were
-   * only backed by that manage root — including ones naming a surviving descendant — go with it.
+   * live on past its root: deleting `R` removes the subtree grants anchored there (`R#write**`,
+   * `R#manage`, …), and [PodGrantsFacade.revokeContextGrants] then re-derives the app level so
+   * delegations that were only backed by them — including ones naming a surviving descendant — go
+   * with them.
    */
   internal fun removeContext(podName: String, context: URI) {
     logger.info { "Removing context $context from pod $podName" }
@@ -132,7 +133,7 @@ class PodFacade @Inject constructor(
     podContextsDao.delete(podId = podId, contextUri = contextUri)
     // Again once the registry row is gone: a grant write writes, then asks the registry
     // (`PodGrantsFacade.replaceGrants`), so one of the two sees the other.
-    podGrantsFacade.revokeServiceClientScopes(podDbo.toHostedPod(sempodsUriBuilder), contextUri)
+    podGrantsFacade.revokeAnchoredAfterRemoval(podDbo.toHostedPod(sempodsUriBuilder), contextUri)
 
     if (resourcesChanged) {
       podDao.updateLastModifiedAt(podName)

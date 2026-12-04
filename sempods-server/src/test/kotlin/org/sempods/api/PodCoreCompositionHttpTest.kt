@@ -76,22 +76,30 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
   }
 
   @Test
-  fun `a manage grant is reported as read and write, in JSON and in RDF`() {
+  fun `a manage grant is reported as manageable without the module, and reads and writes nothing`() {
     val pod = sempodsTestFactory.newPod(ownerUser = sempodsTestFactory.newOwner())
     val notes = sempodsUriBuilder.buildContext(pod.name, "notes")
     podFacade.createContext(podName = pod.name, contextUri = notes, public = false, label = "notes", description = null)
-    val token = mintScopedToken(pod.name, listOf("$notes#manage"))
-    fun catalogue(accept: String) = http.prepareGet("${podBase(pod)}/_system/contexts").bearer(token).addHeader("Accept", accept).execute()
+    fun catalogue(token: String, accept: String) =
+      http.prepareGet("${podBase(pod)}/_system/contexts").bearer(token).addHeader("Accept", accept).execute()
+    fun listed(token: String): Map<String, Any?> {
+      val json = catalogue(token, "application/json")
+      assertEquals(200, json.statusCode, json.responseBody)
+      return (parse(json)["contexts"] as List<Map<String, Any?>>).single { it["context_iri"] == notes.toString() }
+    }
 
-    val json = catalogue("application/json")
-    assertEquals(200, json.statusCode, json.responseBody)
-    val listed = (parse(json)["contexts"] as List<Map<String, Any?>>).single { it["context_iri"] == notes.toString() }
-    assertEquals(listOf("read", "write"), listed["permissions"], "$listed")
+    // `SPS-CTX-034`: a `manage` grant is reported with or without the module.
+    val manages = mintScopedToken(pod.name, listOf("$notes#manage"))
+    assertEquals(listOf("manage"), listed(manages)["permissions"])
+    val managed = catalogue(manages, "application/n-quads").responseBody
+    assertTrue(SempodsVocabulary.MANAGEABLE_CONTEXT in managed, managed)
+    assertFalse(SempodsVocabulary.READABLE_CONTEXT in managed || SempodsVocabulary.WRITABLE_CONTEXT in managed, managed)
 
-    val quads = catalogue("application/n-quads")
-    assertEquals(200, quads.statusCode, quads.responseBody)
-    assertTrue(SempodsVocabulary.WRITABLE_CONTEXT in quads.responseBody, quads.responseBody)
-    assertFalse(SempodsVocabulary.MANAGEABLE_CONTEXT in quads.responseBody, quads.responseBody)
+    val writes = mintScopedToken(pod.name, listOf("$notes#write**"))
+    assertEquals(listOf("read", "write"), listed(writes)["permissions"])
+    val written = catalogue(writes, "application/n-quads").responseBody
+    assertTrue(SempodsVocabulary.WRITABLE_CONTEXT in written, written)
+    assertFalse(SempodsVocabulary.MANAGEABLE_CONTEXT in written, written)
   }
 
   // ── What a client is offered ───────────────────────────────────────────────

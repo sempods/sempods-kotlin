@@ -30,8 +30,8 @@ import java.net.URI
  * credential's visible contexts, which can name a context whose registry row is gone; the rows are
  * the registry. Only this call site holds both, and joining them is what keeps `SPS-CTX-033`'s
  * "no absent Contexts" true by construction: a right can only be stated about a context the
- * catalogue also lists as a member. A manage root reaches registered descendants alone
- * (`PodContextPermissionResolver.expandManageCascade`), so no hypothetical context appears either.
+ * catalogue also lists as a member. A subtree grant reaches registered descendants alone
+ * (`PodContextPermissionResolver.expandSubtrees`), so no hypothetical context appears either.
  */
 internal object PodContextRegistryRdf {
 
@@ -53,8 +53,8 @@ internal object PodContextRegistryRdf {
   }
 
   /**
-   * The caller's catalogue: every registered context they may see, with what they may do (`SPS-CTX-033`).
-   * Without the lifecycle module [effective] holds no `manage` (`ServedModules.shown`).
+   * The caller's catalogue: every registered context they may see, with what they may do
+   * (`SPS-CTX-033`). Readable, writable and manageable are independent (`SPS-CTX-034`).
    */
   fun catalogue(podBaseUrl: String, rows: List<PodContextDbo>, effective: EffectiveContextPermissions): Model {
     val catalogue = catalogueIri(podBaseUrl)

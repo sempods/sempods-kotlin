@@ -3,7 +3,6 @@ package org.sempods.pods
 import com.google.inject.Inject
 import org.sempods.pods.contexts.ContextManagementInstalled
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
-import org.sempods.pods.grants.EffectiveContextPermissions
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
 import org.sempods.pods.grants.OFFLINE_ACCESS_SCOPE
 import org.sempods.pods.grants.PodManagementInstalled
@@ -17,9 +16,8 @@ import java.util.Optional
  * no module serves.
  *
  * - [contextLifecycle]: `:sempods-context-management` serves context creation and deletion. Without
- *   it [CONTEXTS_MANAGE_SCOPE] is not offered, and the registry reports no `manage` ([shown];
- *   sempods-spec `docs/proposals/context-contract.md` §"Caller access summary"). A `#manage` grant
- *   keeps covering writes and sub-contexts: that is the grant model's, not the module's.
+ *   it [CONTEXTS_MANAGE_SCOPE] is not offered. A `manage` grant is reported as manageable all the
+ *   same (`SPS-CTX-034`).
  * - [podManagement]: `:sempods-pod-management` serves the owner's grant and service-client routes.
  *   Without it [SERVICE_CLIENTS_MANAGE_SCOPE] and [GRANTS_MANAGE_SCOPE] are not offered, and no
  *   service holds a lasting authority to manage the pod: [serviceManagementScopes] is empty.
@@ -66,18 +64,6 @@ internal class ServedModules(
    * serves. An authority approved before a module was installed gains nothing from it.
    */
   fun managementScopes(approved: Set<String>): Set<String> = approved.intersect(serviceManagementScopes)
-
-  /**
-   * What the registry tells a caller it may do, in every representation: [effective] as resolved,
-   * without `manage` where no lifecycle is served. Read, write and the grant's source stay, so a
-   * `#manage` grant still shows the contexts it writes.
-   */
-  fun shown(effective: EffectiveContextPermissions): EffectiveContextPermissions =
-    if (contextLifecycle) {
-      effective
-    } else {
-      effective.copy(byContext = effective.byContext.mapValues { (_, entry) -> entry.copy(permissions = entry.permissions - "manage") })
-    }
 
   /** Whether the module that gives [scope] a meaning is installed. */
   private fun served(scope: String): Boolean = when (scope) {

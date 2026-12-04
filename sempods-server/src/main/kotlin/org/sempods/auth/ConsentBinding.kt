@@ -8,8 +8,9 @@ package org.sempods.auth
  * @param state the client's `state`, `null` where it sent none.
  * @param codeChallenge the PKCE challenge the code will carry, and [codeChallengeMethod] its
  *   method; `null` where the request carried none.
- * @param offeredContexts the IRI of every context row the screen rendered, each with its
- *   `read`, `write` and `manage` boxes. The privileged feature scopes are
+ * @param offeredGrants every grant the screen's context rows could post: each row's choices of data
+ *   access, and its `manage` box where it had one. A permission a row did not offer is refused like
+ *   a row the screen did not render. The privileged feature scopes are
  *   [ConsentTransactionStore.Transaction.offeredFeatureScopes].
  * @param publicReadOffered whether the screen rendered the `public-read` box.
  * @param contextCreationOffered whether the screen let the person create contexts.
@@ -22,7 +23,7 @@ data class ConsentBinding @JvmOverloads constructor(
   val state: String?,
   val codeChallenge: String?,
   val codeChallengeMethod: String?,
-  val offeredContexts: Set<String>,
+  val offeredGrants: Set<String>,
   val publicReadOffered: Boolean,
   val contextCreationOffered: Boolean,
   val service: ConsentServiceRecipient? = null,

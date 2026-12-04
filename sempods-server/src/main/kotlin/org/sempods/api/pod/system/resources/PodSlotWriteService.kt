@@ -29,7 +29,7 @@ import java.net.URI
  *
  * Layered on top of [PodFacade]'s slot methods; this service handles transport-level
  * concerns: parse JSON-LD value objects into RDF [Value]s, validate the `?context=`
- * parameter, run the `<ctx>#write` / `<root>#manage` authorization check, then evaluate the
+ * parameter, run the `<ctx>#write` / `<root>#write**` authorization check, then evaluate the
  * write's [WriteConditions] against the slot in the write context.
  *
  * [replaceSlot] and [addSlotValue] first refuse a subject under the pod's context namespace with

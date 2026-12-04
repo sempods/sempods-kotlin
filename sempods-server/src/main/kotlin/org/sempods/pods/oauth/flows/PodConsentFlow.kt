@@ -168,11 +168,7 @@ class PodConsentFlow @Inject internal constructor(
 
     val isOwner = podGrantsFacade.isPodOwner(pod, identity.allUris)
 
-    val rawSubmitted = form.scopes
-      ?.map { it.trim() }
-      ?.filter { it.isNotBlank() }
-      ?.toSet()
-      ?: emptySet()
+    val rawSubmitted = ConsentSelection.postedScopes(form.scopes)
 
     // ── A privileged feature scope is the whole of its own screen ─────────
     // What was put to the person came from the transaction rather than from the form: it is the
@@ -211,12 +207,12 @@ class PodConsentFlow @Inject internal constructor(
     // ── The grant selection, which every consent dialog shares ────────────
     val offer = transaction.binding
       // Creation asks the owner question again: the screen offered it to whoever owned the pod then.
-      ?.let { ConsentSelection.Offer(it.offeredContexts, it.publicReadOffered, it.contextCreationOffered && isOwner) }
+      ?.let { ConsentSelection.Offer(it.offeredGrants, it.publicReadOffered, it.contextCreationOffered && isOwner) }
       // A screen an older node rendered bound no rows (`ConsentTransactionStore`, rollout): what it
       // posts is taken as offered, [ConsentSelection.apply] still drops what the person cannot
       // delegate, and only an owner creates contexts.
       ?: ConsentSelection.Offer(
-        contexts = rawSubmitted.mapTo(mutableSetOf()) { it.substringBeforeLast('#') },
+        grants = rawSubmitted,
         publicRead = true,
         contextCreation = isOwner,
       )

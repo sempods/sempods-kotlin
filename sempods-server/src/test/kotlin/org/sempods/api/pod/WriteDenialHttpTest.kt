@@ -143,15 +143,16 @@ class WriteDenialHttpTest : SempodsIntegrationTest() {
   fun `a caller whose grant covers an absent context gets the missing-target answer`() {
     val pod = sempodsTestFactory.newPod()
     val root = register(pod, "apps/notes-${randomId()}")
-    val manager = mintScopedToken(pod.name, listOf("$root#manage"), webId = "https://id.test/${randomId()}")
+    // `write**` to write there, `manage` to create the context: `manage` alone reaches no data.
+    val manager = mintScopedToken(pod.name, listOf("$root#write**", "$root#manage"), webId = "https://id.test/${randomId()}")
     val target = URI("$root/new-${randomId()}")
     val direct = sempodsUriBuilder.buildContext(pod.name, "tests/granted-${randomId()}")
     val directToken = mintScopedToken(pod.name, listOf("$direct#read", "$direct#write"), webId = "https://id.test/${randomId()}")
     val mediaId = mediaIdOf(upload(pod, root, manager))
     val cases = writes(pod, mediaId)
 
-    // Neither context is registered: `root#manage` covers the one by the slash rule, and a grant
-    // names the other directly.
+    // Neither context is registered: `root#write**` reaches the one by the slash rule, and a grant
+    // names the other directly (`SPS-GRANT-033`).
     for ((context, token) in listOf(target to manager, direct to directToken)) {
       cases.forEach { (name, request) ->
         val answer = request(context).bearer(token).execute()

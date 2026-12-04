@@ -115,7 +115,7 @@ class AdminServiceClientProvisionHttpTest : SempodsIntegrationTest() {
     assertFalse(podAccess.publicContextsOf(pod.name).contains(root), "root context must be private")
 
     val registration = assertNotNull(podServiceClientStore.find(pod.podId(), CLIENT_ID), "registration missing")
-    assertEquals(setOf("$root#manage"), registration.scopes)
+    assertEquals(setOf("$root#write**", "$root#manage"), registration.scopes, "data in its area, and its sub-contexts to create")
     assertEquals(registration.id.value, provisioned.registrationId)
 
     val secret = assertNotNull(provisioned.secret, "the minted secret must be returned once")
@@ -394,7 +394,7 @@ class AdminServiceClientProvisionHttpTest : SempodsIntegrationTest() {
 
     // And it is exactly what the granted scope is anchored to.
     assertEquals(
-      setOf("$expectedRoot#manage"),
+      setOf("$expectedRoot#write**", "$expectedRoot#manage"),
       assertNotNull(podServiceClientStore.find(pod.podId(), CLIENT_ID)).scopes,
     )
   }
@@ -404,7 +404,7 @@ class AdminServiceClientProvisionHttpTest : SempodsIntegrationTest() {
     // `scopes` is state (what the registration has), `contextRoot` names the sandbox. They agree
     // only until the owner changes the grants, so the response must not derive one from the other.
     val pod = sempodsTestFactory.newPod()
-    val expectedScopes = setOf("${rootContext(pod)}#manage")
+    val expectedScopes = setOf("${rootContext(pod)}#write**", "${rootContext(pod)}#manage")
 
     listOf(provisioned(pod.name), provisioned(pod.name)).forEach { provisioned ->
       assertEquals(expectedScopes, provisioned.scopes)

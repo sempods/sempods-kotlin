@@ -19,10 +19,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Docker-free unit test of the consolidated slash-delimited `<root>#manage` semantics
- * (`SPS-GRANT-007` (sempods-spec)). Covers manage-root coverage and
- * manage-cascade expansion, including the sibling-prefix isolation rule that a raw
- * `startsWith` would violate (`tasks#manage` must not reach `tasks-private`).
+ * Docker-free unit test of slash-delimited reach (`SPS-GRANT-007` (sempods-spec)): what a subtree
+ * grant writes and administers, and how it expands over the registered contexts, including the
+ * sibling-prefix isolation rule that a raw `startsWith` would violate (`tasks#write**` must not reach
+ * `tasks-private`).
  */
 class PodContextPermissionResolverTest {
 
@@ -44,81 +44,116 @@ class PodContextPermissionResolverTest {
     }
   }
 
-  // --- isCoveredByManageScope -------------------------------------------------------------
+  // --- writesContext and managesContext ---------------------------------------------------
 
   @Test
-  fun `manage root covers itself and slash-delimited descendants`() {
-    val scopes = setOf("${ctx("tasks")}#manage")
-    assertTrue(resolver.isCoveredByManageScope(scopes, podBaseUrl, URI(ctx("tasks"))))
-    assertTrue(resolver.isCoveredByManageScope(scopes, podBaseUrl, URI(ctx("tasks/today"))))
+  fun `write** writes its anchor and slash-delimited descendants, and administers nothing`() {
+    val scopes = setOf("${ctx("tasks")}#write**")
+    assertTrue(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertTrue(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks/today"))))
+    assertFalse(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
   }
 
   @Test
-  fun `a manage root above the namespace covers nothing, even if it reached the store`() {
-    // The end-to-end half of the validator rule: coverage is decided by routing every scope string
+  fun `manage administers its anchor and descendants, and writes nothing`() {
+    val scopes = setOf("${ctx("tasks")}#manage")
+    assertTrue(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertTrue(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks/today"))))
+    assertFalse(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))), "manage reaches no data")
+  }
+
+  @Test
+  fun `a plain write reaches its own context and no child of it`() {
+    val scopes = setOf("${ctx("tasks")}#write")
+    assertTrue(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertFalse(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks/today"))))
+    assertFalse(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertFalse(resolver.managesContext(emptySet(), podBaseUrl, URI(ctx("tasks"))))
+  }
+
+  @Test
+  fun `manage on the context namespace administers every context, and nothing above it reaches anything`() {
+    val namespace = "${podBaseUrl.trimEnd('/')}/_system/contexts"
+    assertTrue(resolver.managesContext(setOf("$namespace#manage"), podBaseUrl, URI("$namespace/notes")))
+    assertTrue(resolver.managesContext(setOf("$namespace#manage"), podBaseUrl, URI(ctx("tasks"))), "an older shape too")
+    // The end-to-end half of the validator rule: reach is decided by routing every scope string
     // through `PodScopeValidator`, so a wildcard that somehow got persisted — an older row, a hand
     // edit — still cannot act. The rule is enforced where it is read, not only where it is written.
-    for (root in listOf(
-      "${podBaseUrl.trimEnd('/')}/_system/contexts",
-      "${podBaseUrl.trimEnd('/')}/_system",
-      podBaseUrl.trimEnd('/'),
-    )) {
-      assertFalse(
-        resolver.isCoveredByManageScope(setOf("$root#manage"), podBaseUrl, URI(ctx("tasks"))),
-        "'$root#manage' must not cover an ordinary context",
-      )
+    assertFalse(resolver.writesContext(setOf("$namespace#write**"), podBaseUrl, URI(ctx("tasks"))))
+    for (root in listOf("${podBaseUrl.trimEnd('/')}/_system", podBaseUrl.trimEnd('/'))) {
+      for (permission in listOf("manage", "write**")) {
+        assertFalse(
+          resolver.managesContext(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))) ||
+            resolver.writesContext(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))),
+          "'$root#$permission' must not reach an ordinary context",
+        )
+      }
     }
   }
 
   @Test
-  fun `manage root does not cross sibling-prefix boundary`() {
-    val scopes = setOf("${ctx("tasks")}#manage")
-    assertFalse(resolver.isCoveredByManageScope(scopes, podBaseUrl, URI(ctx("tasks-private"))))
+  fun `a subtree grant does not cross a sibling-prefix boundary`() {
+    assertFalse(resolver.writesContext(setOf("${ctx("tasks")}#write**"), podBaseUrl, URI(ctx("tasks-private"))))
+    assertFalse(resolver.managesContext(setOf("${ctx("tasks")}#manage"), podBaseUrl, URI(ctx("tasks-private"))))
   }
 
-  @Test
-  fun `write or read scope does not grant manage coverage`() {
-    assertFalse(
-      resolver.isCoveredByManageScope(setOf("${ctx("tasks")}#write"), podBaseUrl, URI(ctx("tasks")))
-    )
-    assertFalse(
-      resolver.isCoveredByManageScope(setOf("${ctx("tasks")}#read"), podBaseUrl, URI(ctx("tasks")))
-    )
-    assertFalse(resolver.isCoveredByManageScope(emptySet(), podBaseUrl, URI(ctx("tasks"))))
-  }
-
-  // --- expandManageCascade ----------------------------------------------------------------
+  // --- expandSubtrees ---------------------------------------------------------------------
 
   @Test
-  fun `no manage scope returns input unchanged without a DAO round-trip`() {
+  fun `no subtree grant returns input unchanged without a DAO round-trip`() {
     val scopes = setOf("${ctx("tasks")}#write", "public-read")
-    val result = resolver.expandManageCascade(scopes, podId, podBaseUrl)
-    assertTrue(result == scopes)
+    val result = resolver.expandSubtrees(scopes, podId, podBaseUrl)
+    assertEquals(scopes, result)
     verify(exactly = 0) { contextsDao.fetchByPod(any()) }
   }
 
   @Test
-  fun `manage scope expands to registered descendants across all permissions`() {
-    registered("tasks", "tasks/today", "tasks-private")
-    val result = resolver.expandManageCascade(setOf("${ctx("tasks")}#manage"), podId, podBaseUrl)
+  fun `each subtree grant expands over the registered descendants to what it allows`() {
+    registered("tasks", "tasks/today", "tasks-private", "notes", "notes/work", "archive", "archive/2025")
+    val result = resolver.expandSubtrees(
+      setOf("${ctx("tasks")}#write**", "${ctx("notes")}#manage", "${ctx("archive")}#read**"),
+      podId,
+      podBaseUrl,
+    )
 
-    for (perm in listOf("read", "write", "manage")) {
-      assertTrue("${ctx("tasks")}#$perm" in result, "expected tasks#$perm")
-      assertTrue("${ctx("tasks/today")}#$perm" in result, "expected tasks/today#$perm")
-      // sibling-prefix context must NOT be expanded
-      assertFalse("${ctx("tasks-private")}#$perm" in result, "tasks-private must stay out")
+    for (path in listOf("tasks", "tasks/today")) {
+      assertTrue("${ctx(path)}#read" in result && "${ctx(path)}#write" in result, "write** reads and writes $path")
+      assertFalse("${ctx(path)}#manage" in result, "write** administers nothing")
     }
+    for (path in listOf("notes", "notes/work")) {
+      assertTrue("${ctx(path)}#manage" in result)
+      assertFalse("${ctx(path)}#read" in result || "${ctx(path)}#write" in result, "manage reaches no data on $path")
+    }
+    assertTrue("${ctx("archive/2025")}#read" in result)
+    assertFalse("${ctx("archive/2025")}#write" in result)
+    assertTrue(result.none { it.startsWith(ctx("tasks-private")) }, "tasks-private must stay out")
   }
 
   @Test
-  fun `manage scope without matching registered contexts returns input unchanged`() {
+  fun `a subtree grant without matching registered contexts returns input unchanged`() {
     registered("notes", "notes/pinned")
-    val scopes = setOf("${ctx("tasks")}#manage")
-    val result = resolver.expandManageCascade(scopes, podId, podBaseUrl)
-    assertTrue(result == scopes)
+    val scopes = setOf("${ctx("tasks")}#write**")
+    assertEquals(scopes, resolver.expandSubtrees(scopes, podId, podBaseUrl))
   }
 
   // --- describeEffectivePermissions ------------------------------------------------------
+
+  @Test
+  fun `readable, writable and manageable are reported independently`() {
+    registered("notes", "notes/work", "diary")
+    val raw = setOf("${ctx("notes")}#manage", "${ctx("diary")}#read")
+    val effective = resolver.describeEffectivePermissions(
+      effectiveScopes = resolver.expandSubtrees(raw, podId, podBaseUrl),
+      rawScopes = raw,
+      visibleContexts = setOf(URI(ctx("diary"))),
+      podBaseUrl = podBaseUrl,
+    )
+
+    assertEquals(listOf(ctx("diary"), ctx("notes"), ctx("notes/work")), effective.byContext.keys.toList())
+    assertEquals(ContextPermissionEntry(ctx("notes/work"), listOf("manage"), ContextPermissionSource.MANAGE), effective.byContext[ctx("notes/work")])
+    assertEquals(ContextPermissionEntry(ctx("diary"), listOf("read"), ContextPermissionSource.GRANT), effective.byContext[ctx("diary")])
+    assertEquals(emptyList(), effective.writableContexts)
+  }
 
   @Test
   fun `the owner's registry authority is reported as manage alone`() {

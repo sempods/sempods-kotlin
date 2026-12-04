@@ -3285,16 +3285,16 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, page.statusCode, "the owner must get the consent dialog")
     val html = page.responseBody
 
-    // The permission checkboxes of a pending context carry the relative path, so the pod URL must
+    // The permission controls of a pending context carry the relative path, so the pod URL must
     // not appear in the value the template ships — nor in the JS that fills it in.
     val scriptBody = html.substringAfter("window.addContext").substringBefore("</script>")
     assertTrue(
-      scriptBody.contains("""cb.value = value + '#'"""),
+      scriptBody.contains("""return value + '#' + perm"""),
       "the form must post `<relative-path>#<permission>`; the server is the only IRI builder:\n$scriptBody",
     )
     assertTrue(
       html.contains("""name="new_context_scope""""),
-      "a pending context's checkboxes must post under their own field name:\n$html",
+      "a pending context's controls must post under their own field name:\n$html",
     )
 
     // Now submit exactly what that produces for the input `public/tasks`.
@@ -3328,9 +3328,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       webIds = listOf(ownerWebId),
     )
     assertEquals(
-      setOf("$expected#read", "$expected#write"),
-      grants,
-      "the ticked permissions must be persisted against the IRI the context actually got",
+      setOf("$expected#write"),
+      grants.toSet(),
+      "the chosen permission must be persisted against the IRI the context actually got; `write` reads too",
     )
   }
 
@@ -3367,6 +3367,30 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       contexts.none { it.contextUri.endsWith("apps/claimed") },
       "an owner must not claim a type root through the consent dialog: ${contexts.map { it.contextUri }}",
     )
+  }
+
+  @Test
+  fun `the manage box says that it lets the app delete the context itself`() {
+    // `manage` on a context removes that context too (`PodContextLifecycleRoutes.remove`), not only
+    // what is below it. A box that named sub-contexts alone would undersell what the person approves.
+    val ownerUser = sempodsTestFactory.newOwner()
+    val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
+    val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
+    createContextViaDao(checkNotNull(pod.id), pod.name, "public/tasks")
+
+    val page = http.prepareGet(authorizeUrl(pod.name))
+      .addQueryParam("response_type", "code")
+      .addQueryParam("client_id", testClientId)
+      .addQueryParam("redirect_uri", testRedirectUri)
+      .addQueryParam("state", "manage-label")
+      .executeSignedInAs(ownerWebId)
+    assertEquals(200, page.statusCode)
+    val html = page.responseBody
+
+    val existingRow = html.substringAfter("""value="${contextUri(pod.name, "public/tasks")}#manage"""").substringBefore("</label>")
+    assertTrue(existingRow.contains("delete this context"), "the existing context's box:\n$existingRow")
+    val newContextRow = html.substringAfter("""data-perms="manage"""").substringBefore("</label>")
+    assertTrue(newContextRow.contains("delete this context"), "a new context's box:\n$newContextRow")
   }
 
   @Test
@@ -3529,13 +3553,10 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       appId = testClientId,
       webIds = listOf(ownerWebId),
     )
-    assertTrue(
-      savedGrants.contains("$newContextUri#read"),
-      "read grant for new context should be persisted, got: $savedGrants",
-    )
-    assertTrue(
-      savedGrants.contains("$newContextUri#write"),
-      "write grant for new context should be persisted, got: $savedGrants",
+    assertEquals(
+      setOf("$newContextUri#write"),
+      savedGrants.toSet(),
+      "the write grant for the new context is persisted, and reads too",
     )
   }
 
@@ -3582,16 +3603,13 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       appId = dynClientId,
       webIds = listOf(ownerWebId),
     )
-    assertTrue(
-      savedGrants.contains("$newContextUri#read"),
-      "read grant for new context should be persisted, got: $savedGrants",
-    )
-    assertTrue(
-      savedGrants.contains("$newContextUri#write"),
-      "write grant for new context should be persisted, got: $savedGrants",
+    assertEquals(
+      setOf("$newContextUri#write"),
+      savedGrants.toSet(),
+      "the write grant for the new context is persisted, and reads too",
     )
 
-    // Re-authorize: consent UI should pre-check read+write for the new context.
+    // Re-authorize: the consent UI selects read and write for the new context.
     val reAuthResponse = http.prepareGet(authorizeUrl(pod.name))
       .addQueryParam("response_type", "code")
       .addQueryParam("client_id", dynClientId)
@@ -3602,15 +3620,10 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .executeSignedInAs(ownerWebId)
     assertEquals(200, reAuthResponse.statusCode)
     val body = reAuthResponse.responseBody
-    val readCheckedFragment = """value="$newContextUri#read" checked"""
-    val writeCheckedFragment = """value="$newContextUri#write" checked"""
+    val selected = Regex("""<option value="${Regex.escape("$newContextUri#write")}"[^>]*\sselected\b""")
     assertTrue(
-      body.contains(readCheckedFragment),
-      "consent UI should pre-check read for new context, but no '$readCheckedFragment' in body",
-    )
-    assertTrue(
-      body.contains(writeCheckedFragment),
-      "consent UI should pre-check write for new context, but no '$writeCheckedFragment' in body",
+      selected.containsMatchIn(body),
+      "consent UI should select read and write for the new context, but the body has no such option",
     )
   }
 

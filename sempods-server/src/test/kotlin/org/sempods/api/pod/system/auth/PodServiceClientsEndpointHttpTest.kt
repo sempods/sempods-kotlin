@@ -301,18 +301,35 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a replace refuses public-read, OIDC scopes, a manage root at or above the namespace, and unknown contexts`() {
+  fun `a replace refuses public-read, OIDC scopes, a manage root above the namespace, and unknown contexts`() {
     val owned = ownedPod()
     owned.context("notes")
     val manager = approveManagement(owned)
     val clientId = registeredClientId(owned, manager)
     val namespace = "${podBase(owned)}/_system/contexts"
 
-    for (scope in listOf(PUBLIC_READ_SCOPE, "openid", "offline_access", "$namespace#manage", "${podBase(owned)}#manage", "$namespace/absent#read")) {
+    for (scope in listOf(PUBLIC_READ_SCOPE, "openid", "offline_access", "${podBase(owned)}#manage", "$namespace/absent#read")) {
       val refused = replaceGrants(owned, manager, clientId, """["$namespace/notes#read", "$scope"]""", ifMatch = "\"0\"")
       assertEquals(400, refused.statusCode, "$scope: ${refused.responseBody}")
     }
     assertEquals("", read(owned, manager, clientId).body["scope"])
+  }
+
+  @Test
+  fun `a replace keeps manage on every context, which the service consent gives too`() {
+    // `SPS-GRANT-011`: the namespace is no registered context, and takes `manage`. A console that
+    // reads a registration holding it and sends its grants back changed is not refused for it.
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val manager = approveManagement(owned)
+    val clientId = registeredClientId(owned, manager)
+    val everyContext = "${podBase(owned)}/_system/contexts#manage"
+    assertEquals(200, replaceGrants(owned, manager, clientId, """["$everyContext"]""", ifMatch = "\"0\"").statusCode)
+
+    val changed = replaceGrants(owned, manager, clientId, """["$everyContext", "$notes#read"]""", ifMatch = "\"1\"")
+
+    assertEquals(200, changed.statusCode, changed.responseBody)
+    assertEquals(setOf(everyContext, "$notes#read"), (read(owned, manager, clientId).body["scope"] as String).split(' ').toSet())
   }
 
   @Test

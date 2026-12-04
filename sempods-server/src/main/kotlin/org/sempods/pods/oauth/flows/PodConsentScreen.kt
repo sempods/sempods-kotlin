@@ -53,27 +53,49 @@ internal data class PodConsentScreen(
 )
 
 /**
- * One context in the dialog, with the three permissions it can carry.
+ * One context in the dialog: a choice of data access on it, and a separate box for `manage`, which
+ * reads and writes nothing.
  *
- * **The property names are the template's.** `templates/consent.html` reads `ctx.uri`,
- * `ctx.relativePath`, `ctx.readGranted`, `ctx.writeGranted`, `ctx.manageGranted` and
- * `ctx.managedVia` by reflection, so renaming one here fails at render time and not at compile time.
+ * **The property names are the template's.** `templates/grant-selection.html` reads `ctx.uri`,
+ * `ctx.relativePath`, `ctx.options`, `ctx.noAccess`, `ctx.manageOffered`, `ctx.manageGranted`,
+ * `ctx.reachedVia` and `ctx.wholePod` by reflection, so renaming one here fails at render time and
+ * not at compile time.
  *
- * @param managedVia the relative path of a context this app already holds `#manage` on and this
- *   row lies below, `null` otherwise. Shown as a note without a box: the grant it describes is
- *   the root's.
+ * @param options the choices of data access this row offers, beside no access; empty where it
+ *   offers none, as on the context namespace's row.
+ * @param manageOffered whether the row has a `manage` box, and [manageGranted] whether it is ticked.
+ * @param reachedVia the relative path of an ancestor this recipient holds a subtree grant on, or
+ *   `every context` for the context namespace; `null` otherwise. Shown as a note without a control:
+ *   the grant it describes is the ancestor's.
+ * @param wholePod whether this is the row of the context namespace, whose `manage` reaches every
+ *   context of the pod.
  */
 internal data class PodConsentContext(
   val uri: String,
   val relativePath: String,
   val label: String,
-  val readGranted: Boolean,
-  val writeGranted: Boolean,
+  val options: List<GrantOption>,
+  val manageOffered: Boolean,
   val manageGranted: Boolean,
-  val managedVia: String? = null,
+  val reachedVia: String? = null,
+  val wholePod: Boolean = false,
 ) {
+
+  /** Whether no choice of data access is preset: the recipient holds none anchored here. */
+  val noAccess: Boolean get() = options.none { it.selected }
+
+  /** Every grant this row can post: those of each choice of data access, and `manage` where it has the box. */
+  val offeredGrants: Set<String>
+    get() = ConsentSelection.postedScopes(options.map { it.value }) + listOfNotNull("$uri#manage".takeIf { manageOffered })
+
   companion object {
     /** [uri]'s path after the pod name segment: `…/alice/public/tasks` is `public/tasks`. */
     fun relativePathOf(uri: String): String = (URI(uri).path?.trimStart('/') ?: uri).let { it.substringAfter('/', it) }
   }
 }
+
+/**
+ * One choice of data access on a row: [value] is what it posts, one grant or two separated by a
+ * space ([DataChoice]), and [selected] whether the recipient holds exactly that now.
+ */
+internal data class GrantOption(val value: String, val label: String, val selected: Boolean)

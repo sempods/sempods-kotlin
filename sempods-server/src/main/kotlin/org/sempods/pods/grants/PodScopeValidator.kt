@@ -1,6 +1,5 @@
 package org.sempods.pods.grants
 
-import org.sempods.commons.net.SempodsPodRoutes
 import java.net.URI
 
 /**
@@ -38,7 +37,7 @@ const val SERVICE_CLIENTS_MANAGE_SCOPE = "service-clients:manage"
  * owner's own authority over the registry (`SPS-CTX-019`), handed to one program for one hour.
  *
  * Without it a bearer is an application whatever its `sub` names, and creates or deletes only what
- * a `#manage` grant covers (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
+ * a `manage` grant reaches (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
  * context must not delete the rest of the pod because the person behind its token owns it. The
  * second of [PodScopeValidator.privilegedFeatureScopes]; it reaches no data.
  */
@@ -106,25 +105,28 @@ class PodScopeValidator {
       return ScopeValidationResult.Invalid("context URI must be absolute")
     }
 
-    val podBase = podBaseUrl.trimEnd('/') + "/"
-    if (!contextUri.startsWith(podBase)) {
-      return ScopeValidationResult.Invalid("context URI must be inside pod base '$podBase'")
+    val reach = GrantReach(podBaseUrl)
+    if (!contextUri.startsWith(reach.podBase)) {
+      return ScopeValidationResult.Invalid("context URI must be inside pod base '${reach.podBase}'")
     }
-    // `covers()` reads a scope's context URI as a subtree root (`uri == root ||
-    // uri.startsWith("$root/")`), so anything the context namespace sits *below* matches every
-    // context on the pod at once. `<pod>#manage` was already refused by the check above;
-    // `<pod>/_system#manage` and `<pod>/_system/contexts#manage` were not, and
-    // `sempods-server/docs/auth/service-clients.md` promises a service client is confined to a subtree.
+    // A subtree grant reaches every context below its anchor ([GrantReach]), so an ancestor of the
+    // context namespace would reach every context on the pod. The namespace itself is the one anchor
+    // above a context, and only for `manage`, which reads and writes nothing (`SPS-GRANT-005`,
+    // `SPS-GRANT-006`): `{pod}/_system/contexts#read**` would read the whole pod. Everything above
+    // it — `{pod}/_system`, the pod — anchors nothing.
     //
-    // Stated as "no ancestor of the namespace" rather than "must be under the namespace": the
-    // second would also retire the older context shapes `ContextPathRules` records, which is a
-    // different rule with a different blast radius. This one closes the wildcard completely and
-    // narrows nothing else.
-    val namespaceRoot = podBase + SempodsPodRoutes.CONTEXT_PATH_PREFIX.trimEnd('/')
-    val candidate = contextUri.trimEnd('/')
-    if (namespaceRoot == candidate || namespaceRoot.startsWith("$candidate/")) {
+    // Stated as "no ancestor of the namespace" rather than "must be under it": the second would
+    // also retire the older context shapes `ContextPathRules` records, which is a different rule with
+    // a different blast radius.
+    if (contextUri == reach.namespace) {
+      if (permission != ScopePermission.manage) {
+        return ScopeValidationResult.Invalid(
+          "the context namespace '${reach.namespace}' takes 'manage' only, which reaches no data",
+        )
+      }
+    } else if (reach.isAtOrAboveNamespace(contextUri)) {
       return ScopeValidationResult.Invalid(
-        "'$contextUri' is at or above the context namespace '$namespaceRoot', so it is not a context",
+        "'$contextUri' is at or above the context namespace '${reach.namespace}', so it is not a context",
       )
     }
 
@@ -203,14 +205,50 @@ sealed interface ScopeValidationResult {
   data class Invalid(val reason: String) : ScopeValidationResult
 }
 
-enum class ScopePermission(val value: String) {
-  read("read"),
-  write("write"),
-  manage("manage"),
+/**
+ * The five permissions a grant names (`SPS-GRANT-006`), with what each allows within its reach and
+ * how far that reaches (sempods-spec `spec/core/grants.md` §2). `**` is part of the permission, never
+ * a wildcard. [GrantReach] is where the reach and the intersection are computed.
+ *
+ * `manage` administers: the grants anchored within its reach, and creating and deleting contexts
+ * there. It reads and writes nothing (`SPS-GRANT-009`).
+ */
+enum class ScopePermission(
+  val value: String,
+  /** Whether it reads the contexts it reaches. */
+  val reads: Boolean,
+  /** Whether it writes the contexts it reaches. */
+  val writes: Boolean,
+  /** Whether it administers the contexts it reaches. */
+  val administers: Boolean,
+  /** Whether it reaches the contexts below its anchor as well as the anchor. */
+  val subtree: Boolean,
+) {
+  read("read", reads = true, writes = false, administers = false, subtree = false),
+  readSubtree("read**", reads = true, writes = false, administers = false, subtree = true),
+  write("write", reads = true, writes = true, administers = false, subtree = false),
+  writeSubtree("write**", reads = true, writes = true, administers = false, subtree = true),
+  manage("manage", reads = false, writes = false, administers = true, subtree = true),
   ;
 
   companion object {
     /** The permission [value] spells, or `null` where the grant grammar has no such permission. */
     fun of(value: String): ScopePermission? = entries.firstOrNull { it.value == value }
+
+    /**
+     * The permission [grant] names after its last `#`, or `null` where it names none, such as
+     * `public-read`. Its context is not checked: what [PodScopeValidator] already accepted, such as
+     * a resolved grant set, needs only the permission read back.
+     */
+    internal fun ofGrant(grant: String): ScopePermission? = of(grant.substringAfterLast('#', missingDelimiterValue = ""))
+
+    /**
+     * The permission allowing exactly what is asked for, or `null` where none does: no permission
+     * reads or writes and also administers, and `manage` always reaches the subtree.
+     */
+    fun of(reads: Boolean, writes: Boolean, administers: Boolean, subtree: Boolean): ScopePermission? =
+      entries.firstOrNull {
+        it.reads == (reads || writes) && it.writes == writes && it.administers == administers && it.subtree == subtree
+      }
   }
 }

@@ -5,7 +5,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Request
 import org.sempods.client.SempodsExchange
-import org.sempods.client.SempodsPermission
 import org.sempods.client.SempodsResponse
 import org.sempods.client.SempodsSession
 import java.io.IOException
@@ -86,14 +85,14 @@ class SempodsPodGrants(
    * Makes [permissions] [webId]'s direct grants on [contextIri], and answers their entry as [holders]
    * lists it. A narrower set also ends what the apps acting for them no longer have behind them; a
    * wider one reaches no app until the person delegates it. A grant inherited from an ancestor's
-   * `manage` stays as it is. To withdraw them all, [withdrawPerson].
+   * subtree grant stays as it is. To withdraw them all, [withdrawPerson].
    *
    * Sending it again sets the same grants. The pod checks no version here: two consoles setting the
    * same person's grants on the same context at the same moment can leave both sets, and the next
    * set replaces them.
    */
   @Throws(IOException::class)
-  fun setPerson(contextIri: String, webId: String, permissions: Set<SempodsPermission>): SempodsResponse<SempodsGrantPerson> {
+  fun setPerson(contextIri: String, webId: String, permissions: Set<SempodsGrantPermission>): SempodsResponse<SempodsGrantPerson> {
     require(permissions.isNotEmpty()) { "Name at least one permission; withdrawPerson withdraws them all." }
     val body = permissions.sortedBy { it.ordinal }.joinToString(",", """{"permissions":[""", "]}") { "\"${it.value}\"" }
     val request = session.newRequest("PUT", GRANTS, segment(contextIri, "context"), PEOPLE, segment(webId, "WebID"))

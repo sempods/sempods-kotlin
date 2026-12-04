@@ -42,9 +42,10 @@ Argument: `reauthorize: boolean` (optional, default `false`).
 ### `list_contexts`
 
 Returns the contexts (named graphs) this session can see, with the
-permission level on each. An entry with `manage` alone is the owner's
-[`contexts:manage`](../../sempods-server/docs/auth/oauth.md#managing-contexts) registry
-authority, with no read or write, and no reason to reauthorize for data.
+permission level on each. An entry with `manage` alone administers the
+context and reads or writes nothing — from a `manage` grant or the owner's
+[`contexts:manage`](../../sempods-server/docs/auth/oauth.md#managing-contexts) authority — and is
+no reason to reauthorize for data.
 The contract is:
 
 ```json
@@ -71,8 +72,8 @@ onto the shape above, so a model reads one shape whatever the pod
 answers. Permissions are resolved server-side per request from the grant
 store — they are not derived from token scopes — so the route and this
 tool always return the same effective set. Where a right comes from
-(a direct grant, a `<root>#manage` grant, or a public context) is no
-longer part of the answer.
+(a direct grant, a subtree grant such as `<root>#write**`, or a public
+context) is no longer part of the answer.
 
 Models are instructed to call this **first** before any write tool —
 `writable_contexts` is the authoritative list of valid `context_iri`
@@ -227,7 +228,7 @@ its query-parameter / body-field conventions. Same semantics either way:
 ### `create_resource` (write)
 
 Create or replace a resource inside a consented context (upsert).
-Requires `<context_iri>#write` (or `<context_root>#manage`).
+Requires `<context_iri>#write`, or `#write**` on the context or an ancestor.
 
 Arguments:
 
@@ -330,7 +331,7 @@ All property-value tools:
   `remove_property_value` and `clear_property_values` accept it, so older
   data there can be removed;
 - perform no CURIE or prefix expansion;
-- use the same `<context>#write` / `<root>#manage` authorization rule as
+- use the same `<context>#write` / `<root>#write**` authorization rule as
   resource writes;
 - map onto `/{pod}/_system/resources/{b64url(subject)}/...` HTTP
   operations internally. MCP callers pass IRIs, not base64url path
@@ -626,7 +627,7 @@ the rejected keyword.
 - [`endpoint.md`](endpoint.md) — JSON-RPC envelope, methods, error codes.
 - [`authentication.md`](authentication.md) — bearer / anonymous / `authorize` tool.
 - [`spec/core/grants.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md) — context model
-  and `manage` slash-delimited rule.
+  and the slash-delimited reach of subtree grants.
 - Tests:
   [`McpEndpointHttpTest`](../../sempods-server/src/test/kotlin/org/sempods/api/pod/system/mcp/McpEndpointHttpTest.kt)
   exercises the happy path for every tool plus the sandbox parity, the

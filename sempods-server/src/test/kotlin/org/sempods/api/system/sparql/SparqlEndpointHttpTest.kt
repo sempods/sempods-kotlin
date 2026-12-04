@@ -270,9 +270,9 @@ class SparqlEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `SPARQL CONSTRUCT with manage root token should see slash-delimited descendant contexts`() = withSetup {
+  fun `SPARQL CONSTRUCT with read** on a root sees slash-delimited descendant contexts`() = withSetup {
     // The SPARQL sandbox builds its FROM/FROM NAMED set from `restrictedContexts`. A
-    // manage-root token has to expand to descendants there too, or the sandbox masks
+    // subtree grant has to expand to descendants there too, or the sandbox masks
     // graphs the same token can legitimately write to. Sibling-prefix contexts must
     // stay outside.
     val pod = sempodsTestFactory.newPod()
@@ -309,9 +309,9 @@ class SparqlEndpointHttpTest : SempodsIntegrationTest() {
       name = "sibling-event-${TestUtil.randomId()}",
     )
 
-    val manageRootToken = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#read**"))
 
-    val model = podAs(pod.name, bearer = manageRootToken).sparql().quads("CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }")
+    val model = podAs(pod.name, bearer = subtreeToken).sparql().quads("CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }")
 
     assertTrue(
       model.filter(childEventUri.toIri(), null, null).isNotEmpty(),
@@ -440,8 +440,8 @@ class SparqlEndpointHttpTest : SempodsIntegrationTest() {
       name = "child-event-${TestUtil.randomId()}",
     )
 
-    // manage-root token reads both the root and its slash-delimited child.
-    val token = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    // subtree grant reads both the root and its slash-delimited child.
+    val token = mintScopedToken(pod.name, listOf("${rootContextUri}#read**"))
 
     // Narrow to the child context only, via the SPARQL-1.1-protocol dataset param.
     val response = http.preparePost("${SempodsModule.config.apiBaseUrl}${pod.name}/_system/sparql/query")
@@ -483,7 +483,7 @@ class SparqlEndpointHttpTest : SempodsIntegrationTest() {
     )
 
     // Token may read only the granted context; the sibling `ungranted` is NOT covered.
-    val token = mintScopedToken(pod.name, listOf("${grantedContextUri}#manage"))
+    val token = mintScopedToken(pod.name, listOf("${grantedContextUri}#read**"))
 
     // Requesting the ungranted context via the protocol param must be silently dropped — never leaked,
     // and never a fall-through to the readable set — so the result is empty (fail-closed).
@@ -571,7 +571,7 @@ class SparqlEndpointHttpTest : SempodsIntegrationTest() {
     sempodsTestFactory.seedEvent(pod = pod.name, eventUri = rootEventUri, context = rootContextUri, name = "root-event-${TestUtil.randomId()}")
     val childEventUri = sempodsTestFactory.eventUri(podName = pod.name, eventId = TestUtil.randomId())
     sempodsTestFactory.seedEvent(pod = pod.name, eventUri = childEventUri, context = childContextUri, name = "child-event-${TestUtil.randomId()}")
-    val token = mintScopedToken(pod.name, listOf("${rootContextUri}#manage"))
+    val token = mintScopedToken(pod.name, listOf("${rootContextUri}#read**"))
 
     val sparql = podAs(pod.name, bearer = token).sparql()
     fun subjects(selection: SempodsContextSelection) =

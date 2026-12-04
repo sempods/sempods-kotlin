@@ -23,9 +23,10 @@ import java.net.URI
  *    the pod base URL, and reject an IRI [IriSyntax] refuses and out-of-namespace / fragmented
  *    URIs. Nothing here depends on whether the context exists.
  * 2. [authorizeWriteOrThrow] — match the resolved context against the caller's grants,
- *    honoring `<root>#manage` only along slash-delimited descendants so a `tasks#manage` grant
+ *    honoring `<root>#write**` only along slash-delimited descendants so a `tasks#write**` grant
  *    cannot reach the sibling `tasks-private` context; then confirm the context is registered.
- *    An ensure-absent write stops after the grant check ([requireWriteAuthorityOrThrow]).
+ *    An ensure-absent write stops after the grant check ([requireWriteAuthorityOrThrow]). `manage`
+ *    writes nothing (`SPS-GRANT-009`).
  *
  * Authority is checked before registration, so a denial does not say whether the context exists
  * (`SPS-CORE-018`). For [authorizeWriteOrThrow]:
@@ -167,14 +168,18 @@ class PodContextWriteAuthorizer @Inject constructor(
   }
 
   /**
-   * `403` unless [credentials] hold `<context>#write` on [contextUri] or a `<root>#manage` covering
-   * it, whether or not the context is registered. The whole check for an ensure-absent write, which
-   * succeeds on an unregistered context too (`SPS-MEDIA-007`).
+   * `403` unless [credentials] hold `write` on [contextUri] or `write**` on it or an ancestor, whether
+   * or not the context is registered (`SPS-GRANT-033`). The whole check for an ensure-absent write,
+   * which succeeds on an unregistered context too (`SPS-MEDIA-007`).
+   *
+   * Asked of [PodContextPermissionResolver.writesContext], the one owner of the slash-delimited rule
+   * (`SPS-GRANT-007`), which routes through the validator rather than raw string operations: a
+   * malformed `<pod-base>#write**` cannot match here even if it slipped past
+   * [org.sempods.pods.grants.GrantStorePodAuthorizer]'s sanitizing, and `tasks#write**` does not reach
+   * `tasks-private`.
    */
   fun requireWriteAuthorityOrThrow(credentials: SempodsCredentials, contextUri: URI) {
-    val writeScope = "${contextUri}#write"
-    if (credentials.oauthScopes.contains(writeScope)) return
-    if (isCoveredByManageScope(credentials, contextUri)) return
+    if (podContextPermissionResolver.writesContext(credentials.oauthScopes, "${credentials.pod.uri}/", contextUri)) return
 
     throw WebApplicationException(
       Response.status(403)
@@ -185,29 +190,12 @@ class PodContextWriteAuthorizer @Inject constructor(
   }
 
   /**
-   * Slash-delimited manage-root coverage: `true` when one of [credentials]'s `<root>#manage`
-   * scopes covers [contextUri] — the root itself or a `<root>/...` descendant.
-   *
-   * Manage on a context root authorizes the root and its slash-delimited descendants. Route
-   * through the validator instead of raw string ops: a malformed scope like `<pod-base>#manage`
-   * (pod root, not a context inside the pod) is rejected by the validator and therefore cannot
-   * match here, even if it slipped past
-   * [org.sempods.pods.grants.GrantStorePodAuthorizer]'s scope sanitizing on a code path we have
-   * yet to harden. Raw `startsWith` on the bare scope string would otherwise let it match every
-   * context under `<pod-base>`. The validator also enforces the slash-delimited boundary by
-   * construction, so `tasks#manage` still doesn't reach `tasks-private`.
-   *
-   * Load-bearing — see `SPS-GRANT-007` (sempods-spec). Thin wrapper over
-   * [PodContextPermissionResolver.isCoveredByManageScope], the single source of truth for the
-   * slash-delimited rule, shared with [org.sempods.pods.grants.GrantStorePodAuthorizer]'s
-   * read-path manage-cascade and
-   * [org.sempods.api.pod.system.contexts.PodContextLifecycleRoutes] (context PUT/DELETE), so the
-   * paths cannot drift.
+   * Whether one of [credentials]'s `manage` grants reaches [contextUri] — the context itself, an
+   * ancestor by the slash-delimited rule, or the context namespace. Context creation and deletion
+   * ([org.sempods.api.pod.system.contexts.PodContextLifecycleRoutes]) ask this; a write never does.
    */
-  fun isCoveredByManageScope(credentials: SempodsCredentials, contextUri: URI): Boolean {
-    val podBaseUrl = "${credentials.pod.uri}/"
-    return podContextPermissionResolver.isCoveredByManageScope(credentials.oauthScopes, podBaseUrl, contextUri)
-  }
+  fun managesContext(credentials: SempodsCredentials, contextUri: URI): Boolean =
+    podContextPermissionResolver.managesContext(credentials.oauthScopes, "${credentials.pod.uri}/", contextUri)
 
   /**
    * The context registry lookup both gates share. The pod's storage key is resolved from its name

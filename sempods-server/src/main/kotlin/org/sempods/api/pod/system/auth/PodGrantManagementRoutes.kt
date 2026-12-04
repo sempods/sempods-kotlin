@@ -16,6 +16,7 @@ import org.sempods.pods.grants.AppHolder
 import org.sempods.pods.grants.PersonHolder
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.GRANTS_MANAGE_SCOPE
+import org.sempods.pods.grants.HolderCounts
 import org.sempods.pods.grants.PodContextPermissionResolver
 import org.sempods.pods.grants.ReachingGrant
 import org.sempods.pods.grants.SempodsCredentials
@@ -47,13 +48,19 @@ class PodGrantManagementRoutes @Inject internal constructor(
   private val resolver: PodContextPermissionResolver,
 ) {
 
-  /** How many people, owner's apps and services reach each registered context. */
+  /**
+   * How many people, owner's apps and services reach each registered context's data, and in
+   * `managers` how many only manage it.
+   */
   fun counts(pod: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.counts(p, caller) }) { counts ->
       ok(mapOf("contexts" to counts.map {
-        linkedMapOf("context_iri" to it.contextUri, "people" to it.people, "apps" to it.ownerApps, "services" to it.services)
+        linkedMapOf<String, Any>("context_iri" to it.contextUri) + holderCounts(it.data) + ("managers" to holderCounts(it.managers))
       }))
     }
+
+  private fun holderCounts(counts: HolderCounts): Map<String, Int> =
+    linkedMapOf("people" to counts.people, "apps" to counts.ownerApps, "services" to counts.services)
 
   /** Who holds grants reaching one context, grouped. */
   fun holders(
@@ -79,7 +86,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
   }
 
   /**
-   * Makes the permissions in [body], `{"permissions": ["read", "write"]}`, the person's direct grants
+   * Makes the permissions in [body], `{"permissions": ["write", "read**"]}`, the person's direct grants
    * on the context, and answers their entry as [holders] does. `400` for a body that names none or
    * another, and for a WebID that is not an absolute `http` or `https` IRI.
    */
@@ -96,7 +103,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
     val subject = decode(webId, "WebID").takeIf(::isWebId)
       ?: return error(400, "the WebID segment is not an absolute http or https IRI")
     val permissions = permissionsOf(body)
-      ?: return error(400, """the body is {"permissions": [...]} naming one or more of read, write and manage""")
+      ?: return error(400, """the body is {"permissions": [...]} naming one or more of read, read**, write, write** and manage""")
     return answer(podDbo, management.setPerson(bearerRoutes.hosted(podDbo), caller, contextUri, subject, permissions)) {
       val after = permissions.mapTo(mutableSetOf()) { permission -> "$contextUri#${permission.value}" }
       ServiceRequestAudit.change(requestContext, AuditedGrantChange(subject, contextUri, it.before, after))
@@ -190,10 +197,11 @@ class PodGrantManagementRoutes @Inject internal constructor(
   private fun refused(refusal: PodGrantManagementResult.Refused): Response = when (refusal.reason) {
     PodGrantManagementRefusal.UNKNOWN_CONTEXT -> error(404, "no context is registered at this IRI on this pod")
     PodGrantManagementRefusal.OWNER -> error(400, "this WebID owns the pod, which holds every permission on it already")
+    PodGrantManagementRefusal.NAMESPACE -> error(400, "the context namespace takes manage alone: manage on every context")
     PodGrantManagementRefusal.NOT_HELD -> error(404, "this holder holds no grant reaching this context")
     PodGrantManagementRefusal.INHERITED -> Response.status(409)
       .entity(linkedMapOf(
-        "error_description" to "this grant reaches the context from an ancestor's #manage grant; withdraw it there",
+        "error_description" to "this grant reaches the context from an ancestor's subtree grant; withdraw it there",
         "inherited_from" to refusal.inheritedFrom,
       ))
       .type(MediaType.APPLICATION_JSON)
@@ -218,7 +226,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
 
   /** What the holder can do on the context, in the form the context catalogue reports it. */
   private fun permissions(grants: List<ReachingGrant>): List<String> =
-    if (grants.isEmpty()) emptyList() else resolver.collapse(grants.mapTo(mutableSetOf()) { it.permission })
+    resolver.collapse(grants.mapTo(mutableSetOf()) { it.permission })
 
   private fun grants(grants: List<ReachingGrant>): List<Map<String, Any?>> =
     grants.map { linkedMapOf("permission" to it.permission.value, "inherited_from" to it.inheritedFrom) }
@@ -241,7 +249,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
     false
   }
 
-  /** The permissions in `{"permissions": [...]}`, one or more of read, write and manage; `null` for any other body. */
+  /** The permissions in `{"permissions": [...]}`, one or more of the five; `null` for any other body. */
   private fun permissionsOf(body: String?): Set<ScopePermission>? {
     val raw = body?.takeIf { it.isNotBlank() } ?: return null
     val node = try {

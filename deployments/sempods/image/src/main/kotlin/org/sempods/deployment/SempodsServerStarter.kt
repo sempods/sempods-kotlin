@@ -29,22 +29,26 @@ object SempodsServerStarter {
 
     LoggingInitializer.initialize()
 
-    val injector = LoggingCtx.withLabels("phase" to "initialize") {
+    val server = LoggingCtx.withLabels("phase" to "initialize") {
       logger.info { "Starting sempods pod server" }
 
       logger.info { "Initialize Guice..." }
-      val injector = try {
+      try {
         // The optional modules are installed here, because `SempodsModule` cannot name them:
         // the media store a deployment selects may live in a sibling module (`SempodsMediaModule`),
         // and context creation and deletion (`ContextManagementModule`) and the owner's grant
         // administration (`PodManagementModule`) are one each. The composition is
         // the only place that holds them all, so it is the only place that can choose.
-        Guice.createInjector(
+        val injector = Guice.createInjector(
           SempodsModule(),
           SempodsMediaModule,
           ContextManagementModule,
           PodManagementModule,
         )
+        logger.info { "Initialized Guice" }
+        // Inside the same exit: providing the `Server` builds the endpoints and the DAOs behind
+        // them, and a DAO whose index the stored data refuses fails here.
+        injector.getInstance(Server::class.java)
       } catch (e: Throwable) {
         // Exit rather than let the exception escape `main` — see `BackendStarter` for the failure
         // this prevents: a non-daemon thread keeping the JVM alive after a failed start, so the
@@ -52,13 +56,9 @@ object SempodsServerStarter {
         logger.error(e) { "Startup failed — exiting so the restart policy can retry" }
         exitProcess(1)
       }
-      logger.info { "Initialized Guice" }
-
-      return@withLabels injector
     }
 
     // TODO: lifecycle management
-    val server = injector.getInstance(Server::class.java)
     try {
       logger.info { "Starting Jetty Server..." }
       server.join()

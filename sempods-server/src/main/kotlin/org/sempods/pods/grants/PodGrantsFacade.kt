@@ -2,7 +2,6 @@ package org.sempods.pods.grants
 
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
-import java.net.URI
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
@@ -30,11 +29,11 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
  *
  * ## The two levels, and why they can drift
  *
- * `SPS-GRANT-013` (sempods-spec) defines authorization as a
- * two-level intersection:
+ * `SPS-GRANT-013` (sempods-spec) defines authorization as an intersection, taken per permission
+ * and over reach (`SPS-GRANT-028`, [GrantReach]):
  *
  * ```
- * granted = requested ∩ user_grants
+ * granted = selected ∩ user_grants
  * ```
  *
  * The *user level* ([PodWebIdGrantsDao]) says what a person may do on this pod. The *app level*
@@ -55,15 +54,15 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
  * put a second grant-store round-trip on the hot path of every authenticated request.
  *
  * Revocation is rare and knows the full picture, so the intersection is re-applied there instead:
- * [cascadeToAppGrants] recomputes [resolveUserGrants] and deletes the app-level rows it no longer
- * covers. A plain string match against the revoked grant would not do — [resolveUserGrants]
- * expands `<root>#manage` into its registered descendants, so revoking `<root>#manage` has to
- * sweep derived rows like `<root>/child#write` whose text matches nothing.
+ * [cascadeToAppGrants] recomputes [resolveUserGrants] and narrows every app-level grant it no longer
+ * backs to what it still does ([narrow]). A plain string match against the revoked grant would not
+ * do: an app holding `<root>/child#write` derived from the person's `<root>#write**` has to lose it
+ * when `<root>#write**` goes, and an app holding `<root>#write**` keeps `<root>#write` where the
+ * person still holds that.
  *
- * The recompute is complete rather than approximate because
- * [PodContextPermissionResolver.expandManageCascade] only ever expands into contexts that exist in
- * the registry: a context created *after* consent is never materialized at the app level (the
- * request path expands it live), so the cascade only has to reason about what was materialized.
+ * Delegations are kept as grants with their reach, never expanded into the contexts they reach, so
+ * a context created *after* consent is reached by the request path live and the cascade only has to
+ * reason about the grants as stored.
  */
 class PodGrantsFacade @Inject constructor(
   private val podWebIdGrantsDao: PodWebIdGrantsDao,
@@ -116,16 +115,15 @@ class PodGrantsFacade @Inject constructor(
   // ── user level: what a person may do on this pod ────────────────────────────
 
   /**
-   * The effective grant set for a person on [pod, pod.id] — the `user_grants` side of the two-level
-   * intersection.
+   * What a person holds on [pod] — the `user_grants` side of the intersection — as grants with
+   * their reach.
    *
-   * - Pod owner: implicit `read | write | manage` on every registered context.
-   * - Everyone else: their owner-level grants from `webIdGrants`, with `<root>#manage`
-   *   expanded via the slash-delimited cascade so a manage grant lets the person delegate every
-   *   registered descendant — the same rule the resource layer enforces. Any grant on a context
-   *   implies read (the resource layer already makes a `#write`/`#manage` context readable), so a
-   *   write-authority person can still delegate read-only access at consent, which exact-matches
-   *   against this set.
+   * - Pod owner: everything (`SPS-GRANT-011`), written as `write**` on every registered context and
+   *   `manage` on the context namespace. That is all a delegation can be intersected with: it is
+   *   anchored at a context, and the consent creates a context before it delegates on it.
+   * - Everyone else: their owner-level grants from `webIdGrants`, as given. Their reach is applied
+   *   where they are intersected ([delegatable], [narrow]), so a grant reaches a context registered
+   *   after it.
    *
    * Pass **every** URI the person is known by (`identity.allUris` at consent time; the union of
    * `webId` and [PodGrantDbo.subjectUris] during revocation) — a grant made under one identity URI
@@ -138,28 +136,61 @@ class PodGrantsFacade @Inject constructor(
     val podBaseUrl = pod.baseUrl
     val storedPodId = pod.id.objectId()
     if (isPodOwner(pod, webIds)) {
-      return podContextsDao.fetchByPod(storedPodId).flatMap { ctx ->
-        ScopePermission.entries.map { permission -> "${ctx.contextUri}#${permission.value}" }
-      }.toSet()
+      val everything = podContextsDao.fetchByPod(storedPodId).map { "${it.contextUri}#${ScopePermission.writeSubtree.value}" }
+      return (everything + "${GrantReach(podBaseUrl).namespace}#${ScopePermission.manage.value}").toSet()
     }
 
-    // Keep only well-formed context grants before expanding — a malformed or foreign string in
-    // the store must not surface into the person's delegatable set.
-    val contextGrants = podWebIdGrantsDao.fetchGrantStrings(storedPodId, webIds)
-      .filter { podScopeValidator.validate(it, podBaseUrl) is ScopeValidationResult.Context }
-      .toSet()
-    if (contextGrants.isEmpty()) return emptySet()
+    // Keep only well-formed context grants — a malformed or foreign string in the store must not
+    // surface into the person's delegatable set.
+    return podContextPermissionResolver.parse(podWebIdGrantsDao.fetchGrantStrings(storedPodId, webIds), podBaseUrl)
+      .mapTo(mutableSetOf()) { it.raw }
+  }
 
-    val expanded = podContextPermissionResolver.expandManageCascade(contextGrants, storedPodId, podBaseUrl)
-    val impliedReads = expanded
-      .mapNotNull { grant ->
-        (podScopeValidator.validate(grant, podBaseUrl) as? ScopeValidationResult.Context)
-          ?.takeIf { it.permission != ScopePermission.read }
-          ?.contextUri
-      }
-      .map { contextUri -> "$contextUri#read" }
-      .toSet()
-    return expanded + impliedReads
+  /**
+   * What of [wanted] a person holding [held] ([resolveUserGrants]) can delegate, per permission and
+   * reach (`SPS-GRANT-013`, `SPS-GRANT-028`): `notes#write**` from someone holding `notes#write` and
+   * `notes#read**` is those two. Anything in [wanted] that is not a context grant is left out.
+   */
+  internal fun delegatable(pod: HostedPod, held: Set<String>, wanted: Collection<String>): Set<String> {
+    val reach = GrantReach(pod.baseUrl)
+    return reach.intersect(
+      podContextPermissionResolver.parse(held, pod.baseUrl),
+      podContextPermissionResolver.parse(wanted, pod.baseUrl),
+    ).mapTo(mutableSetOf()) { it.raw }
+  }
+
+  /**
+   * [grants] narrowed to what a person holding [held] still backs (`SPS-GRANT-015`). A grant one of
+   * [held] includes stays as it is. Any other is replaced by its intersection with [held], which can
+   * be narrower or empty: `notes#write**` becomes `notes#write` and `notes#read**` for a person who
+   * holds those two. Never anything wider (`SPS-GRANT-019`). What is not a context grant, such as
+   * `public-read`, is not a candidate and stays.
+   *
+   * A replacement another grant on the same context includes is left out, as [GrantReach.intersect]
+   * leaves it out: `notes#write` narrowed to `notes#read` beside a kept `notes#read**`. One anchored
+   * below another grant stays, since it outlives the deletion of that grant's context.
+   */
+  internal fun narrow(pod: HostedPod, held: Set<String>, grants: Collection<String>): Narrowing =
+    narrow(pod, podContextPermissionResolver.parse(held, pod.baseUrl), grants)
+
+  /** [narrow] over [held] parsed already, for a cascade narrowing every app against the same person. */
+  private fun narrow(pod: HostedPod, held: List<ScopeValidationResult.Context>, grants: Collection<String>): Narrowing {
+    val reach = GrantReach(pod.baseUrl)
+    val dropped = mutableSetOf<String>()
+    val added = mutableListOf<ScopeValidationResult.Context>()
+    grants.forEach { raw ->
+      val grant = podContextPermissionResolver.parse(listOf(raw), pod.baseUrl).singleOrNull() ?: return@forEach
+      if (reach.backs(held, grant)) return@forEach
+      dropped += raw
+      added += reach.intersect(held, listOf(grant))
+    }
+    val kept = grants.toSet() - dropped
+    val keptGrants = podContextPermissionResolver.parse(kept, pod.baseUrl)
+    val replacements = added.distinctBy { it.raw }.filter { it.raw !in kept }
+    val needed = replacements.filter { share ->
+      (keptGrants + replacements).none { other -> other.raw != share.raw && other.contextUri == share.contextUri && reach.includes(other, share) }
+    }
+    return Narrowing(kept = kept, dropped = dropped, added = needed.mapTo(mutableSetOf()) { it.raw })
   }
 
   /**
@@ -254,20 +285,16 @@ class PodGrantsFacade @Inject constructor(
   /**
    * Withdraws every grant one person holds anchored at [contextUri] — under each of [webIds] and
    * their derivable aliases — and then cascades once into the apps acting for them, over
-   * [subjectUris], every URI the person is known by, on [contextUri] and below it. A `#manage` grant
+   * [subjectUris], every URI the person is known by, on [contextUri] and below it. A subtree grant
    * on an ancestor is not anchored here and stays.
    *
    * **All the grants first, one cascade after.** WebIDs linked by consent records, A with B and B
    * with C, are one person. Withdrawn and cascaded one WebID at a time, a delegation naming A and B
    * would survive: B still backs it when A's cascade runs, and C's cascade no longer sees it.
    *
-   * **Not repaired by sending the withdrawal again**, unlike [revokeWebIdGrants]. A run that dies
-   * after the grants are deleted and before the cascade leaves the person holding no grant, and the
-   * route then takes them for someone who never held one: it withdraws only what is delegated
-   * anchored at the context. A delegation derived from a withdrawn `#manage`, such as
-   * `R/child#write`, stays until the app next authorizes, where the consent's repair narrows it to
-   * what is backed (`PodAuthorizeFlow`). Telling the two apart needs the withdrawal recorded before
-   * it starts: https://github.com/sempods/sempods-kotlin/issues/494.
+   * **Repaired by sending the withdrawal again.** A run that dies after the grants are deleted and
+   * before the cascade leaves the person holding no grant there. The route then narrows their
+   * delegations at and below the context ([narrowDelegationsOn]), which is this cascade.
    */
   internal fun withdrawWebIdGrantsOn(
     pod: HostedPod,
@@ -324,10 +351,27 @@ class PodGrantsFacade @Inject constructor(
   }
 
   /**
-   * Withdraws what the person known by [subjectUris] delegated anchored at [contextUri]: to
-   * [clientId], or to every app where it is `null`. Nothing cascades and nothing else is touched —
-   * the owner holds no WebID grants, and neither does a person listed with delegations alone, such
-   * as a former owner.
+   * Narrows what the person known by [subjectUris] delegated at [contextUri] and below it to what
+   * they still hold there ([narrow]): the cascade of [withdrawWebIdGrantsOn] without a grant of
+   * theirs to withdraw first. For a person whose grants an interrupted withdrawal already took, and
+   * for a former owner, whose delegations nothing backs any more (`SPS-GRANT-015`).
+   */
+  internal fun narrowDelegationsOn(pod: HostedPod, subjectUris: Set<String>, contextUri: String): GrantCascadeResult {
+    val aliases = subjectUris.flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
+    val result = cascadeToAppGrants(pod, aliases, isCandidateContext = atOrBelow(pod, contextUri))
+    if (result.deletedAppGrants > 0) {
+      logger.info {
+        "[grants/withdraw] Unbacked delegations narrowed: pod='${pod.name}', context='$contextUri', " +
+            "apps=${result.affectedApps.sorted()}, deletedAppGrants=${result.deletedAppGrants}, " +
+            "revokedRefreshTokens=${result.revokedRefreshTokens}"
+      }
+    }
+    return result
+  }
+
+  /**
+   * Withdraws what the person known by [subjectUris] delegated to [clientId] anchored at
+   * [contextUri]. Nothing cascades and nothing else is touched — the owner holds no WebID grants.
    *
    * Where an app is left holding nothing for the person, its refresh tokens end too, named before
    * the emptiness is asked, as [revokeEmptiedFamilies] names them: a consent restoring the grants
@@ -338,12 +382,12 @@ class PodGrantsFacade @Inject constructor(
     pod: HostedPod,
     subjectUris: Set<String>,
     contextUri: String,
-    clientId: String? = null,
+    clientId: String,
   ): GrantCascadeResult {
     val storedPodId = pod.id.objectId()
     val anchored = anchoredAt(contextUri)
     val connections = podGrantsDao.fetchGrantsForSubject(storedPodId, subjectUris)
-      .filter { clientId == null || it.appId == clientId }
+      .filter { it.appId == clientId }
       .map { it.appId to it.webId }
       .distinct()
     var deletedAppGrants = 0L
@@ -387,10 +431,11 @@ class PodGrantsFacade @Inject constructor(
    * [GrantReplacement.Replaced.granted] is what survived that check.
    *
    * - A delegation is re-derived from the person's authority ([cascadeToAppGrants]).
-   * - A service drops grants on contexts no longer registered, which is the owner's authority; only
-   *   the owner approves a service in 0.2. The drop is bound to the registration, not its version,
-   *   so a write landing in between cannot keep a deleted context's grant alive. A context deleted
-   *   and re-created within that gap loses its new grant.
+   * - Both drop grants anchored at a context no longer registered ([unanchored]): a subtree grant
+   *   above a deleted context still reaches its IRI, so the authority alone would keep them. For a
+   *   service, the drop is bound to the registration, not its version, so a write landing in
+   *   between cannot keep a deleted context's grant alive. A context deleted and re-created within
+   *   that gap loses its new grant. The deletion's side of the check is [revokeAnchoredAfterRemoval].
    */
   internal fun <R : GrantReplacement> replaceGrants(
     pod: HostedPod,
@@ -431,18 +476,48 @@ class PodGrantsFacade @Inject constructor(
       pod,
       recipient.aliases.toSet() + webIdUriDeriver.derivableAliases(recipient.webId),
     )
-    if (cascade.deletedAppGrants == 0L) return GrantReplacement.Replaced(selection)
-
-    // Only reachable when an owner-level change raced this write. Re-read rather than subtract:
-    // the cascade reports counts, and the caller needs the exact surviving set to decide whether
-    // issuing a token still makes sense.
-    val surviving = podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId))
-    logger.warn {
-      "[grants/consent] Owner-level change raced this delegation — dropped unbacked grants: " +
-          "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', " +
-          "requested=${selection.size}, surviving=${surviving.size}"
+    // Re-read rather than subtract where the cascade changed anything: it reports counts, and the
+    // caller needs the exact surviving set to decide whether issuing a token still makes sense.
+    val stored = if (cascade.deletedAppGrants == 0L) {
+      selection
+    } else {
+      podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId)).toSet()
     }
-    return GrantReplacement.Replaced(surviving)
+    // A context deleted while the page was open: a subtree grant above it still backs a grant
+    // anchored there, so the cascade keeps it, and a context created at that IRI later would
+    // inherit it. The deletion's own sweep is the other half of this check (`SPS-GRANT-017`).
+    val unanchored = unanchored(pod, stored)
+    if (unanchored.isNotEmpty()) {
+      podGrantsDao.deleteGrants(podId = pod.id.objectId(), appId = recipient.clientId, webId = recipient.webId, grants = unanchored)
+      logger.warn {
+        "[grants/consent] A context deletion raced this delegation — dropped its grants: " +
+            "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', dropped=${unanchored.sorted()}"
+      }
+    }
+    if (cascade.deletedAppGrants > 0) {
+      logger.warn {
+        "[grants/consent] Owner-level change raced this delegation — dropped unbacked grants: " +
+            "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', " +
+            "requested=${selection.size}, surviving=${(stored - unanchored).size}"
+      }
+    }
+    return GrantReplacement.Replaced(stored - unanchored)
+  }
+
+  /**
+   * Those context grants among [grants] anchored at no context registered on [pod]: what a context
+   * deletion that raced their write left behind. `manage` on the context namespace is anchored at
+   * no context and is never among them: no deletion can take it away. What is not a context grant,
+   * such as `public-read`, is not either.
+   */
+  internal fun unanchored(pod: HostedPod, grants: Collection<String>): Set<String> {
+    val namespace = GrantReach(pod.baseUrl).namespace
+    val anchors = grants.associateWith { grant ->
+      (podScopeValidator.validate(grant, pod.baseUrl) as? ScopeValidationResult.Context)?.contextUri
+    }.filterValues { it != null && it != namespace }
+    if (anchors.isEmpty()) return emptySet()
+    val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri }
+    return anchors.filterValues { it !in registered }.keys
   }
 
   private fun replaceForService(
@@ -465,11 +540,7 @@ class PodGrantsFacade @Inject constructor(
       PodServiceClientStore.ScopeReplacement.NotFound -> return GrantReplacement.NotFound
     }
 
-    if (selection.isEmpty()) return GrantReplacement.Replaced(selection)
-    val registered = podContextsDao.fetchByPod(pod.id.objectId()).mapTo(mutableSetOf()) { it.contextUri }
-    val lost = selection.filterTo(mutableSetOf()) { grant ->
-      (podScopeValidator.validate(grant, pod.baseUrl) as? ScopeValidationResult.Context)?.contextUri !in registered
-    }
+    val lost = unanchored(pod, selection)
     if (lost.isEmpty()) return GrantReplacement.Replaced(selection)
 
     podServiceClientStore.dropScopes(pod.id, recipient.clientId, recipient.registrationId, lost)
@@ -484,11 +555,39 @@ class PodGrantsFacade @Inject constructor(
 
   /**
    * Strips the service-client grants anchored at [contextUri], moving each changed registration's
-   * version; answers how many registrations lost one. `PodFacade.removeContext` calls it a second
-   * time, after the registry row is gone, which is the half of [replaceGrants]'s check on this side.
+   * version; answers how many registrations lost one.
    */
-  internal fun revokeServiceClientScopes(pod: HostedPod, contextUri: String): Long =
+  private fun revokeServiceClientScopes(pod: HostedPod, contextUri: String): Long =
     podServiceClientStore.revokeByContextScope(pod = pod.id, contextUri = contextUri)
+
+  /**
+   * Drops the delegations and service-client grants anchored at [contextUri] once its registry row
+   * is gone: the half of [replaceGrants]'s check on the deletion's side. A replace landing after
+   * [revokeContextGrants] swept and before the row went still saw the context registered, so one of
+   * the two has to look again after its own write. A connection this leaves holding nothing loses
+   * its session, as in [revokeContextGrants], whose note on reading the pairs first holds here too.
+   * Answers what it dropped.
+   */
+  internal fun revokeAnchoredAfterRemoval(pod: HostedPod, contextUri: String): GrantCascadeResult {
+    val storedPodId = pod.id.objectId()
+    val delegatedHere = podGrantsDao.fetchByContext(podId = storedPodId, contextUri = contextUri)
+      .map { it.appId to it.webId }
+      .toSet()
+    val delegated = podGrantsDao.deleteByContext(podId = storedPodId, contextUri = contextUri)
+    val services = revokeServiceClientScopes(pod, contextUri)
+    if (delegated > 0 || services > 0) {
+      logger.warn {
+        "[grants/context] A consent raced the deletion of '$contextUri' — dropped its grants: " +
+            "pod='${pod.name}', delegatedGrants=$delegated, serviceRegistrations=$services"
+      }
+    }
+    val orphaned = revokeEmptiedFamilies(pod, delegatedHere)
+    return GrantCascadeResult(
+      deletedAppGrants = delegated,
+      revokedRefreshTokens = orphaned.revokedRefreshTokens,
+      affectedApps = orphaned.affectedApps,
+    )
+  }
 
   /**
    * Revokes everything anchored at [contextUri] when the context itself is being deleted:
@@ -522,10 +621,10 @@ class PodGrantsFacade @Inject constructor(
    *
    * The exact-string sweep alone is **not** sufficient, and this is easy to get wrong. Context
    * deletion does not cascade into sub-contexts — `R/sub` survives with its own data — but
-   * deleting `R` does remove an `R#manage` grant, and with it the person's authority over that
-   * whole subtree. App-delegated rows derived from that manage root name the *descendants*
-   * (`R/sub#write`), so no string match reaches them and they would keep authorizing writes to a
-   * context that still exists. Hence the same recompute as [revokeWebIdGrants] runs afterwards,
+   * deleting `R` does remove the subtree grants anchored there, such as `R#write**`, and with them
+   * the person's authority over that whole subtree. App-delegated rows derived from such a root
+   * name the *descendants* (`R/sub#write`), so no string match reaches them and they would keep
+   * authorizing writes to a context that still exists. Hence the same recompute as [revokeWebIdGrants] runs afterwards,
    * for every subject whose owner-level authority this deletion touched.
    *
    * The pod owner is unaffected by that recompute: their authority is implicit over every
@@ -660,21 +759,9 @@ class PodGrantsFacade @Inject constructor(
   }
 
   /**
-   * Deletes every app-level grant of the subject identified by [targetUris] that the recomputed
-   * user level no longer covers.
-   *
-   * Only *context* grants are candidates. `grants` also holds the genuine OAuth feature
-   * scope `public-read`, which never appears in [resolveUserGrants]; sweeping by "not in the
-   * recomputed set" alone would delete it, and if it were the app's last remaining row the refresh
-   * exchange would read that as a full revocation and force a re-consent. Narrowing one context
-   * grant must not end a session.
-   *
-   * After the deletes the gap is already closed: access tokens carry no context permissions, so
-   * the very next request resolves the reduced set. The refresh-token revocation that follows is
-   * for determinism in the full-revocation case only — a surviving family can never re-hydrate
-   * context grants (the stored `scopes` hold feature scopes), it would merely keep issuing
-   * access tokens that no longer authorize anything. "Full" is measured over *all* remaining
-   * grants, feature scopes included: an app left holding only `public-read` keeps its session.
+   * Narrows every app-level grant of the subject identified by [targetUris] to what the recomputed
+   * user level still backs, through [sweepUnbackedAppGrants], which states what is a candidate and
+   * when a session ends.
    */
   private fun cascadeToAppGrants(
     pod: HostedPod,
@@ -697,15 +784,13 @@ class PodGrantsFacade @Inject constructor(
   }
 
   /**
-   * [contextUri] and the contexts below it: all that a change to the grants anchored there can stop
-   * backing, a `#manage` reaching down included. A delegation elsewhere that nothing backs, such as
-   * a former owner's, is not this change's to end.
+   * Delegations anchored at [contextUri] or below it: all that a change to the grants anchored there
+   * can stop backing. A grant anchored above it is backed only by one anchored above it too. A
+   * delegation elsewhere that nothing backs, such as a former owner's, is not this change's to end.
    */
   private fun atOrBelow(pod: HostedPod, contextUri: String): (String) -> Boolean {
-    val manage = setOf("$contextUri#${ScopePermission.manage.value}")
-    return { candidate ->
-      podContextPermissionResolver.isCoveredByManageScope(scopes = manage, podBaseUrl = pod.baseUrl, contextUri = URI(candidate))
-    }
+    val reach = GrantReach(pod.baseUrl)
+    return { anchor -> reach.covers(contextUri, anchor) }
   }
 
   /**
@@ -718,14 +803,13 @@ class PodGrantsFacade @Inject constructor(
    * attempt that died after removing the owner-level rows but before the sweep leaves no
    * bookkeeping behind, so a repair pass has to be able to find the work on its own.
    *
-   * Candidates are restricted to [root] and its slash-delimited descendants, via the same
-   * [PodContextPermissionResolver] rule the resource layer enforces — deleting `R` can only ever
-   * have removed authority over `R`'s subtree, so nothing outside it may be touched. Rows in the
-   * subtree that are still backed (a direct descendant grant, or the pod owner's implicit
-   * authority over contexts that remain registered) survive.
+   * Candidates are the delegations anchored at [root] or below it, by the [GrantReach] rule the
+   * resource layer enforces — deleting `R` can only ever have removed authority over `R`'s subtree,
+   * so nothing anchored outside it may be touched. Rows in the subtree that are still backed (a
+   * descendant grant, or the pod owner's implicit authority over contexts that remain registered)
+   * survive, narrowed where only part of them is.
    */
   private fun sweepSubtreeAppGrants(pod: HostedPod, root: String): GrantCascadeResult {
-    val podBaseUrl = pod.baseUrl
     val rows = podGrantsDao.fetchGrantsByPod(pod.id.objectId())
     if (rows.isEmpty()) return GrantCascadeResult.empty
 
@@ -735,19 +819,13 @@ class PodGrantsFacade @Inject constructor(
         addAll(webIdUriDeriver.derivableAliases(webId))
         subjectRows.forEach { row -> row.subjectUris?.let(::addAll) }
       }
-      acc + sweepUnbackedAppGrants(pod, subjectRows, subjectUris) { contextUri ->
-        podContextPermissionResolver.isCoveredByManageScope(
-          scopes = setOf("$root#${ScopePermission.manage.value}"),
-          podBaseUrl = podBaseUrl,
-          contextUri = URI(contextUri),
-        )
-      }
+      acc + sweepUnbackedAppGrants(pod, subjectRows, subjectUris, isCandidateContext = atOrBelow(pod, root))
     }
   }
 
   /**
-   * Shared core: recompute [subjectUris]' user level and delete the context grants among [rows]
-   * that it no longer covers, optionally narrowed by [isCandidateContext].
+   * Shared core: recompute [subjectUris]' user level and narrow the context grants among [rows] it
+   * no longer backs ([narrow]), optionally only those anchored where [isCandidateContext] says.
    *
    * Only *context* grants are candidates. `grants` also holds the genuine OAuth feature
    * scope `public-read`, which never appears in [resolveUserGrants]; sweeping by "not in the
@@ -755,11 +833,30 @@ class PodGrantsFacade @Inject constructor(
    * exchange would read that as a full revocation and force a re-consent. Narrowing one context
    * grant must not end a session.
    *
-   * After the deletes the gap is already closed: access tokens carry no context permissions, so
+   * A narrowed grant is written beside the others under the row's own `grantedBy` and subject URIs:
+   * it is what is left of the same consent. It is written **before** the wider grant it replaces is
+   * deleted: a run that dies in between leaves the app what it held before the change, and running
+   * the cascade again, as sending the change again does, derives the same narrower grant from the
+   * wider one and finishes. Deleting first would lose the narrower grant for good, since nothing
+   * left would derive it.
+   *
+   * **Checked again after writing**, as [replaceGrants] is: a change to the person's grants landing
+   * between the read of [resolveUserGrants] and the writes would find, in its own cascade, nothing of
+   * what was just written. Where the person's grants changed meanwhile, the sweep runs again over
+   * the rows as they are, so a withdrawal in that gap takes the narrower grants too.
+   *
+   * **A known gap.** The narrower grant is derived from the rows as read. A consent for the same app
+   * and person landing between that read and the write, and dropping the context, gets it back.
+   * Asking afterwards whether the wider grant still exists would not help: the consent may have
+   * chosen the narrower grant too, and the check would delete it. Closing the gap needs grant writes
+   * serialized per pod ([#523](https://github.com/sempods/sempods-kotlin/issues/523)).
+   *
+   * After the writes the gap is already closed: access tokens carry no context permissions, so
    * the very next request resolves the reduced set. The refresh-token revocation that follows is
    * for determinism in the full-revocation case only — a surviving family can never re-hydrate
    * context grants (the stored `scopes` hold feature scopes), it would merely keep issuing
-   * access tokens that no longer authorize anything.
+   * access tokens that no longer authorize anything. "Full" is measured over *all* remaining
+   * grants, feature scopes included: an app left holding only `public-read` keeps its session.
    */
   private fun sweepUnbackedAppGrants(
     pod: HostedPod,
@@ -769,29 +866,43 @@ class PodGrantsFacade @Inject constructor(
   ): GrantCascadeResult {
     val podBaseUrl = pod.baseUrl
     val stillGranted = resolveUserGrants(pod, subjectUris)
+    val backing = podContextPermissionResolver.parse(stillGranted, podBaseUrl)
 
     var deletedAppGrants = 0L
     var revokedRefreshTokens = 0L
     val affectedApps = mutableSetOf<String>()
     val storedPodId = pod.id.objectId()
+    var wroteNarrower = false
 
     rows.groupBy { it.appId to it.webId }.forEach { (key, appRows) ->
       val (appId, appWebId) = key
-      val contextGrants = appRows.mapNotNull { row ->
-        (podScopeValidator.validate(row.scope, podBaseUrl) as? ScopeValidationResult.Context)
-          ?.let { row.scope to it.contextUri }
-      }
-      val unbacked = contextGrants
-        .filter { (scope, contextUri) -> scope !in stillGranted && isCandidateContext(contextUri) }
-        .map { (scope, _) -> scope }
-        .toSet()
-      if (unbacked.isEmpty()) return@forEach
+      val candidates = appRows
+        .filter { row ->
+          (podScopeValidator.validate(row.scope, podBaseUrl) as? ScopeValidationResult.Context)
+            ?.let { isCandidateContext(it.contextUri) } == true
+        }
+      val narrowing = narrow(pod, backing, candidates.map { it.scope })
+      if (narrowing.dropped.isEmpty()) return@forEach
 
+      val held = appRows.map { it.scope }.toSet()
+      val added = narrowing.added - held
+      if (added.isNotEmpty()) {
+        val origin = candidates.first { it.scope in narrowing.dropped }
+        podGrantsDao.addGrants(
+          podId = storedPodId,
+          appId = appId,
+          webId = appWebId,
+          grants = added,
+          subjectUris = origin.subjectUris,
+          grantedBy = origin.grantedBy,
+        )
+        wroteNarrower = true
+      }
       deletedAppGrants += podGrantsDao.deleteGrants(
         podId = storedPodId,
         appId = appId,
         webId = appWebId,
-        grants = unbacked,
+        grants = narrowing.dropped,
       )
       affectedApps += appId
 
@@ -802,7 +913,7 @@ class PodGrantsFacade @Inject constructor(
       // context-only sweep above avoids. The condition mirrors `PodAuthEndpoint`'s refresh
       // exchange, which forces re-consent on `currentGrants.isEmpty()` over the same full set, so
       // the proactive revocation and the lazy one cannot disagree.
-      val remainingGrants = appRows.map { it.scope }.toSet() - unbacked
+      val remainingGrants = held - narrowing.dropped + added
       if (remainingGrants.isEmpty()) {
         revokedRefreshTokens += refreshTokenStore.revokeForUser(
           pod = pod.id,
@@ -813,16 +924,29 @@ class PodGrantsFacade @Inject constructor(
       }
     }
 
-    return GrantCascadeResult(
+    val swept = GrantCascadeResult(
       deletedAppGrants = deletedAppGrants,
       revokedRefreshTokens = revokedRefreshTokens,
       affectedApps = affectedApps,
     )
+    if (!wroteNarrower || resolveUserGrants(pod, subjectUris) == stillGranted) return swept
+    return swept + sweepUnbackedAppGrants(pod, podGrantsDao.fetchGrantsForSubject(storedPodId, subjectUris), subjectUris, isCandidateContext)
   }
 
   companion object {
     private val logger = KotlinLogging.logger {}
   }
+}
+
+/**
+ * What [PodGrantsFacade.narrow] made of a set of grants: [kept] as they were, [dropped] because what
+ * the person holds no longer includes them, and [added] — the part of a dropped grant the person
+ * still backs, none of it in [kept].
+ */
+internal data class Narrowing(val kept: Set<String>, val dropped: Set<String>, val added: Set<String>) {
+
+  /** The grants after narrowing. */
+  val result: Set<String> get() = kept + added
 }
 
 /** What a grant mutation revoked downstream. Reported for logging and owner-facing feedback. */

@@ -1,12 +1,13 @@
 package org.sempods.client
 
 /**
- * A permission on a context, as a grant names it: `<context-iri>#read`, `#write` or `#manage`
- * (sempods-spec `spec/core/grants.md`). [value] is the spelling after the `#`.
+ * What a caller or holder can do on a context: read it, write it, or manage it, as the context
+ * catalogue reports it (sempods-spec `spec/core/contexts.md`, `SPS-CTX-034`). [value] is the
+ * catalogue's spelling.
  *
- * What one implies is the specification's, not this type's: `SPS-GRANT-009` has `write` imply
- * `read` and `manage` imply both, on the same context. A listing that reports what a holder can do
- * carries every permission that follows; one that reports a grant carries the one it names.
+ * The three are independent: `write` implies `read`, and `manage` implies neither — it administers
+ * grants and contexts and reaches no data (`SPS-GRANT-009`). The permission a grant names, `read**`
+ * and `write**` among them, is the pod-management client's `SempodsGrantPermission`.
  */
 enum class SempodsPermission(val value: String) {
   READ("read"),
