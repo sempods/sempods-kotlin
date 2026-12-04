@@ -140,7 +140,8 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
             codeChallenge = getString("codeChallenge"),
             codeChallengeMethod = getString("codeChallengeMethod"),
             // Absent on a screen a node before 0.4 rendered, which recorded its rows without their
-            // permissions: its submission is then refused, and authorization restarts.
+            // permissions: a submission ticking one of them is refused. Grants on a context it
+            // creates still apply, under the 0.4 meaning of `manage` (`operations.md`).
             offeredGrants = getStringSet("offeredGrants"),
             publicReadOffered = getBoolean("publicReadOffered") ?: false,
             contextCreationOffered = getBoolean("contextCreationOffered") ?: false,
