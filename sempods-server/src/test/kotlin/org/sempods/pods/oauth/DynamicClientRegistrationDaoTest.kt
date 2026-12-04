@@ -12,6 +12,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Date
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -182,12 +183,45 @@ class DynamicClientRegistrationDaoTest : SempodsIntegrationTest() {
 
     // The index is pod-scoped and partial, exactly like the lookup it constrains: another pod's
     // client may carry the same digest, and a row with no fingerprint at all is outside it — which
-    // is what lets `DcrFingerprintUniqueness` retire a duplicate by unsetting the field.
+    // is what lets a deployment retire a duplicate by unsetting the field.
     assertNotNull(create("dcr-elsewhere", podId = otherPodId, fingerprint = "fp-1"))
     assertNotNull(create("dcr-unfingerprinted-1"))
     assertNotNull(create("dcr-unfingerprinted-2"))
 
     assertNull(dcrDao.findByFingerprint(probePodId, "fp-absent"))
+  }
+
+  @Test
+  fun `registrations that already share a fingerprint stop the DAO, and keep their rows`() {
+    // A database that never ran 0.2 or 0.3, where the index was not yet unique: one client
+    // registered twice. The kit converts nothing at startup, so the DAO refuses to build and names
+    // the conversion a deployment runs.
+    val collectionName = ownStore("dcr")
+    val registrations = db.getCollection(collectionName)
+    listOf("dcr-older", "dcr-newer").forEach {
+      registrations.insertOne(
+        baseRow(it, probePodId, REGISTERED_AT).append(DynamicClientRegistrationDboFields.fingerprint, "fp-1"),
+      )
+    }
+
+    val refused = assertFailsWith<IllegalStateException> {
+      DynamicClientRegistrationDao(db, collectionName)
+    }
+    assertTrue(
+      refused.message!!.contains("Unset `fingerprint` on every row of each group but the newest, keep the rows"),
+      "an operator reading the boot failure must be told the conversion: ${refused.message}",
+    )
+    assertEquals(
+      listOf("fp-1", "fp-1"),
+      registrations.find().map { it.getString(DynamicClientRegistrationDboFields.fingerprint) }.toList(),
+      "the refusal changes no row",
+    )
+    assertFalse(
+      registrations.listIndexes().any {
+        it.get("key", Document::class.java)?.keys?.contains(DynamicClientRegistrationDboFields.fingerprint) == true
+      },
+      "and leaves no fingerprint index behind",
+    )
   }
 
   @Test
