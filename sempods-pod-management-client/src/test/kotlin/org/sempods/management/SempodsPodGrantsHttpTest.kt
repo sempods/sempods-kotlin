@@ -143,17 +143,19 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
   }
 
   @Test
-  fun `withdrawing a person, an app and a service sends a DELETE to the holder's route`() {
+  fun `withdrawing a person, one of their delegations, an app and a service sends a DELETE to the holder's route`() {
     answer("/alice/_system/auth/grants/${b64(notes)}/people/${b64("https://id.example/bob")}", 204)
+    answer("/alice/_system/auth/grants/${b64(notes)}/people/${b64("https://id.example/bob")}/apps/${b64("dyn:notes")}", 204)
     answer("/alice/_system/auth/grants/${b64(notes)}/apps/${b64("dyn:notes")}", 404)
     answer("/alice/_system/auth/grants/${b64(notes)}/services/${b64("svc:1")}", 204)
 
     assertTrue(grants.withdrawPerson(notes, "https://id.example/bob"))
+    assertTrue(grants.withdrawDelegation(notes, "https://id.example/bob", "dyn:notes"))
     assertFalse(grants.withdrawApp(notes, "dyn:notes"), "404: nothing held there")
     assertTrue(grants.withdrawService(notes, "svc:1", grantsVersion = 3))
 
     val sent = server.retrieveRecordedRequests(request())
-    assertEquals(listOf("DELETE", "DELETE", "DELETE"), sent.map { it.method.value })
+    assertEquals(listOf("DELETE", "DELETE", "DELETE", "DELETE"), sent.map { it.method.value })
     assertEquals("\"3\"", sent.last().getFirstHeader("If-Match"), "the version as a strong ETag")
     assertTrue(sent.dropLast(1).all { it.getFirstHeader("If-Match").isEmpty() })
   }

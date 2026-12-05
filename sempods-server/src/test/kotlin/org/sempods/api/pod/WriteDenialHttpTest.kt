@@ -144,7 +144,7 @@ class WriteDenialHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod()
     val root = register(pod, "apps/notes-${randomId()}")
     // `write**` to write there, `manage` to create the context: `manage` alone reaches no data.
-    val manager = mintScopedToken(pod.name, listOf("$root#write**", "$root#manage"), webId = "https://id.test/${randomId()}")
+    val manager = mintDelegatedToken(pod.name, listOf("$root#write**", "$root#manage"), webId = "https://id.test/${randomId()}")
     val target = URI("$root/new-${randomId()}")
     val direct = sempodsUriBuilder.buildContext(pod.name, "tests/granted-${randomId()}")
     val directToken = mintScopedToken(pod.name, listOf("$direct#read", "$direct#write"), webId = "https://id.test/${randomId()}")

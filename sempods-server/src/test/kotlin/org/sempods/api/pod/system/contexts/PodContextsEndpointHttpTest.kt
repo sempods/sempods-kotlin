@@ -450,7 +450,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
     val answers = listOf(alone, withHidden).map { pod ->
       createContextViaDao(checkNotNull(pod.id), pod.name, "apps/notes")
-      val manager = mintScopedToken(pod.name, listOf("${contextUri(pod.name, "apps/notes")}#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+      val manager = mintDelegatedToken(pod.name, listOf("${contextUri(pod.name, "apps/notes")}#manage"), webId = "https://id.test/${TestUtil.randomId()}")
       val deleted = http.prepareDelete(contextManageUrl(pod.name, "apps/notes"))
         .addHeader("Authorization", "Bearer $manager")
         .execute()
@@ -1013,7 +1013,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val reached = listOf(rootPath, childPath, grandchildPath).map { contextUri(pod.name, it) }.toSet()
 
     fun listed(permission: String): PodContextsListResponse {
-      val token = mintScopedToken(pod.name, listOf("$rootContextUri#$permission"))
+      val token = mintDelegatedToken(pod.name, listOf("$rootContextUri#$permission"), webId = "https://id.test/${TestUtil.randomId()}")
       val response = http.prepareGet(contextsBaseUrl(pod.name))
         .addHeader("Accept", "application/json")
         .addHeader("Authorization", "Bearer $token")

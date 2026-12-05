@@ -9,13 +9,13 @@ person holds on one (`setPerson`). It runs on **Java 21+**.
 **It speaks the sempods reference implementation's own routes**, `{pod}/_system/auth/grants…`, and
 nothing a pod is required to offer: the specification leaves an owner's grant management to
 implementations ([sempods-spec#137](https://github.com/sempods/sempods-spec/issues/137)). A program
-that talks to any pod depends on `sempods-client` alone. A pod that offers the routes lists
-`grants:manage` in `sempods_service_management_scopes` in its authorization-server metadata.
+that talks to any pod depends on `sempods-client` alone.
 
-Construct `SempodsPodGrants` with a session on the pod and a bearer carrying `grants:manage`, which
-a service holding the pod's
-[management authority](../sempods-server/docs/auth/service-clients.md#managing-a-pod-as-a-service)
-receives through Client Credentials:
+Construct `SempodsPodGrants` with a session on the pod and the console's access token. The owner
+delegates `{pod}/_system/contexts#manage` to the console in the consent dialog ("every context"),
+or `manage` on a subtree; the console then lists and withdraws the grants anchored within that
+reach. [Who manages grants](../sempods-server/docs/auth/service-clients.md#managing-grants) has the
+rules, and the service management authority that sets a person's grants too:
 
 <!-- doc-example: consumer-probe/pod-management/src/test/java/org/sempods/probe/management/PodManagementFromJavaTest.java#construct -->
 ```java

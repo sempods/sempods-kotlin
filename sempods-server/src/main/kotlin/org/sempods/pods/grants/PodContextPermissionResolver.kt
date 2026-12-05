@@ -14,8 +14,9 @@ import java.net.URI
  * permission rules of sempods-spec `spec/core/grants.md` §2 and §3 ([GrantReach]).
  *
  * The read path ([resolve], called from [GrantStorePodAuthorizer]), the write path
- * ([writesContext], from `PodContextWriteAuthorizer`), context creation and deletion
- * ([managesContext]) and the catalogue ([describeEffectivePermissions]) all ask here. A subtree
+ * ([writesContext], from `PodContextWriteAuthorizer`) and the catalogue
+ * ([describeEffectivePermissions]) ask here; administration asks [PodManageReach], over the grants
+ * [parse] validates and the same [GrantReach]. A subtree
  * grant (`read**`, `write**`, `manage`) is expanded live over the registered contexts below its
  * anchor, so a context registered after the grant is reached on the next request.
  *
@@ -147,13 +148,6 @@ class PodContextPermissionResolver @Inject constructor(
     reachedBy(scopes, podBaseUrl, contextUri) { it.writes }
 
   /**
-   * Whether one of [scopes] administers [contextUri], registered or not: `manage` on it, on an
-   * ancestor by the slash-delimited rule, or on the context namespace.
-   */
-  fun managesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
-    reachedBy(scopes, podBaseUrl, contextUri) { it.administers }
-
-  /**
    * Whether a grant among [scopes] that [allows] reaches [contextUri]. Validated one at a time and
    * stopped at the first: [scopes] carries a plain grant per context a subtree grant reaches.
    */
@@ -178,6 +172,9 @@ class PodContextPermissionResolver @Inject constructor(
    * - [registryContexts]: the registered contexts the caller may create and delete by the owner's
    *   `contexts:manage` authority ([ContextPermissionSource.OWNER]). That bearer is privileged and
    *   resolves no grants, so the two do not meet.
+   * - [manages]: whether the caller's `manage` still reaches a context ([ManageReach.covers]). A
+   *   `manage` among [effectiveScopes] that no longer stands is not reported: the catalogue shows
+   *   what the grant routes and the context lifecycle answer.
    *
    * Readable, writable and manageable are reported independently (`SPS-CTX-034`): `write` implies
    * `read`, and `manage` implies neither.
@@ -193,6 +190,7 @@ class PodContextPermissionResolver @Inject constructor(
     visibleContexts: Set<URI>,
     podBaseUrl: String,
     registryContexts: Collection<String> = emptyList(),
+    manages: (contextUri: String) -> Boolean = { true },
   ): EffectiveContextPermissions {
     // Without `read**` and `write**`: [effectiveScopes] carries a plain grant per registered context
     // one reaches ([expandSubtrees]), so their anchor counts where it is registered. `manage` keeps
@@ -200,6 +198,7 @@ class PodContextPermissionResolver @Inject constructor(
     val reach = GrantReach(podBaseUrl)
     val permissionsByContext: Map<String, Set<ScopePermission>> = parse(effectiveScopes, podBaseUrl)
       .filter { (!it.permission.subtree || it.permission.administers) && it.contextUri != reach.namespace }
+      .filter { !it.permission.administers || manages(it.contextUri) }
       .groupBy({ it.contextUri }, { it.permission })
       .mapValues { (_, perms) -> perms.toSet() }
 

@@ -219,11 +219,16 @@ cannot remove that one either.
 ## Managing grants
 
 An owner console shows the grants on each context, withdraws them, and sets what a person holds.
-The routes take a bearer
-carrying `grants:manage`, which only the [management authority](#managing-a-pod-as-a-service)
-carries; an authorization request naming it is refused `invalid_scope`. They are experimental and
-specific to this implementation: [sempods-spec#137](https://github.com/sempods/sempods-spec/issues/137)
-leaves an owner's grant management to implementations.
+The routes take one of two bearers:
+
+| Bearer | What it manages |
+|---|---|
+| An application holding `manage`: the owner delegates `{pod}/_system/contexts#manage` in the [consent dialog](oauth.md#authorize-flow-overview) as the whole pod, or someone delegates `manage` on a subtree. A service whose own grants include `manage` takes the same row | The grants anchored at or below that anchor. It sets no person's grants |
+| A service holding the [management authority](#managing-a-pod-as-a-service), whose token carries `grants:manage`. An authorization request naming that scope is refused `invalid_scope` | Every grant. It also sets a person's |
+
+The routes are experimental and specific to this implementation:
+[sempods-spec#137](https://github.com/sempods/sempods-spec/issues/137) leaves an owner's grant
+management to implementations.
 
 Context IRIs, WebIDs and client identifiers are path segments in base64url without padding, as on
 `_system/resources`. Routes are relative to `podUrl`:
@@ -234,6 +239,7 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 | `GET /_system/auth/grants/{context}` | Who holds grants reaching one context, grouped |
 | `PUT /_system/auth/grants/{context}/people/{webId}` | Make `{"permissions": [...]}` the person's direct grants there; answers their entry |
 | `DELETE /_system/auth/grants/{context}/people/{webId}` | Withdraw the person's direct grants there, and the apps acting for them that those grants backed |
+| `DELETE /_system/auth/grants/{context}/people/{webId}/apps/{clientId}` | Withdraw what the person delegated to the app there, and keep their own grants and other apps |
 | `DELETE /_system/auth/grants/{context}/apps/{clientId}` | Withdraw what the owner delegated to the app there |
 | `DELETE /_system/auth/grants/{context}/services/{clientId}` | Withdraw the service's direct grants there and keep its others; send `If-Match` with its `grants_version` |
 
@@ -241,6 +247,21 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 every context is anchored. It answers like a context: its holders are those managing every
 context, a withdrawal there ends that `manage` and keeps the holder's other grants, and a set there
 gives a person `manage` alone. The counts leave it out.
+
+A `manage` holder lists, counts and withdraws only the grants anchored within its `manage`. Bob's
+console holds `family/kids#manage`. It lists Dan's `family/kids#read` and not Carol's
+`family#write**`, which reaches `family/kids` from above. On `family`, on the context
+namespace and on every other context it is answered `403`, whether that context exists or not.
+Only `manage` on the namespace reaches the grants anchored there. The owner's console withdraws its
+own delegation with `DELETE …/grants/{namespace}/apps/{its clientId}`, and Bob's console its own
+with `DELETE …/grants/{family/kids}/people/{Bob}/apps/{its clientId}`.
+
+The delegation holds while the person behind it holds that `manage`. Once Alice no longer owns the
+pod, her console is answered `403`, and the [context catalogue](oauth.md#managing-contexts) shows it
+no `manage`. The stored delegation is not narrowed, though: if Alice is given `manage` later, her
+console reaches it again without a new consent, which `SPS-GRANT-019` rules out
+([#527](https://github.com/sempods/sempods-kotlin/issues/527)). Once Bob's
+`family/kids#manage` is withdrawn, his console is answered `403`.
 
 The answer for one context groups its holders by person. An app acting for a person is listed under
 them, because withdrawing the person withdraws it too. The owner holds no grants of their own, so
@@ -307,6 +328,11 @@ the same way; one reaching the context from an ancestor answers `409` like a gra
 Sending a withdrawal again finishes one that was interrupted. An app left holding nothing loses its
 refresh tokens.
 
+Withdrawing one delegation ends what one person gave one app on the context, and nothing else:
+their own grants stay, and so do their other apps. Bob and Carol who signed in to the same app are
+two delegations, one under each of them, and withdrawing Bob's leaves Carol's. A delegation reaching
+the context from an ancestor answers `409`. The owner's apps are withdrawn under `apps`.
+
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:
 
@@ -334,19 +360,19 @@ same consent URL then offers "Allow again".
 | `200` | Set; the person's entry |
 | `204` | Withdrawn |
 | `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
-| `403` | A bearer without `grants:manage`, after a change of owner, or a set under an authority approved before it could share |
-| `404` | No such context, or the holder reaches nothing there |
+| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a set by an application; the authority after a change of owner, or a set under an authority approved before it could share |
+| `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |
 | `428` | Withdrawing a service without `If-Match` |
 
-Every call the service makes is in the [service audit log](operations.md#service-audit-retention)
+Every call a service makes is in the [service audit log](operations.md#service-audit-retention)
 with its answer, and a set or a withdrawal with the person or client, the context and the grants
-before and after.
+before and after. An application's calls are not.
 
-Withdrawing a single delegation of another person, and setting the grants of an app or a service,
-are not offered. The [pod management client](../../../sempods-pod-management-client/README.md) wraps these
-routes for the JVM.
+Setting the grants of an app or a service is not offered. The
+[pod management client](../../../sempods-pod-management-client/README.md) wraps these routes for
+the JVM.
 
 ## Managing service clients
 

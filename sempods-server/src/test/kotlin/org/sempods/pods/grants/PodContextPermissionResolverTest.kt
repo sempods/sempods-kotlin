@@ -44,21 +44,25 @@ class PodContextPermissionResolverTest {
     }
   }
 
-  // --- writesContext and managesContext ---------------------------------------------------
+  // --- writesContext, and what manage reaches ----------------------------------------------
+
+  /** Whether a `manage` grant among [scopes] reaches [contextUri], as [PodManageReach] asks over the grants [PodContextPermissionResolver.parse] validates. */
+  private fun manages(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
+    ManageReach(GrantReach(podBaseUrl), resolver.parse(scopes, podBaseUrl).filter { it.permission.administers }).covers(contextUri.toString())
 
   @Test
   fun `write** writes its anchor and slash-delimited descendants, and administers nothing`() {
     val scopes = setOf("${ctx("tasks")}#write**")
     assertTrue(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
     assertTrue(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks/today"))))
-    assertFalse(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertFalse(manages(scopes, podBaseUrl, URI(ctx("tasks"))))
   }
 
   @Test
   fun `manage administers its anchor and descendants, and writes nothing`() {
     val scopes = setOf("${ctx("tasks")}#manage")
-    assertTrue(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
-    assertTrue(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks/today"))))
+    assertTrue(manages(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertTrue(manages(scopes, podBaseUrl, URI(ctx("tasks/today"))))
     assertFalse(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))), "manage reaches no data")
   }
 
@@ -67,15 +71,15 @@ class PodContextPermissionResolverTest {
     val scopes = setOf("${ctx("tasks")}#write")
     assertTrue(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
     assertFalse(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks/today"))))
-    assertFalse(resolver.managesContext(scopes, podBaseUrl, URI(ctx("tasks"))))
-    assertFalse(resolver.managesContext(emptySet(), podBaseUrl, URI(ctx("tasks"))))
+    assertFalse(manages(scopes, podBaseUrl, URI(ctx("tasks"))))
+    assertFalse(manages(emptySet(), podBaseUrl, URI(ctx("tasks"))))
   }
 
   @Test
   fun `manage on the context namespace administers every context, and nothing above it reaches anything`() {
     val namespace = "${podBaseUrl.trimEnd('/')}/_system/contexts"
-    assertTrue(resolver.managesContext(setOf("$namespace#manage"), podBaseUrl, URI("$namespace/notes")))
-    assertTrue(resolver.managesContext(setOf("$namespace#manage"), podBaseUrl, URI(ctx("tasks"))), "an older shape too")
+    assertTrue(manages(setOf("$namespace#manage"), podBaseUrl, URI("$namespace/notes")))
+    assertTrue(manages(setOf("$namespace#manage"), podBaseUrl, URI(ctx("tasks"))), "an older shape too")
     // The end-to-end half of the validator rule: reach is decided by routing every scope string
     // through `PodScopeValidator`, so a wildcard that somehow got persisted — an older row, a hand
     // edit — still cannot act. The rule is enforced where it is read, not only where it is written.
@@ -83,7 +87,7 @@ class PodContextPermissionResolverTest {
     for (root in listOf("${podBaseUrl.trimEnd('/')}/_system", podBaseUrl.trimEnd('/'))) {
       for (permission in listOf("manage", "write**")) {
         assertFalse(
-          resolver.managesContext(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))) ||
+          manages(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))) ||
             resolver.writesContext(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))),
           "'$root#$permission' must not reach an ordinary context",
         )
@@ -94,7 +98,7 @@ class PodContextPermissionResolverTest {
   @Test
   fun `a subtree grant does not cross a sibling-prefix boundary`() {
     assertFalse(resolver.writesContext(setOf("${ctx("tasks")}#write**"), podBaseUrl, URI(ctx("tasks-private"))))
-    assertFalse(resolver.managesContext(setOf("${ctx("tasks")}#manage"), podBaseUrl, URI(ctx("tasks-private"))))
+    assertFalse(manages(setOf("${ctx("tasks")}#manage"), podBaseUrl, URI(ctx("tasks-private"))))
   }
 
   // --- expandSubtrees ---------------------------------------------------------------------

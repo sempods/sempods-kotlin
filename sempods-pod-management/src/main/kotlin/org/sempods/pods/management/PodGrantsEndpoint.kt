@@ -23,6 +23,7 @@ import org.sempods.api.pod.system.auth.PodGrantManagementRoutes
  * - `GET    {pod}/_system/auth/grants/{context}` — who holds them on one.
  * - `PUT    {pod}/_system/auth/grants/{context}/people/{webId}` — set a person's direct grants.
  * - `DELETE {pod}/_system/auth/grants/{context}/people/{webId}` — withdraw a person's direct grants.
+ * - `DELETE {pod}/_system/auth/grants/{context}/people/{webId}/apps/{clientId}` — withdraw one of their delegations.
  * - `DELETE {pod}/_system/auth/grants/{context}/apps/{clientId}` — withdraw an owner's delegation.
  * - `DELETE {pod}/_system/auth/grants/{context}/services/{clientId}` — withdraw a service's, at `If-Match`.
  *
@@ -66,6 +67,16 @@ class PodGrantsEndpoint @Inject constructor(
     @PathParam("webId") webId: String,
     @Context requestContext: ContainerRequestContext,
   ): Response = routes.withdrawPerson(pod, context, webId, requestContext)
+
+  @DELETE
+  @Path("{context}/people/{webId}/apps/{clientId}")
+  fun withdrawDelegation(
+    @PathParam("pod") pod: String,
+    @PathParam("context") context: String,
+    @PathParam("webId") webId: String,
+    @PathParam("clientId") clientId: String,
+    @Context requestContext: ContainerRequestContext,
+  ): Response = routes.withdrawDelegation(pod, context, webId, clientId, requestContext)
 
   @DELETE
   @Path("{context}/apps/{clientId}")

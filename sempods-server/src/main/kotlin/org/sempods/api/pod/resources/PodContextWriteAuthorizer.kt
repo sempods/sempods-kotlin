@@ -190,14 +190,6 @@ class PodContextWriteAuthorizer @Inject constructor(
   }
 
   /**
-   * Whether one of [credentials]'s `manage` grants reaches [contextUri] — the context itself, an
-   * ancestor by the slash-delimited rule, or the context namespace. Context creation and deletion
-   * ([org.sempods.api.pod.system.contexts.PodContextLifecycleRoutes]) ask this; a write never does.
-   */
-  fun managesContext(credentials: SempodsCredentials, contextUri: URI): Boolean =
-    podContextPermissionResolver.managesContext(credentials.oauthScopes, "${credentials.pod.uri}/", contextUri)
-
-  /**
    * The context registry lookup both gates share. The pod's storage key is resolved from its name
    * through [PodFacade.getPodId] rather than taken from a passed-in row: the callers hold
    * [org.sempods.spec.PodRef]-shaped credentials now, and the lookup is cached.

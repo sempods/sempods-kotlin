@@ -15,7 +15,9 @@ import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.grants.GrantHoldersSnapshot
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.GrantReplacement
+import org.sempods.pods.grants.ManageReach
 import org.sempods.pods.grants.PodGrantHolders
+import org.sempods.pods.grants.PodManageReach
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.ReachingGrant
 import org.sempods.pods.grants.SempodsCredentials
@@ -24,13 +26,20 @@ import org.sempods.pods.oauth.PrivilegedAuthority
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 
 /**
- * The owner's view of the grants on each context, the withdrawal of one direct grant on one
+ * The grants on each context as a manager sees them, the withdrawal of one direct grant on one
  * context, and setting the grants a person holds on one. What each does on the wire is
  * `sempods-server/docs/auth/service-clients.md` §"Managing grants".
  *
- * Every operation needs [GRANTS_MANAGE_SCOPE], which only a service's management authority carries
- * ([PodOwnerAuthority]); the owner is checked on every call. Owner-only, because the listing shows
- * every person and app on a context.
+ * Two managers are let in ([GrantManager]):
+ * - **A `manage` grant** ([PodManageReach]): an application the owner, or another person, delegated
+ *   `{pod}/_system/contexts#manage` or `manage` on a subtree to, or a service holding one. It lists
+ *   and withdraws only grants anchored within its reach, and the operation's
+ *   context must lie within it, whether the context exists or not. It sets nothing: adding to a
+ *   person's grants waits for a consent that says the application may do so, and a
+ *   withdrawal never widens an application's delegation.
+ * - **The management authority** ([GRANTS_MANAGE_SCOPE]), which only a service's registration
+ *   carries ([PodOwnerAuthority]), checked against the pod's current owner on every call. It sees
+ *   every grant and sets a person's.
  *
  * **Only a direct grant is withdrawn on a context.** One reaching it from an ancestor's subtree
  * grant (`read**`, `write**`, `manage`) is refused with that ancestor named
@@ -39,6 +48,7 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
  */
 class PodGrantManagement @Inject internal constructor(
   private val ownerAuthority: PodOwnerAuthority,
+  private val manageReach: PodManageReach,
   private val holders: PodGrantHolders,
   private val podGrantsFacade: PodGrantsFacade,
   private val serviceClients: PodServiceClientStore,
@@ -46,25 +56,25 @@ class PodGrantManagement @Inject internal constructor(
   private val webIdUriDeriver: WebIdUriDeriver,
 ) {
 
-  /** How many people, owner's apps and services reach each registered context. */
+  /** How many people, owner's apps and services reach each registered context within the manager's reach. */
   internal fun counts(pod: HostedPod, caller: SempodsCredentials): PodGrantManagementResult<List<ContextHolderCounts>> =
-    authorized(pod, caller) { PodGrantManagementResult.Done(holders.snapshot(pod).counts()) }
+    authorized(pod, caller, target = null) { manager -> PodGrantManagementResult.Done(holders.snapshot(pod, within = manager::covers).counts()) }
 
   /** Who holds grants reaching [contextUri], grouped, with the names `dyn:` apps registered under. */
   internal fun holders(pod: HostedPod, caller: SempodsCredentials, contextUri: String): PodGrantManagementResult<ContextHolders> =
-    authorized(pod, caller) {
-      namedSnapshot(pod).on(contextUri)?.let { PodGrantManagementResult.Done(it) }
+    authorized(pod, caller, contextUri) { manager ->
+      namedSnapshot(pod, manager).on(contextUri)?.let { PodGrantManagementResult.Done(it) }
         ?: PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
     }
 
-  /** [PodGrantHolders.snapshot] with the names `dyn:` apps registered under, as a listing shows them. */
-  private fun namedSnapshot(pod: HostedPod): GrantHoldersSnapshot {
+  /** [PodGrantHolders.snapshot] with the names `dyn:` apps registered under, as a listing shows them to [manager]. */
+  private fun namedSnapshot(pod: HostedPod, manager: GrantManager): GrantHoldersSnapshot {
     // `containsKey`, because `getOrPut` asks again for a stored `null`: an app with no name.
     val names = HashMap<String, String?>()
-    return holders.snapshot(pod) { clientId ->
+    return holders.snapshot(pod, within = manager::covers, appName = { clientId ->
       if (names.containsKey(clientId)) names[clientId]
       else dynamicClients.registrationOf(pod.id, clientId)?.clientName?.takeIf { it.isNotBlank() }.also { names[clientId] = it }
-    }
+    })
   }
 
   /**
@@ -84,14 +94,18 @@ class PodGrantManagement @Inject internal constructor(
    * interrupted after it took the person's grants: the delegations those grants backed are narrowed
    * then. They are also what `SPS-GRANT-015` asks for the delegations of a former owner, which
    * nothing backs.
+   *
+   * A grant reaching the context from an ancestor outside a manager's reach is not the manager's to
+   * see: for that manager the person holds nothing there. Narrowing still keeps what such a grant
+   * backs, since it narrows against everything the person holds.
    */
   internal fun withdrawPerson(
     pod: HostedPod,
     caller: SempodsCredentials,
     contextUri: String,
     webId: String,
-  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller) { authority ->
-    val snapshot = holders.snapshot(pod)
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, contextUri) { manager ->
+    val snapshot = holders.snapshot(pod, within = manager::covers)
     val context = snapshot.on(contextUri)
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
@@ -119,7 +133,7 @@ class PodGrantManagement @Inject internal constructor(
     if (withdrawn is PodGrantManagementResult.Done) {
       logger.info {
         "[grants/withdraw] A person's grants withdrawn: pod='${pod.name}', webId='${LogSafeText.of(person.webId)}', " +
-            "context='$contextUri', by='${authority.webId}'"
+            "context='$contextUri', by='${LogSafeText.of(manager.actor)}'"
       }
     }
     withdrawn
@@ -149,7 +163,9 @@ class PodGrantManagement @Inject internal constructor(
    *
    * Needs the authority approved under [PrivilegedAuthorityRows.GRANTS_CONSENT], which says it
    * shares the owner's data; one approved under the first text is refused with
-   * [PodOwnerAuthorityRefusal.CONSENT_OUTDATED]. The owner holds no WebID grants on their own pod
+   * [PodOwnerAuthorityRefusal.CONSENT_OUTDATED], and a `manage` grant with
+   * [PodGrantManagementDenial.AUTHORITY_ONLY]: no consent for `manage` says yet that it may give
+   * others access. The owner holds no WebID grants on their own pod
    * and is refused ([PodGrantManagementRefusal.OWNER]). On the context namespace a person is given
    * `manage` alone, on every context ([PodGrantManagementRefusal.NAMESPACE]). A grant reaching the
    * context from an ancestor's subtree grant stays as it is. Narrowing ends what the person's apps no
@@ -162,7 +178,8 @@ class PodGrantManagement @Inject internal constructor(
     webId: String,
     permissions: Set<ScopePermission>,
   ): PodGrantManagementResult<GrantChange<PersonHolder>> =
-    authorized(pod, caller, PrivilegedAuthorityRows.GRANTS_CONSENT) { authority ->
+    authorized(pod, caller, contextUri, PrivilegedAuthorityRows.GRANTS_CONSENT) { manager ->
+      if (manager !is GrantManager.Authority) return@authorized PodGrantManagementResult.Denied(PodGrantManagementDenial.AUTHORITY_ONLY)
       require(permissions.isNotEmpty()) { "withdrawing is withdrawPerson's" }
       val snapshot = holders.snapshot(pod)
       val context = snapshot.on(contextUri)
@@ -186,21 +203,24 @@ class PodGrantManagement @Inject internal constructor(
         subjectUris = known,
         contextUri = contextUri,
         grants = permissions.mapTo(mutableSetOf()) { "$contextUri#${it.value}" },
-        grantedBy = authority.webId,
+        grantedBy = manager.actor,
       )
-      val after = namedSnapshot(pod).on(contextUri)?.people?.firstOrNull { it.uris.any(known::contains) }
+      val after = namedSnapshot(pod, manager).on(contextUri)?.people?.firstOrNull { it.uris.any(known::contains) }
         ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
       PodGrantManagementResult.Done(GrantChange(before = before, value = after))
     }
 
-  /** Withdraws what the owner delegated to [clientId] on [contextUri]. */
+  /**
+   * Withdraws what the owner delegated to [clientId] on [contextUri]; for an owner's console, its
+   * own delegation as well.
+   */
   internal fun withdrawOwnerApp(
     pod: HostedPod,
     caller: SempodsCredentials,
     contextUri: String,
     clientId: String,
-  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller) {
-    val snapshot = holders.snapshot(pod)
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, contextUri) { manager ->
+    val snapshot = holders.snapshot(pod, within = manager::covers)
     val context = snapshot.on(contextUri)
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
     val app = context.ownerApps.firstOrNull { it.clientId == clientId }
@@ -208,6 +228,40 @@ class PodGrantManagement @Inject internal constructor(
     directOrRefused(app.grants, contextUri) {
       podGrantsFacade.withdrawDelegationsOn(pod, snapshot.ownerUris, contextUri, clientId)
     }
+  }
+
+  /**
+   * Withdraws what the person [webId] names delegated to [clientId] on [contextUri]: one entry of
+   * their `delegations` as [holders] lists them. [webId] may be any URI the person is known by.
+   *
+   * The person's own grants stay, and so do their delegations to other apps and what another person
+   * delegated to the same [clientId]: two people signing in to one app are two delegations, each
+   * listed under its person. The owner is no person here; the owner's apps are [withdrawOwnerApp]'s.
+   */
+  internal fun withdrawDelegation(
+    pod: HostedPod,
+    caller: SempodsCredentials,
+    contextUri: String,
+    webId: String,
+    clientId: String,
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, contextUri) { manager ->
+    val context = holders.snapshot(pod, within = manager::covers).on(contextUri)
+      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
+    val spellings = webIdUriDeriver.derivableAliases(webId) + webId
+    val person = context.people.firstOrNull { it.uris.any(spellings::contains) }
+      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    val app = person.delegations.firstOrNull { it.clientId == clientId }
+      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    val withdrawn = directOrRefused(app.grants, contextUri) {
+      podGrantsFacade.withdrawDelegationsOn(pod, person.uris, contextUri, clientId)
+    }
+    if (withdrawn is PodGrantManagementResult.Done) {
+      logger.info {
+        "[grants/withdraw] A person's delegation withdrawn: pod='${pod.name}', webId='${LogSafeText.of(person.webId)}', " +
+            "clientId='${LogSafeText.of(clientId)}', context='$contextUri', by='${LogSafeText.of(manager.actor)}'"
+      }
+    }
+    withdrawn
   }
 
   /**
@@ -223,13 +277,16 @@ class PodGrantManagement @Inject internal constructor(
     contextUri: String,
     clientId: String,
     expectedVersion: Long?,
-  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller) { authority ->
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, contextUri) { manager ->
     expectedVersion ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.VERSION_REQUIRED)
-    val context = holders.snapshot(pod).on(contextUri)
+    val snapshot = holders.snapshot(pod, within = manager::covers)
+    val context = snapshot.on(contextUri)
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
-    val registration = serviceClients.find(pod.id, clientId)
+    // A service the manager does not see is answered as one that holds nothing here, whatever
+    // version is named: its grants version would tell that it exists.
+    val registration = serviceClients.find(pod.id, clientId)?.takeIf { snapshot.seesService(clientId) }
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
-    // The precondition first, as RFC 9110 §13.2.2 orders it: a caller holding a stale version
+    // The precondition next, as RFC 9110 §13.2.2 orders it: a caller holding a stale version
     // learns that before anything about what the grants are now.
     if (registration.grantsVersion != expectedVersion) {
       return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.VERSION_MISMATCH)
@@ -242,11 +299,11 @@ class PodGrantManagement @Inject internal constructor(
     val anchored = podGrantsFacade.anchoredAt(contextUri).toSet()
     val kept = registration.scopes - anchored
     val recipient = GrantRecipient.Service(registration.id, clientId, expectedVersion)
-    when (podGrantsFacade.replaceGrants(pod, recipient, kept, grantedBy = authority.webId)) {
+    when (podGrantsFacade.replaceGrants(pod, recipient, kept, grantedBy = manager.actor)) {
       is GrantReplacement.Replaced -> {
         logger.info {
           "[grants/withdraw] A service's grants withdrawn: pod='${pod.name}', clientId='${LogSafeText.of(clientId)}', " +
-              "context='$contextUri', by='${authority.webId}'"
+              "context='$contextUri', by='${LogSafeText.of(manager.actor)}'"
         }
         PodGrantManagementResult.Done(GrantChange(before = registration.scopes.intersect(anchored), value = Unit))
       }
@@ -276,22 +333,60 @@ class PodGrantManagement @Inject internal constructor(
     grants.mapNotNull { it.inheritedFrom }.distinct().sorted()
 
   /**
-   * [PodOwnerAuthority] for [GRANTS_MANAGE_SCOPE], asked by name, approved under [consent] or a later
-   * text; [operation] receives the authority that stood.
+   * Runs [operation] for the manager [caller] is ([GrantManager]), on [target], the context or the
+   * context namespace the operation is on; `null` for one on every context.
+   *
+   * A bearer carrying [GRANTS_MANAGE_SCOPE] is asked about the authority alone, approved under
+   * [consent] or a later text ([PodOwnerAuthority]). Any other is asked about its `manage` grants
+   * ([PodManageReach]): none at all, or none reaching [target], is
+   * [PodGrantManagementResult.Denied], whether [target] is registered or not (`SPS-CORE-018`).
    */
   private inline fun <T> authorized(
     pod: HostedPod,
     caller: SempodsCredentials,
+    target: String?,
     consent: Int = PrivilegedAuthorityRows.FIRST_CONSENT,
-    operation: (PrivilegedAuthority) -> PodGrantManagementResult<T>,
-  ): PodGrantManagementResult<T> =
-    when (val check = ownerAuthority.check(pod, caller, GRANTS_MANAGE_SCOPE, consent)) {
-      is PodOwnerAuthorityCheck.Standing -> operation(check.authority)
-      is PodOwnerAuthorityCheck.Refused -> PodGrantManagementResult.Unauthorized(check.reason)
+    operation: (GrantManager) -> PodGrantManagementResult<T>,
+  ): PodGrantManagementResult<T> {
+    if (GRANTS_MANAGE_SCOPE in caller.oauthScopes) {
+      return when (val check = ownerAuthority.check(pod, caller, GRANTS_MANAGE_SCOPE, consent)) {
+        is PodOwnerAuthorityCheck.Standing -> operation(GrantManager.Authority(check.authority))
+        is PodOwnerAuthorityCheck.Refused -> PodGrantManagementResult.Unauthorized(check.reason)
+      }
     }
+    val reach = manageReach.of(pod, caller)
+    val actor = caller.tokenSub ?: caller.oauthClientId
+    return when {
+      !reach.any || actor == null -> PodGrantManagementResult.Denied(PodGrantManagementDenial.NO_MANAGE)
+      target != null && !reach.covers(target) -> PodGrantManagementResult.Denied(PodGrantManagementDenial.OUT_OF_REACH)
+      else -> operation(GrantManager.Delegate(reach, actor))
+    }
+  }
 
   private companion object {
     private val logger = KotlinLogging.logger {}
+  }
+}
+
+/** Who manages grants on one call, as [PodGrantManagement] let them in. */
+internal sealed interface GrantManager {
+
+  /** Who a change is recorded as made by: a WebID, or a service's client identifier. */
+  val actor: String
+
+  /** Whether a grant anchored at [anchor], a context or the context namespace, is this manager's to list and withdraw. */
+  fun covers(anchor: String): Boolean
+
+  /** The management authority a service holds for the pod's current owner: every grant. */
+  class Authority(val authority: PrivilegedAuthority) : GrantManager {
+    override val actor: String get() = authority.webId
+
+    override fun covers(anchor: String): Boolean = true
+  }
+
+  /** A caller holding `manage`: the grants anchored within [reach]. [actor] is the person it acts for, or the service. */
+  class Delegate(private val reach: ManageReach, override val actor: String) : GrantManager {
+    override fun covers(anchor: String): Boolean = reach.covers(anchor)
   }
 }
 
@@ -308,8 +403,24 @@ internal sealed interface PodGrantManagementResult<out T> {
     val inheritedFrom: List<String> = emptyList(),
   ) : PodGrantManagementResult<Nothing>
 
-  /** The bearer holds no owner authority for [GRANTS_MANAGE_SCOPE]. */
+  /** The bearer carries [GRANTS_MANAGE_SCOPE] and holds no owner authority for it. */
   data class Unauthorized(val reason: PodOwnerAuthorityRefusal) : PodGrantManagementResult<Nothing>
+
+  /** The bearer carries no [GRANTS_MANAGE_SCOPE], and its `manage` grants do not cover the operation. */
+  data class Denied(val reason: PodGrantManagementDenial) : PodGrantManagementResult<Nothing>
+}
+
+/** Why a caller without the management authority may not run a grant-management operation. The adapter words each one. */
+internal enum class PodGrantManagementDenial {
+
+  /** The caller holds no `manage` grant that still stands ([PodManageReach]), or carries no identity to record a change under. */
+  NO_MANAGE,
+
+  /** None of the caller's `manage` grants reaches the context, or the context namespace, the operation is on. */
+  OUT_OF_REACH,
+
+  /** Setting a person's grants, which only the management authority does. */
+  AUTHORITY_ONLY,
 }
 
 /** Why a grant-management operation the bearer was authorized for did nothing. The adapter words each one. */

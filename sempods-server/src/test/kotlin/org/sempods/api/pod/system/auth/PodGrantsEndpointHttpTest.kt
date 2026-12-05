@@ -397,6 +397,56 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `withdrawing one person's delegation leaves their grants, their other apps and another person's delegation to the same app`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val podId = checkNotNull(owned.pod.id)
+    val (bob, carol) = person() to person()
+    listOf(bob, carol).forEach { podGrantsFacade.addWebIdGrants(owned.hosted(), it, listOf("$notes#read"), grantedBy = owned.webId) }
+    // Bob and Carol signed in to one app, and Bob to another as well.
+    val bobsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = bob)
+    val carolsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = carol)
+    podGrantsDao.replaceGrants(podId, "did:web:other.example", bob, setOf("$notes#read"), listOf(bob), bob)
+    val route = "${grantsOf(owned, notes)}/people/${b64(bob)}/apps/${b64(MINTED_CLIENT_ID)}"
+
+    val withdrawn = delete(route, token)
+
+    assertEquals(204, withdrawn.statusCode, withdrawn.responseBody)
+    assertRefused(read(note, bobsApp))
+    assertEquals(200, read(note, carolsApp).statusCode, "Carol's delegation to the same app stays")
+    assertEquals(setOf("$notes#read"), podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)).toSet(), "Bob's own grant stays")
+    val people = list(holders(owned, notes, token)["people"]).associateBy { it["web_id"] }
+    assertEquals(listOf("did:web:other.example"), list(people.getValue(bob)["delegations"]).map { it["client_id"] })
+    assertEquals(listOf(MINTED_CLIENT_ID), list(people.getValue(carol)["delegations"]).map { it["client_id"] })
+    assertEquals(404, delete(route, token).statusCode, "nothing left to withdraw")
+    val audited = auditLog.findRecent(podId).first { it.grantChange != null }.grantChange
+    assertEquals(AuditedGrantChange(MINTED_CLIENT_ID, notes, before = setOf("$notes#read"), after = emptySet()), audited)
+  }
+
+  @Test
+  fun `a person's delegation from an ancestor is refused with that ancestor, and withdrawn there`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val work = owned.context("notes/work")
+    val token = didWeb.accessToken(owned.pod, managing(owned))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read**"), grantedBy = owned.webId)
+    mintScopedToken(owned.pod.name, listOf("$notes#read**"), webId = bob)
+    fun route(context: String) = "${grantsOf(owned, context)}/people/${b64(bob)}/apps/${b64(MINTED_CLIENT_ID)}"
+
+    val refused = delete(route(work), token)
+
+    assertEquals(409, refused.statusCode, refused.responseBody)
+    assertEquals(listOf(notes), json(refused)["inherited_from"])
+    assertEquals(204, delete(route(notes), token).statusCode)
+    val onWork = list(holders(owned, work, token)["people"]).single()
+    assertEquals(emptyList<Any?>(), onWork["delegations"], "the app reaches notes/work no longer")
+    assertEquals(listOf(mapOf("permission" to "read**", "inherited_from" to notes)), onWork["grants"], "Bob still does")
+  }
+
+  @Test
   fun `manage on every context is listed and withdrawn at the namespace the 409 names, and the app keeps its other grants`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -491,6 +541,12 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(404, delete("${grantsOf(owned, notes)}/people/${b64(person())}", token).statusCode)
     assertEquals(404, delete("${grantsOf(owned, notes)}/apps/${b64("dyn:nobody")}", token).statusCode)
     assertEquals(404, delete("${grantsOf(owned, notes)}/services/${b64("svc:nobody")}", token, ifMatch = "\"1\"").statusCode)
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read"), grantedBy = owned.webId)
+    mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = owned.webId)
+    fun delegation(webId: String) = delete("${grantsOf(owned, notes)}/people/${b64(webId)}/apps/${b64(MINTED_CLIENT_ID)}", token)
+    assertEquals(404, delegation(bob).statusCode, "Bob delegated nothing to it")
+    assertEquals(404, delegation(owned.webId).statusCode, "the owner's apps are withdrawn under apps")
   }
 
   @Test
@@ -919,6 +975,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
       auth(http.prepareGet("${podBase(owned)}/_system/auth/grants")).execute(),
       auth(http.prepareGet(base)).execute(),
       auth(http.prepareDelete("$base/people/${b64(person())}")).execute(),
+      auth(http.prepareDelete("$base/people/${b64(person())}/apps/${b64("dyn:x")}")).execute(),
       auth(http.preparePut("$base/people/${b64(person())}").setBody("""{"permissions":["read"]}""")).execute(),
       auth(http.prepareDelete("$base/apps/${b64("dyn:x")}")).execute(),
       auth(http.prepareDelete("$base/services/${b64("svc:x")}").addHeader("If-Match", "\"1\"")).execute(),

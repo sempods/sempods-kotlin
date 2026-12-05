@@ -50,8 +50,14 @@ class PodGrantHolders @Inject internal constructor(
    * @param appName what to call an app acting for a person, asked once per app; `null` for none.
    *   Only a listing and a set show names, so the counts and the withdrawals pass nothing and look
    *   none up.
+   * @param within whether a grant anchored at a context, or at the context namespace, is the
+   *   asking manager's to see ([GrantHoldersSnapshot.within]). Every grant by default.
    */
-  internal fun snapshot(pod: HostedPod, appName: (clientId: String) -> String? = { null }): GrantHoldersSnapshot {
+  internal fun snapshot(
+    pod: HostedPod,
+    appName: (clientId: String) -> String? = { null },
+    within: (anchor: String) -> Boolean = { true },
+  ): GrantHoldersSnapshot {
     val storedPodId = pod.id.objectId()
     val contexts = podContextsDao.fetchByPod(storedPodId).map { it.contextUri }.sorted()
     val lastIssued = refreshTokenStore.lastIssuedPerConnection(pod.id)
@@ -99,6 +105,7 @@ class PodGrantHolders @Inject internal constructor(
       ownerUris = owner.uris,
       services = services,
       reach = GrantReach(pod.baseUrl),
+      within = within,
     )
   }
 
@@ -185,7 +192,7 @@ class PodGrantHolders @Inject internal constructor(
 
 /**
  * Everyone holding a grant on one pod, read once by [PodGrantHolders.snapshot]. [on] answers one
- * context, [counts] every context.
+ * context, [counts] every context, both as far as [within] lets the asking manager see.
  */
 internal class GrantHoldersSnapshot(
   /** The registered contexts, ascending. */
@@ -196,6 +203,13 @@ internal class GrantHoldersSnapshot(
   val ownerUris: Set<String>,
   private val services: List<HeldService>,
   private val reach: GrantReach,
+  /**
+   * Whether a grant anchored at a context, or at the context namespace, lies within the asking
+   * manager's reach. A manager lists only those: a holder reaching a context from
+   * an ancestor above that reach is not shown there, nor counted, and a context outside it is
+   * neither answered nor counted. The management authority sees every grant.
+   */
+  private val within: (anchor: String) -> Boolean = { true },
 ) {
 
   /**
@@ -205,6 +219,10 @@ internal class GrantHoldersSnapshot(
   fun personKnownBy(spellings: Set<String>): Set<String>? =
     people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
 
+  /** Whether the service [clientId] holds a grant anchored within the manager's reach, anywhere on the pod. */
+  fun seesService(clientId: String): Boolean =
+    services.any { service -> service.clientId == clientId && service.grants.any { within(it.contextUri) } }
+
   /**
    * Who holds grants reaching [contextUri]; `null` where no such context is registered. The context
    * namespace is answered too: a `manage` reaching every context is anchored there and withdrawn
@@ -212,6 +230,7 @@ internal class GrantHoldersSnapshot(
    */
   fun on(contextUri: String): ContextHolders? {
     if (contextUri !in contexts && contextUri != reach.namespace) return null
+    if (!within(contextUri)) return null
     return ContextHolders(
       contextUri = contextUri,
       people = people.mapNotNull { person ->
@@ -234,7 +253,7 @@ internal class GrantHoldersSnapshot(
    * data, and apart from them those that only manage it ([ContextHolderCounts.managers]). A service
    * whose tokens reach no data ([ServiceHolder.reachesData]) is in neither.
    */
-  fun counts(): List<ContextHolderCounts> = contexts.map { contextUri ->
+  fun counts(): List<ContextHolderCounts> = contexts.filter(within).map { contextUri ->
     val holders = checkNotNull(on(contextUri))
     val people = holders.people.map { person -> person.grants + person.delegations.flatMap { it.grants } }
     val ownerApps = holders.ownerApps.map { it.grants }
@@ -254,6 +273,7 @@ internal class GrantHoldersSnapshot(
 
   private fun reaching(grants: List<ScopeValidationResult.Context>, contextUri: String): List<ReachingGrant> =
     grants.mapNotNull { reach.reaching(it, contextUri) }
+      .filter { within(it.inheritedFrom ?: contextUri) }
       .distinct()
       .sortedWith(compareBy<ReachingGrant>({ it.inheritedFrom ?: "" }, { it.permission.ordinal }))
 }

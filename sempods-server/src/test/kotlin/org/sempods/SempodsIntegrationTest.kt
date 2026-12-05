@@ -20,6 +20,7 @@ import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodManagementAuthorityStore
 import org.sempods.pods.PodFacade
 import org.sempods.pods.grants.persist.PodGrantsDao
+import org.sempods.pods.grants.persist.PodWebIdGrantsDao
 import org.sempods.pods.HostedPod
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
@@ -73,6 +74,9 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
 
   @Inject
   private lateinit var podGrantsDao: PodGrantsDao
+
+  @Inject
+  private lateinit var podWebIdGrantsDao: PodWebIdGrantsDao
 
   @Inject
   private lateinit var http: TestHttpClient
@@ -337,6 +341,18 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
   protected fun deletePodViaAdminApi(pod: String) {
     val admin = podAccess.hostSessionFor(SempodsRequestAuth.bearer(AdminAuthorizerTestDouble.TEST_ADMIN_SECRET))
     assertEquals(204, admin.deletePod(pod).status)
+  }
+
+  /**
+   * [mintScopedToken] for a person who holds [grants] themselves, as a consent requires before it
+   * delegates them (`SPS-GRANT-013`). A `manage` delegation needs that: administration asks on
+   * every call whether the person still holds what they delegated (`PodManageReach`). Reads and
+   * writes do not ask, so [mintScopedToken] serves them.
+   */
+  protected fun mintDelegatedToken(podName: String, grants: List<String>, webId: String): String {
+    val podId = checkNotNull(podDao.fetchByName(podName)?.id) { "no pod named '$podName'" }
+    podWebIdGrantsDao.addGrants(podId, webId, grants, grantedBy = webId)
+    return mintScopedToken(podName, grants, webId)
   }
 
   /**

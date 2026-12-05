@@ -293,7 +293,9 @@ The rest of this section describes a pod that serves it.
 
 Request `contexts:manage` through owner consent to create or delete any context using
 `PUT` or `DELETE /_system/contexts/{path}`. It follows the same authority rules as service management.
-An ordinary app, including the owner's app, can only manage contexts covered by its `#manage` grants.
+An ordinary app, including the owner's app, can only manage contexts covered by its `#manage` grants,
+while the person who delegated them still holds that `manage`
+([Managing grants](service-clients.md#managing-grants) has the case).
 For example, authority over `apps/notes` does not authorize deletion of `contacts`.
 
 A service client can hold the same authority lastingly; see
