@@ -231,6 +231,40 @@ class PodGrantManagement @Inject internal constructor(
   }
 
   /**
+   * Withdraws what the person [webId] names delegated to [clientId] on [contextUri]: one entry of
+   * their `delegations` as [holders] lists them. [webId] may be any URI the person is known by.
+   *
+   * The person's own grants stay, and so do their delegations to other apps and what another person
+   * delegated to the same [clientId]: two people signing in to one app are two delegations, each
+   * listed under its person. The owner is no person here; the owner's apps are [withdrawOwnerApp]'s.
+   */
+  internal fun withdrawDelegation(
+    pod: HostedPod,
+    caller: SempodsCredentials,
+    contextUri: String,
+    webId: String,
+    clientId: String,
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, contextUri) { manager ->
+    val context = holders.snapshot(pod, within = manager::covers).on(contextUri)
+      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
+    val spellings = webIdUriDeriver.derivableAliases(webId) + webId
+    val person = context.people.firstOrNull { it.uris.any(spellings::contains) }
+      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    val app = person.delegations.firstOrNull { it.clientId == clientId }
+      ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    val withdrawn = directOrRefused(app.grants, contextUri) {
+      podGrantsFacade.withdrawDelegationsOn(pod, person.uris, contextUri, clientId)
+    }
+    if (withdrawn is PodGrantManagementResult.Done) {
+      logger.info {
+        "[grants/withdraw] A person's delegation withdrawn: pod='${pod.name}', webId='${LogSafeText.of(person.webId)}', " +
+            "clientId='${LogSafeText.of(clientId)}', context='$contextUri', by='${LogSafeText.of(manager.actor)}'"
+      }
+    }
+    withdrawn
+  }
+
+  /**
    * Withdraws [clientId]'s direct grants on [contextUri], if its grants are still at
    * [expectedVersion]: the same conditional write as replacing them
    * ([PodServiceClientManagement.replaceGrants]), with the rest of its grants kept. A caller that

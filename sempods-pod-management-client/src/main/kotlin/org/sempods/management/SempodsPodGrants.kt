@@ -118,8 +118,24 @@ class SempodsPodGrants(
     exchange.status(withdrawal(contextIri, PEOPLE, webId).build(), 204, 404) == 204
 
   /**
+   * Withdraws what [webId] delegated to [clientId] on [contextIri]: one of the person's
+   * [SempodsGrantPerson.delegations]. Their own grants and their other apps stay, and so does what
+   * another person delegated to the same app. `true` for `204`, `false` for `404`. The owner's own
+   * apps are [withdrawApp]'s. A pod before 0.4 has no such route and answers `false` too, with the
+   * delegation in place: [holders] still lists it.
+   */
+  @Throws(IOException::class)
+  fun withdrawDelegation(contextIri: String, webId: String, clientId: String): Boolean {
+    val request = session.newRequest(
+      "DELETE", GRANTS, segment(contextIri, "context"), PEOPLE, segment(webId, "WebID"), APPS, segment(clientId, "client ID"),
+    ).header("Accept", APPLICATION_JSON).build()
+    return exchange.status(request, 204, 404) == 204
+  }
+
+  /**
    * Withdraws what the owner delegated to [clientId] on [contextIri]. `true` for `204`, `false` for
-   * `404`. A console withdraws its own delegation this way, on the context its `manage` is anchored at.
+   * `404`. The owner's console withdraws its own delegation this way, on the context its `manage` is
+   * anchored at; a console another person delegated to, with [withdrawDelegation].
    */
   @Throws(IOException::class)
   fun withdrawApp(contextIri: String, clientId: String): Boolean =
