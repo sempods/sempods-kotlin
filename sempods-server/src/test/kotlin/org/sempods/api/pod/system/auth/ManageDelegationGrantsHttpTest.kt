@@ -104,6 +104,59 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a console withdraws one person's delegation, and another person's delegation to the same app stays`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val (bob, carol) = person() to person()
+    listOf(bob, carol).forEach { podGrantsFacade.addWebIdGrants(owned.hosted(), it, listOf("$notes#read"), grantedBy = owned.webId) }
+    val bobsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = bob)
+    val carolsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = carol)
+    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val app = checkNotNull(grants.holders(notes).body).people.single { it.webId == bob }.delegations.single().clientId
+
+    assertTrue(grants.withdrawDelegation(notes, bob, app))
+
+    assertRefused(read(note, bobsApp))
+    assertEquals(200, read(note, carolsApp).statusCode, "Carol signed in to the same app")
+    assertEquals(setOf("$notes#read"), podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)), "Bob's own grant stays")
+    val people = checkNotNull(grants.holders(notes).body).people.associateBy { it.webId }
+    assertTrue(people.getValue(bob).delegations.isEmpty())
+    assertEquals(listOf(app), people.getValue(carol).delegations.map { it.clientId })
+    assertFalse(grants.withdrawDelegation(notes, bob, app), "nothing left to withdraw")
+  }
+
+  @Test
+  fun `a subtree console withdraws a delegation anchored within its reach, and is refused one inherited there or outside it`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val kids = owned.context("family/kids")
+    val notes = owned.context("notes")
+    val inFamily = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(family))
+    val inNotes = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val (bob, dan) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), dan, listOf("$family#read**", "$notes#read"), grantedBy = owned.webId)
+    val dansApp = mintScopedToken(owned.pod.name, listOf("$family#read**", "$notes#read"), webId = dan)
+    val console = connect(owned, bob, setOf("$family#manage"))
+    val grants = grants(owned, console.token)
+    val app = checkNotNull(grants.holders(family).body).people.single { it.webId == dan }.delegations.single().clientId
+
+    assertEquals(403, assertThrows<SempodsStatusException> { grants.withdrawDelegation(notes, dan, app) }.status, "notes is outside its reach")
+    val inherited = assertThrows<SempodsStatusException> { grants.withdrawDelegation(kids, dan, app) }
+    assertEquals(409, inherited.status)
+    assertTrue(family in inherited.bodyExcerpt, "the error document names the ancestor: ${inherited.bodyExcerpt}")
+
+    assertTrue(grants.withdrawDelegation(family, dan, app))
+    assertRefused(read(inFamily, dansApp))
+    assertEquals(200, read(inNotes, dansApp).statusCode, "its grant outside the console's reach stays")
+    // Bob's console withdraws its own delegation last, under Bob.
+    assertTrue(grants.withdrawDelegation(family, bob, console.clientId))
+    assertEquals(403, assertThrows<SempodsStatusException> { grants.counts() }.status)
+    assertEquals(setOf("$family#manage"), podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)), "Bob keeps his manage")
+  }
+
+  @Test
   fun `a subtree console sees and changes only what is anchored within its reach`() {
     val owned = ownedPod()
     val family = owned.context("family")

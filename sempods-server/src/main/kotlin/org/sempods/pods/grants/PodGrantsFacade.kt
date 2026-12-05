@@ -371,7 +371,9 @@ class PodGrantsFacade @Inject constructor(
 
   /**
    * Withdraws what the person known by [subjectUris] delegated to [clientId] anchored at
-   * [contextUri]. Nothing cascades and nothing else is touched — the owner holds no WebID grants.
+   * [contextUri]. Nothing cascades, since nothing rests on a delegation, and nothing else is
+   * touched: the person's own grants, their other apps, and another person's delegation to
+   * [clientId] stay.
    *
    * Where an app is left holding nothing for the person, its refresh tokens end too, named before
    * the emptiness is asked, as [revokeEmptiedFamilies] names them: a consent restoring the grants

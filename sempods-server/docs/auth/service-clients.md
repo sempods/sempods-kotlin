@@ -239,6 +239,7 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 | `GET /_system/auth/grants/{context}` | Who holds grants reaching one context, grouped |
 | `PUT /_system/auth/grants/{context}/people/{webId}` | Make `{"permissions": [...]}` the person's direct grants there; answers their entry |
 | `DELETE /_system/auth/grants/{context}/people/{webId}` | Withdraw the person's direct grants there, and the apps acting for them that those grants backed |
+| `DELETE /_system/auth/grants/{context}/people/{webId}/apps/{clientId}` | Withdraw what the person delegated to the app there, and keep their own grants and other apps |
 | `DELETE /_system/auth/grants/{context}/apps/{clientId}` | Withdraw what the owner delegated to the app there |
 | `DELETE /_system/auth/grants/{context}/services/{clientId}` | Withdraw the service's direct grants there and keep its others; send `If-Match` with its `grants_version` |
 
@@ -252,7 +253,8 @@ console holds `family/kids#manage`. It lists Dan's `family/kids#read` and not Ca
 `family#write**`, which reaches `family/kids` from above. On `family`, on the context
 namespace and on every other context it is answered `403`, whether that context exists or not.
 Only `manage` on the namespace reaches the grants anchored there. The owner's console withdraws its
-own delegation with `DELETE …/grants/{namespace}/apps/{its clientId}`.
+own delegation with `DELETE …/grants/{namespace}/apps/{its clientId}`, and Bob's console its own
+with `DELETE …/grants/{family/kids}/people/{Bob}/apps/{its clientId}`.
 
 The delegation holds while the person behind it holds that `manage`. Once Alice no longer owns the
 pod, her console is answered `403`, and the [context catalogue](oauth.md#managing-contexts) shows it
@@ -326,6 +328,11 @@ the same way; one reaching the context from an ancestor answers `409` like a gra
 Sending a withdrawal again finishes one that was interrupted. An app left holding nothing loses its
 refresh tokens.
 
+Withdrawing one delegation ends what one person gave one app on the context, and nothing else:
+their own grants stay, and so do their other apps. Bob and Carol who signed in to the same app are
+two delegations, one under each of them, and withdrawing Bob's leaves Carol's. A delegation reaching
+the context from an ancestor answers `409`. The owner's apps are withdrawn under `apps`.
+
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:
 
@@ -363,9 +370,9 @@ Every call a service makes is in the [service audit log](operations.md#service-a
 with its answer, and a set or a withdrawal with the person or client, the context and the grants
 before and after. An application's calls are not.
 
-Withdrawing a single delegation of another person, and setting the grants of an app or a service,
-are not offered. The [pod management client](../../../sempods-pod-management-client/README.md) wraps these
-routes for the JVM.
+Setting the grants of an app or a service is not offered. The
+[pod management client](../../../sempods-pod-management-client/README.md) wraps these routes for
+the JVM.
 
 ## Managing service clients
 

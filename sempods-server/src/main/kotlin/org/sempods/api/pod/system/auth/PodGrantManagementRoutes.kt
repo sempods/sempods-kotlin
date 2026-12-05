@@ -131,6 +131,24 @@ class PodGrantManagementRoutes @Inject internal constructor(
     }) { withdrawn(requestContext, subject, contextUri, it) }
   }
 
+  /** Withdraws one person's delegation to one app on the context, and keeps their own grants and other apps. */
+  fun withdrawDelegation(
+    pod: String,
+    context: String,
+    webId: String,
+    clientId: String,
+    requestContext: ContainerRequestContext,
+  ): Response {
+    lateinit var contextUri: String
+    lateinit var app: String
+    return answer(pod, requestContext, { p, caller ->
+      contextUri = decode(context, "context")
+      val subject = decode(webId, "WebID")
+      app = decode(clientId, "client_id")
+      management.withdrawDelegation(p, caller, contextUri, subject, app)
+    }) { withdrawn(requestContext, app, contextUri, it) }
+  }
+
   /** Withdraws one of the owner's own delegations on the context. */
   fun withdrawApp(
     pod: String,
