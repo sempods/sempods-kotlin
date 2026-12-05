@@ -89,7 +89,7 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
     }
 
     // `SPS-CTX-034`: a `manage` grant is reported with or without the module.
-    val manages = mintScopedToken(pod.name, listOf("$notes#manage"))
+    val manages = mintDelegatedToken(pod.name, listOf("$notes#manage"), webId = "https://id.test/user")
     assertEquals(listOf("manage"), listed(manages)["permissions"])
     val managed = catalogue(manages, "application/n-quads").responseBody
     assertTrue(SempodsVocabulary.MANAGEABLE_CONTEXT in managed, managed)

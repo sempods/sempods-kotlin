@@ -245,11 +245,14 @@ class PodGrantManagement @Inject internal constructor(
     expectedVersion: Long?,
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, contextUri) { manager ->
     expectedVersion ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.VERSION_REQUIRED)
-    val context = holders.snapshot(pod, within = manager::covers).on(contextUri)
+    val snapshot = holders.snapshot(pod, within = manager::covers)
+    val context = snapshot.on(contextUri)
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.UNKNOWN_CONTEXT)
-    val registration = serviceClients.find(pod.id, clientId)
+    // A service the manager does not see is answered as one that holds nothing here, whatever
+    // version is named: its grants version would tell that it exists.
+    val registration = serviceClients.find(pod.id, clientId)?.takeIf { snapshot.seesService(clientId) }
       ?: return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
-    // The precondition first, as RFC 9110 §13.2.2 orders it: a caller holding a stale version
+    // The precondition next, as RFC 9110 §13.2.2 orders it: a caller holding a stale version
     // learns that before anything about what the grants are now.
     if (registration.grantsVersion != expectedVersion) {
       return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.VERSION_MISMATCH)

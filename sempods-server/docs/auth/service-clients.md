@@ -223,7 +223,7 @@ The routes take one of two bearers:
 
 | Bearer | What it manages |
 |---|---|
-| An application holding `manage`: the owner delegates `{pod}/_system/contexts#manage` in the [consent dialog](oauth.md#authorize-flow-overview) as the whole pod, or someone delegates `manage` on a subtree | The grants anchored at or below that anchor. It sets no person's grants |
+| An application holding `manage`: the owner delegates `{pod}/_system/contexts#manage` in the [consent dialog](oauth.md#authorize-flow-overview) as the whole pod, or someone delegates `manage` on a subtree. A service whose own grants include `manage` takes the same row | The grants anchored at or below that anchor. It sets no person's grants |
 | A service holding the [management authority](#managing-a-pod-as-a-service), whose token carries `grants:manage`. An authorization request naming that scope is refused `invalid_scope` | Every grant. It also sets a person's |
 
 The routes are experimental and specific to this implementation:
@@ -247,7 +247,7 @@ every context is anchored. It answers like a context: its holders are those mana
 context, a withdrawal there ends that `manage` and keeps the holder's other grants, and a set there
 gives a person `manage` alone. The counts leave it out.
 
-An application lists, counts and withdraws only the grants anchored within its `manage`. Bob's
+A `manage` holder lists, counts and withdraws only the grants anchored within its `manage`. Bob's
 console holds `family/kids#manage`. It lists Dan's `family/kids#read` and not Carol's
 `family#write**`, which reaches `family/kids` from above. On `family`, on the context
 namespace and on every other context it is answered `403`, whether that context exists or not.
@@ -255,7 +255,10 @@ Only `manage` on the namespace reaches the grants anchored there. The owner's co
 own delegation with `DELETE …/grants/{namespace}/apps/{its clientId}`.
 
 The delegation holds while the person behind it holds that `manage`. Once Alice no longer owns the
-pod, her console is answered `403`, except where her own grants still give her `manage`. Once Bob's
+pod, her console is answered `403`, and the [context catalogue](oauth.md#managing-contexts) shows it
+no `manage`. The stored delegation is not narrowed, though: if Alice is given `manage` later, her
+console reaches it again without a new consent, which `SPS-GRANT-019` rules out
+([#527](https://github.com/sempods/sempods-kotlin/issues/527)). Once Bob's
 `family/kids#manage` is withdrawn, his console is answered `403`.
 
 The answer for one context groups its holders by person. An app acting for a person is listed under
@@ -351,7 +354,7 @@ same consent URL then offers "Allow again".
 | `204` | Withdrawn |
 | `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
 | `403` | A bearer whose `manage` does not reach the context, or no longer stands; a set by an application; the authority after a change of owner, or a set under an authority approved before it could share |
-| `404` | No such context, or the holder reaches nothing there |
+| `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |
 | `428` | Withdrawing a service without `If-Match` |

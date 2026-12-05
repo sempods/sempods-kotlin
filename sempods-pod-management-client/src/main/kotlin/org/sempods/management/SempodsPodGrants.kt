@@ -24,7 +24,7 @@ import java.util.Base64
  *
  * | Bearer | Reaches |
  * |---|---|
- * | An application's, whose grants include `manage` — `{pod}/_system/contexts#manage`, which the owner can delegate as "every context", or `manage` on a subtree | the grants anchored at or below that anchor. [setPerson] answers `403` |
+ * | An application's, whose grants include `manage` — `{pod}/_system/contexts#manage`, which the owner can delegate as "every context", or `manage` on a subtree — or a service's whose own grants include one | the grants anchored at or below that anchor. [setPerson] answers `403` |
  * | A service's holding the pod's management authority, carrying `grants:manage` | every grant |
  *
  * An application's `manage` holds as long as the person who delegated it still holds it: once the

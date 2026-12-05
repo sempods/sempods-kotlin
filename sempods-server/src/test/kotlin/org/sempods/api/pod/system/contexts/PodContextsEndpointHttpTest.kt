@@ -1013,7 +1013,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val reached = listOf(rootPath, childPath, grandchildPath).map { contextUri(pod.name, it) }.toSet()
 
     fun listed(permission: String): PodContextsListResponse {
-      val token = mintScopedToken(pod.name, listOf("$rootContextUri#$permission"))
+      val token = mintDelegatedToken(pod.name, listOf("$rootContextUri#$permission"), webId = "https://id.test/${TestUtil.randomId()}")
       val response = http.prepareGet(contextsBaseUrl(pod.name))
         .addHeader("Accept", "application/json")
         .addHeader("Authorization", "Bearer $token")

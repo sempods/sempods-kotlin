@@ -219,6 +219,10 @@ internal class GrantHoldersSnapshot(
   fun personKnownBy(spellings: Set<String>): Set<String>? =
     people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
 
+  /** Whether the service [clientId] holds a grant anchored within the manager's reach, anywhere on the pod. */
+  fun seesService(clientId: String): Boolean =
+    services.any { service -> service.clientId == clientId && service.grants.any { within(it.contextUri) } }
+
   /**
    * Who holds grants reaching [contextUri]; `null` where no such context is registered. The context
    * namespace is answered too: a `manage` reaching every context is anchored there and withdrawn

@@ -131,6 +131,24 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a subtree console learns nothing about a service it does not see`() {
+    val owned = ownedPod()
+    val kids = owned.context("family/kids")
+    val notes = owned.context("notes")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$kids#manage"), grantedBy = owned.webId)
+    val hidden = services.register(owned.pod, name = "Hidden Sync")
+    services.confirm(owned.pod, hidden.clientId, owned.cookie, setOf("$notes#read"))
+    val seen = services.register(owned.pod, name = "Kids Sync")
+    services.confirm(owned.pod, seen.clientId, owned.cookie, setOf("$kids#read", "$notes#read"))
+    val console = connect(owned, bob, setOf("$kids#manage"))
+
+    // No grants version, stale or not, tells the console that a service outside its reach exists.
+    assertEquals(404, withdrawService(owned, kids, hidden.clientId, console.token, ifMatch = "\"999\"").statusCode)
+    assertEquals(412, withdrawService(owned, kids, seen.clientId, console.token, ifMatch = "\"999\"").statusCode)
+  }
+
+  @Test
   fun `a console sets no person's grants`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -150,28 +168,25 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a console loses its access when the owner changes, and keeps what the former owner's grants give`() {
+  fun `a console loses its access when the owner changes`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
-    val photos = owned.context("photos")
+    owned.context("photos")
     val console = connect(owned, owned.webId, setOf(owned.everyContext))
     val grants = grants(owned, console.token)
     assertEquals(200, grants.holders(notes).status)
+    assertEquals(listOf("manage"), catalogue(owned, console.token)[notes])
 
     val newOwner = webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email)
     podDao.setOwner(checkNotNull(owned.pod.id), newOwner)
 
+    assertEquals(emptyMap(), catalogue(owned, console.token), "the catalogue reports no manage that no longer stands")
+    assertEquals(404, http.prepareGet(notes).addHeader("Authorization", "Bearer ${console.token}").addHeader("Accept", "application/json").execute().statusCode)
     assertEquals(403, assertThrows<SempodsStatusException> { grants.counts() }.status)
     assertEquals(403, assertThrows<SempodsStatusException> { grants.holders(notes) }.status)
     assertEquals(403, assertThrows<SempodsStatusException> { grants.withdrawApp(owned.namespace, console.clientId) }.status)
     assertEquals(403, contextChange(owned, "notes/2026", console.token, create = true).statusCode)
     assertEquals(403, contextChange(owned, "photos", console.token, create = false).statusCode)
-
-    // `SPS-GRANT-015`: what the former owner holds explicitly still backs the console there.
-    podGrantsFacade.addWebIdGrants(owned.hosted(), owned.webId, listOf("$notes#manage"), grantedBy = newOwner)
-    assertEquals(listOf(notes), checkNotNull(grants.counts().body).map { it.contextIri })
-    assertEquals(201, contextChange(owned, "notes/2026", console.token, create = true).statusCode)
-    assertEquals(403, assertThrows<SempodsStatusException> { grants.holders(photos) }.status)
   }
 
   @Test
@@ -225,6 +240,24 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val url = "${podBase(owned)}/_system/contexts/$path"
     val request = if (create) http.preparePut(url).addHeader("Content-Type", "application/json").setBody("{}") else http.prepareDelete(url)
     return request.addHeader("Authorization", "Bearer $token").execute()
+  }
+
+  private fun withdrawService(owned: Owned, context: String, clientId: String, token: String, ifMatch: String): TestHttpResponse =
+    http.prepareDelete("${grantsOf(owned, context)}/services/${b64(clientId)}")
+      .addHeader("Authorization", "Bearer $token")
+      .addHeader("If-Match", ifMatch)
+      .execute()
+
+  /** The context catalogue as [token] sees it: each context's IRI and what the caller may do there. */
+  @Suppress("UNCHECKED_CAST")
+  private fun catalogue(owned: Owned, token: String): Map<String, List<String>> {
+    val response = http.prepareGet("${podBase(owned)}/_system/contexts")
+      .addHeader("Authorization", "Bearer $token")
+      .addHeader("Accept", "application/json")
+      .execute()
+    assertEquals(200, response.statusCode, response.responseBody)
+    return (json(response)["contexts"] as List<Map<String, Any?>>)
+      .associate { it["context_iri"] as String to it["permissions"] as List<String> }
   }
 
   private fun read(resource: URI, bearer: String): TestHttpResponse =

@@ -14,6 +14,7 @@ import org.sempods.pods.PodFacade
 import org.sempods.pods.grants.ContextPermissionEntry
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PodContextPermissionResolver
+import org.sempods.pods.grants.PodManageReach
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.flows.PodOwnerAuthority
 import org.sempods.pods.oauth.flows.PodOwnerAuthorityCheck
@@ -40,7 +41,7 @@ import org.sempods.pods.ResourceValidator
  * module, served by `:sempods-context-management` on the same path through
  * [PodContextLifecycleRoutes]. Without it no caller holds the registry authority below
  * ([ServedModules]); a context a `manage` grant reaches is reported as manageable all the same
- * (`SPS-CTX-034`).
+ * (`SPS-CTX-034`), as far as that grant still stands ([PodManageReach]).
  *
  * The catalogue shows a bearer carrying the owner's approved [CONTEXTS_MANAGE_SCOPE] every registered
  * context as `manage` alone ([holdsRegistryAuthority]).
@@ -62,6 +63,7 @@ import org.sempods.pods.ResourceValidator
 class PodContextsEndpoint @Inject internal constructor(
   private val podContextsDao: PodContextsDao,
   private val contextPermissionResolver: PodContextPermissionResolver,
+  private val manageReach: PodManageReach,
   private val ownerAuthority: PodOwnerAuthority,
   private val podFacade: PodFacade,
   private val bearerRoutes: PodBearerRoutes,
@@ -107,6 +109,7 @@ class PodContextsEndpoint @Inject internal constructor(
       visibleContexts = credentials.restrictedContexts.orEmpty(),
       podBaseUrl = podBaseUrl,
       registryContexts = if (registryAuthority) listOf(dbo.contextUri) else emptyList(),
+      manages = manages(pod, credentials),
     )
     val entry = effective.byContext[dbo.contextUri]
       ?: throw ContextRegistryResponses.unknownContext()
@@ -140,6 +143,7 @@ class PodContextsEndpoint @Inject internal constructor(
       visibleContexts = credentials.restrictedContexts.orEmpty(),
       podBaseUrl = podBaseUrl,
       registryContexts = if (holdsRegistryAuthority(pod, credentials)) rows.map { it.contextUri } else emptyList(),
+      manages = manages(pod, credentials),
     )
 
     val format = ContextRegistryNegotiation.select(httpHeaders.getHeaderString(HttpHeaders.ACCEPT)) ?: return ContextRegistryResponses.notAcceptable()
@@ -176,6 +180,10 @@ class PodContextsEndpoint @Inject internal constructor(
         }
     }
   }
+
+  /** Where the `manage` of [credentials] still stands ([PodManageReach]); a caller holding none asks nothing more. */
+  private fun manages(pod: String, credentials: SempodsCredentials): (String) -> Boolean =
+    manageReach.of(bearerRoutes.hosted(bearerRoutes.fetchPodOrThrow(pod)), credentials)::covers
 
   private fun PodContextDbo.toResponse(entry: ContextPermissionEntry): PodContextResponse {
     return PodContextResponse(

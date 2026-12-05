@@ -8,14 +8,17 @@ import org.sempods.pods.mongo.persist.objectId
 
 /**
  * What a caller administers on a pod: its `manage` grants, as far as they still stand. Context
- * creation and deletion and the grant routes ask here.
+ * creation and deletion, the grant routes and the context catalogue ask here.
  *
  * **An application's `manage` holds only while the person it acts for holds it** (`SPS-GRANT-015`).
  * Cascades narrow a delegation when a grant is withdrawn ([PodGrantsFacade]), but nothing runs when
  * a pod changes owner: this server never moves a pod, and a deployment that does writes the pod row
  * directly. So each call intersects the delegation with what the person holds now
  * ([PodGrantsFacade.resolveUserGrants]), and a former owner's console keeps only what their
- * explicit grants give. Reads and writes skip this ([PodContextPermissionResolver.resolve] says why).
+ * explicit grants give. The stored delegation stays as it is, so a grant the former owner receives
+ * later backs it again, which `SPS-GRANT-019` rules out
+ * ([#527](https://github.com/sempods/sempods-kotlin/issues/527)). Reads and writes skip this
+ * ([PodContextPermissionResolver.resolve] says why).
  *
  * The person is the token's subject, its twins, and the URIs the dialog recognised at consent
  * ([org.sempods.pods.grants.persist.PodGrantDbo.subjectUris]). A service acting as itself, or a

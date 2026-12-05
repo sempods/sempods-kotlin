@@ -172,6 +172,9 @@ class PodContextPermissionResolver @Inject constructor(
    * - [registryContexts]: the registered contexts the caller may create and delete by the owner's
    *   `contexts:manage` authority ([ContextPermissionSource.OWNER]). That bearer is privileged and
    *   resolves no grants, so the two do not meet.
+   * - [manages]: whether the caller's `manage` still reaches a context ([ManageReach.covers]). A
+   *   `manage` among [effectiveScopes] that no longer stands is not reported: the catalogue shows
+   *   what the grant routes and the context lifecycle answer.
    *
    * Readable, writable and manageable are reported independently (`SPS-CTX-034`): `write` implies
    * `read`, and `manage` implies neither.
@@ -187,6 +190,7 @@ class PodContextPermissionResolver @Inject constructor(
     visibleContexts: Set<URI>,
     podBaseUrl: String,
     registryContexts: Collection<String> = emptyList(),
+    manages: (contextUri: String) -> Boolean = { true },
   ): EffectiveContextPermissions {
     // Without `read**` and `write**`: [effectiveScopes] carries a plain grant per registered context
     // one reaches ([expandSubtrees]), so their anchor counts where it is registered. `manage` keeps
@@ -194,6 +198,7 @@ class PodContextPermissionResolver @Inject constructor(
     val reach = GrantReach(podBaseUrl)
     val permissionsByContext: Map<String, Set<ScopePermission>> = parse(effectiveScopes, podBaseUrl)
       .filter { (!it.permission.subtree || it.permission.administers) && it.contextUri != reach.namespace }
+      .filter { !it.permission.administers || manages(it.contextUri) }
       .groupBy({ it.contextUri }, { it.permission })
       .mapValues { (_, perms) -> perms.toSet() }
 
