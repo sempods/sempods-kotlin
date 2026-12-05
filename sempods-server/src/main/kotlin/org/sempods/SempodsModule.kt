@@ -107,6 +107,7 @@ import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.PodContextPermissionResolver
 import org.sempods.pods.grants.PodGrantHolders
 import org.sempods.pods.grants.PodGrantsFacade
+import org.sempods.pods.grants.PodManageReach
 import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
@@ -214,6 +215,7 @@ class SempodsModule : BaseModule() {
     bind<PodContextPermissionResolver>().asSingleton()
     bind<PodGrantsFacade>().asSingleton()
     bind<PodGrantHolders>().asSingleton()
+    bind<PodManageReach>().asSingleton()
     bind<PodTokenAuthenticator>().asSingleton()
     bind<PodRequestVerifier>().to(PodTokenAuthenticator::class.java)
     bindPodAuthorizer()

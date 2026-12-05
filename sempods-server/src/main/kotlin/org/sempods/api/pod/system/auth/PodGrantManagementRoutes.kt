@@ -11,6 +11,7 @@ import org.sempods.api.PodBearerRoutes
 import org.sempods.api.ServiceRequestAudit
 import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.utils.UriEncodingUtil
+import org.sempods.mcp.core.BearerChallenge
 import org.sempods.pods.HostedPod
 import org.sempods.pods.grants.AppHolder
 import org.sempods.pods.grants.PersonHolder
@@ -24,6 +25,7 @@ import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.oauth.serviceclients.persist.AuditedGrantChange
 import org.sempods.pods.oauth.flows.GrantChange
 import org.sempods.pods.oauth.flows.PodGrantManagement
+import org.sempods.pods.oauth.flows.PodGrantManagementDenial
 import org.sempods.pods.oauth.flows.PodGrantManagementRefusal
 import org.sempods.pods.oauth.flows.PodGrantManagementResult
 import java.net.URI
@@ -34,9 +36,10 @@ import java.time.temporal.ChronoUnit
 /**
  * [PodGrantManagement] as the answers of `{pod}/_system/auth/grants`: who holds grants on each
  * context, and the withdrawal of one direct grant. The routes are `:sempods-pod-management`'s; each
- * method here reads the pod and the bearer, which must carry [GRANTS_MANAGE_SCOPE], runs the
- * operation and words the answer, so a route cannot reach the operation without its checks. What
- * each answers is `sempods-server/docs/auth/service-clients.md` §"Managing grants".
+ * method here reads the pod and the bearer — one whose `manage` grants reach the context, or one
+ * carrying [GRANTS_MANAGE_SCOPE] — runs the operation and words the answer, so a route cannot reach
+ * the operation without its checks. What each answers is
+ * `sempods-server/docs/auth/service-clients.md` §"Managing grants".
  *
  * Context IRIs, WebIDs and client identifiers arrive as path segments in base64url without padding,
  * as on `_system/resources`: a WebID's slashes would not survive percent-encoding in a segment.
@@ -50,7 +53,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
 
   /**
    * How many people, owner's apps and services reach each registered context's data, and in
-   * `managers` how many only manage it.
+   * `managers` how many only manage it: every context within the caller's reach.
    */
   fun counts(pod: String, requestContext: ContainerRequestContext): Response =
     answer(pod, requestContext, { p, caller -> management.counts(p, caller) }) { counts ->
@@ -192,7 +195,26 @@ class PodGrantManagementRoutes @Inject internal constructor(
       is PodGrantManagementResult.Refused -> refused(result)
       is PodGrantManagementResult.Unauthorized ->
         bearerRoutes.ownerAuthorityRefused(podDbo.name, result.reason, GRANTS_MANAGE_SCOPE, manages = "grants")
+      is PodGrantManagementResult.Denied -> denied(podDbo.name, result.reason)
     }
+
+  /**
+   * `403 insufficient_scope` with the pod's RFC 6750 challenge, the answer the management authority
+   * gives when it does not stand: the token is valid, and what it holds does not cover this.
+   */
+  private fun denied(podName: String, reason: PodGrantManagementDenial): Response {
+    val description = when (reason) {
+      PodGrantManagementDenial.NO_MANAGE -> "this caller manages no context on this pod"
+      PodGrantManagementDenial.OUT_OF_REACH -> "no manage grant of this caller reaches this context"
+      PodGrantManagementDenial.AUTHORITY_ONLY ->
+        "setting a person's grants needs the pod's management authority; a manage grant lists and withdraws them"
+    }
+    return Response.status(403)
+      .header(HttpHeaders.WWW_AUTHENTICATE, bearerRoutes.challenge(podName, BearerChallenge.INSUFFICIENT_SCOPE))
+      .entity(mapOf("error" to BearerChallenge.INSUFFICIENT_SCOPE, "error_description" to description))
+      .type(MediaType.APPLICATION_JSON)
+      .build()
+  }
 
   private fun refused(refusal: PodGrantManagementResult.Refused): Response = when (refusal.reason) {
     PodGrantManagementRefusal.UNKNOWN_CONTEXT -> error(404, "no context is registered at this IRI on this pod")

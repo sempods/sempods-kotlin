@@ -14,8 +14,9 @@ import java.net.URI
  * permission rules of sempods-spec `spec/core/grants.md` §2 and §3 ([GrantReach]).
  *
  * The read path ([resolve], called from [GrantStorePodAuthorizer]), the write path
- * ([writesContext], from `PodContextWriteAuthorizer`), context creation and deletion
- * ([managesContext]) and the catalogue ([describeEffectivePermissions]) all ask here. A subtree
+ * ([writesContext], from `PodContextWriteAuthorizer`) and the catalogue
+ * ([describeEffectivePermissions]) ask here; administration asks [PodManageReach], over the grants
+ * [parse] validates and the same [GrantReach]. A subtree
  * grant (`read**`, `write**`, `manage`) is expanded live over the registered contexts below its
  * anchor, so a context registered after the grant is reached on the next request.
  *
@@ -145,13 +146,6 @@ class PodContextPermissionResolver @Inject constructor(
    */
   fun writesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
     reachedBy(scopes, podBaseUrl, contextUri) { it.writes }
-
-  /**
-   * Whether one of [scopes] administers [contextUri], registered or not: `manage` on it, on an
-   * ancestor by the slash-delimited rule, or on the context namespace.
-   */
-  fun managesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
-    reachedBy(scopes, podBaseUrl, contextUri) { it.administers }
 
   /**
    * Whether a grant among [scopes] that [allows] reaches [contextUri]. Validated one at a time and

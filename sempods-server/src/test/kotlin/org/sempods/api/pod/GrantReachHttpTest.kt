@@ -28,7 +28,7 @@ class GrantReachHttpTest : SempodsIntegrationTest() {
     val root = context(pod, "apps/notes")
     val child = context(pod, "apps/notes/events")
     val event = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(child), name = "event-${randomId()}")
-    val manager = mintScopedToken(pod.name, listOf("$root#manage"), webId = person())
+    val manager = mintDelegatedToken(pod.name, listOf("$root#manage"), webId = person())
 
     assertEquals(404, read(event, manager).statusCode, "a manager does not learn the event exists")
     assertEquals(403, write(pod, child, manager).statusCode)

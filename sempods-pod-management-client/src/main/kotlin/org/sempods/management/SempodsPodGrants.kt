@@ -12,18 +12,24 @@ import java.util.Base64
 
 /**
  * The grants held on each context of a pod, the withdrawal of one direct grant, and setting what a
- * person holds on one — what an owner console shows its owner. Only explicit grants are listed: a public context is readable by anyone,
- * and withdrawing grants leaves that as it is. `sempods-server/docs/auth/service-clients.md`
- * §"Managing grants" has the pod's side.
+ * person holds on one — what an owner console shows its owner. Only explicit grants are listed: a
+ * public context is readable by anyone, and withdrawing grants leaves that as it is.
+ * `sempods-server/docs/auth/service-clients.md` §"Managing grants" has the pod's side.
  *
  * **These routes are the sempods reference implementation's own, and stay so:** the specification
  * leaves an owner's grant management to implementations (sempods-spec#137). That is why this is a
  * module of its own rather than a group of `:sempods-client`, which speaks what any pod offers.
  *
- * Every call needs a bearer carrying `grants:manage`, which only a service client holding the pod's
- * management authority receives. A pod offering it lists the scope in
- * `sempods_service_management_scopes` in its authorization-server metadata. A pod that does not
- * serves none of these routes: [counts], [holders] and [setPerson] answer `404`, and a withdrawal `false`.
+ * Every call needs one of two bearers:
+ *
+ * | Bearer | Reaches |
+ * |---|---|
+ * | An application's, whose grants include `manage` — `{pod}/_system/contexts#manage`, which the owner can delegate as "every context", or `manage` on a subtree | the grants anchored at or below that anchor. [setPerson] answers `403` |
+ * | A service's holding the pod's management authority, carrying `grants:manage` | every grant |
+ *
+ * An application's `manage` holds as long as the person who delegated it still holds it: once the
+ * owner no longer owns the pod, their console is answered `403`. A pod without these routes answers
+ * [counts], [holders] and [setPerson] with `404`, and a withdrawal with `false`.
  *
  * ```java
  * var grants = new SempodsPodGrants(new SempodsSession(pod, SempodsRequestAuth.bearer(token)), client);
@@ -49,7 +55,7 @@ import java.util.Base64
  * |---|---|
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
  * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
- * | `403` with `error="insufficient_scope"` | the token lacks `grants:manage`, the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
+ * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [setPerson] with a `manage` grant; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
  * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
@@ -63,8 +69,9 @@ class SempodsPodGrants(
   private val exchange = SempodsExchange(calls)
 
   /**
-   * How many people, owner's apps and services hold grants reaching each registered context, in one
-   * request. A service holding the management authority is not counted: its tokens reach no data.
+   * How many people, owner's apps and services hold grants reaching each registered context the
+   * bearer manages, in one request. A service holding the management authority is not counted: its
+   * tokens reach no data.
    */
   @Throws(IOException::class)
   fun counts(): SempodsResponse<List<SempodsContextHolderCounts>> = countsJson().map { GrantsJson.counts(it) }
@@ -110,7 +117,10 @@ class SempodsPodGrants(
   fun withdrawPerson(contextIri: String, webId: String): Boolean =
     exchange.status(withdrawal(contextIri, PEOPLE, webId).build(), 204, 404) == 204
 
-  /** Withdraws what the owner delegated to [clientId] on [contextIri]. `true` for `204`, `false` for `404`. */
+  /**
+   * Withdraws what the owner delegated to [clientId] on [contextIri]. `true` for `204`, `false` for
+   * `404`. A console withdraws its own delegation this way, on the context its `manage` is anchored at.
+   */
   @Throws(IOException::class)
   fun withdrawApp(contextIri: String, clientId: String): Boolean =
     exchange.status(withdrawal(contextIri, APPS, clientId).build(), 204, 404) == 204

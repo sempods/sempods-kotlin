@@ -9,11 +9,11 @@ import org.eclipse.rdf4j.model.util.Values
 import org.sempods.ExperimentalSempodsServerApi
 import org.sempods.SempodsConfig
 import org.sempods.api.PodBearerRoutes
-import org.sempods.api.pod.resources.PodContextWriteAuthorizer
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.contexts.persist.PodContextDbo
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
+import org.sempods.pods.grants.PodManageReach
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.flows.PodOwnerAuthority
 import org.sempods.pods.oauth.flows.PodOwnerAuthorityCheck
@@ -36,7 +36,7 @@ import java.net.URI
 @ExperimentalSempodsServerApi
 class PodContextLifecycleRoutes @Inject internal constructor(
   private val podFacade: PodFacade,
-  private val contextWriteAuthorizer: PodContextWriteAuthorizer,
+  private val manageReach: PodManageReach,
   private val ownerAuthority: PodOwnerAuthority,
   private val bearerRoutes: PodBearerRoutes,
   private val config: SempodsConfig,
@@ -113,9 +113,10 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    *    every context, registered or not, and needs nothing granted — which is what lets a fresh pod
    *    get its first context from a program (`SPS-CTX-019`).
    * 2. A `manage` grant reaching [contextUri] — on it, on an ancestor by the slash-delimited rule, or
-   *    on the context namespace ([PodContextWriteAuthorizer.managesContext]) — a service client, or
-   *    an app the owner or another person delegated it to. It needs no write grant: deleting a
-   *    context is administration, not a write into it (`SPS-CTX-019`).
+   *    on the context namespace — a service client, or an app the owner or another person delegated
+   *    it to, as far as that person still holds it ([PodManageReach]). It needs no write grant:
+   *    deleting a context is administration, not a write into it (`SPS-CTX-019`). The grant routes
+   *    ask the same.
    *
    * **Ownership alone is neither.** A bearer whose `sub` owns the pod is an application holding
    * what was approved for it (`SPS-GRANT-011`, `SPS-GRANT-013`); an app approved for one context
@@ -134,7 +135,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
       }
     }
 
-    if (contextWriteAuthorizer.managesContext(credentials, contextUri)) {
+    if (manageReach.of(bearerRoutes.hosted(podDbo), credentials).covers(contextUri.toString())) {
       return credentials.tokenSub ?: credentials.oauthClientId ?: throw WebApplicationException(
         Response.status(403).entity("this caller carries no identity to record as the context's creator").type("text/plain").build()
       )
