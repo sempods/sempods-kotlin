@@ -224,8 +224,8 @@ class PodGrantManagementRoutes @Inject internal constructor(
     val description = when (reason) {
       PodGrantManagementDenial.NO_MANAGE -> "this caller manages no context on this pod"
       PodGrantManagementDenial.OUT_OF_REACH -> "no manage grant of this caller reaches this context"
-      PodGrantManagementDenial.AUTHORITY_ONLY ->
-        "setting a person's grants needs the pod's management authority; a manage grant lists and withdraws them"
+      PodGrantManagementDenial.SERVICE_SETS_NONE ->
+        "a service's manage grant lists and withdraws grants; it sets no person's"
     }
     return Response.status(403)
       .header(HttpHeaders.WWW_AUTHENTICATE, bearerRoutes.challenge(podName, BearerChallenge.INSUFFICIENT_SCOPE))

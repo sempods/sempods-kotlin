@@ -32,11 +32,12 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
  *
  * Two managers are let in ([GrantManager]):
  * - **A `manage` grant** ([PodManageReach]): an application the owner, or another person, delegated
- *   `{pod}/_system/contexts#manage` or `manage` on a subtree to, or a service holding one. It lists
- *   and withdraws only grants anchored within its reach, and the operation's
- *   context must lie within it, whether the context exists or not. It sets nothing: adding to a
- *   person's grants waits for a consent that says the application may do so, and a
- *   withdrawal never widens an application's delegation.
+ *   `{pod}/_system/contexts#manage` or `manage` on a subtree to, or a service holding one. It lists,
+ *   withdraws and sets only grants anchored within its reach, and the operation's context must lie
+ *   within it, whether the context exists or not. An application sets a person's grants, as the
+ *   consent for `manage` says it may; a service sets none
+ *   ([PodGrantManagementDenial.SERVICE_SETS_NONE]). Neither ever widens an application's
+ *   delegation: what a person gains reaches their apps only through their own consent.
  * - **The management authority** ([GRANTS_MANAGE_SCOPE]), which only a service's registration
  *   carries ([PodOwnerAuthority]), checked against the pod's current owner on every call. It sees
  *   every grant and sets a person's.
@@ -161,11 +162,11 @@ class PodGrantManagement @Inject internal constructor(
    * their entry as [holders] lists it. [webId] may be any URI the person is known by; a person who
    * holds none yet is written under [webId] as given.
    *
-   * Needs the authority approved under [PrivilegedAuthorityRows.GRANTS_CONSENT], which says it
-   * shares the owner's data; one approved under the first text is refused with
-   * [PodOwnerAuthorityRefusal.CONSENT_OUTDATED], and a `manage` grant with
-   * [PodGrantManagementDenial.AUTHORITY_ONLY]: no consent for `manage` says yet that it may give
-   * others access. The owner holds no WebID grants on their own pod
+   * An application's `manage` sets within its reach, as the consent for `manage` tells the person
+   * it may; a service's is refused with [PodGrantManagementDenial.SERVICE_SETS_NONE]. The authority
+   * needs approval under [PrivilegedAuthorityRows.GRANTS_CONSENT], which says it shares the owner's
+   * data; one approved under the first text is refused with
+   * [PodOwnerAuthorityRefusal.CONSENT_OUTDATED]. The owner holds no WebID grants on their own pod
    * and is refused ([PodGrantManagementRefusal.OWNER]). On the context namespace a person is given
    * `manage` alone, on every context ([PodGrantManagementRefusal.NAMESPACE]). A grant reaching the
    * context from an ancestor's subtree grant stays as it is. Narrowing ends what the person's apps no
@@ -179,7 +180,9 @@ class PodGrantManagement @Inject internal constructor(
     permissions: Set<ScopePermission>,
   ): PodGrantManagementResult<GrantChange<PersonHolder>> =
     authorized(pod, caller, contextUri, PrivilegedAuthorityRows.GRANTS_CONSENT) { manager ->
-      if (manager !is GrantManager.Authority) return@authorized PodGrantManagementResult.Denied(PodGrantManagementDenial.AUTHORITY_ONLY)
+      if (manager is GrantManager.Delegate && manager.service) {
+        return@authorized PodGrantManagementResult.Denied(PodGrantManagementDenial.SERVICE_SETS_NONE)
+      }
       require(permissions.isNotEmpty()) { "withdrawing is withdrawPerson's" }
       val snapshot = holders.snapshot(pod)
       val context = snapshot.on(contextUri)
@@ -359,7 +362,7 @@ class PodGrantManagement @Inject internal constructor(
     return when {
       !reach.any || actor == null -> PodGrantManagementResult.Denied(PodGrantManagementDenial.NO_MANAGE)
       target != null && !reach.covers(target) -> PodGrantManagementResult.Denied(PodGrantManagementDenial.OUT_OF_REACH)
-      else -> operation(GrantManager.Delegate(reach, actor))
+      else -> operation(GrantManager.Delegate(reach, actor, service = caller.serviceClient))
     }
   }
 
@@ -384,8 +387,11 @@ internal sealed interface GrantManager {
     override fun covers(anchor: String): Boolean = true
   }
 
-  /** A caller holding `manage`: the grants anchored within [reach]. [actor] is the person it acts for, or the service. */
-  class Delegate(private val reach: ManageReach, override val actor: String) : GrantManager {
+  /**
+   * A caller holding `manage`: the grants anchored within [reach]. [actor] is the person it acts
+   * for, or the service; [service] tells a service acting as itself.
+   */
+  class Delegate(private val reach: ManageReach, override val actor: String, val service: Boolean) : GrantManager {
     override fun covers(anchor: String): Boolean = reach.covers(anchor)
   }
 }
@@ -419,8 +425,12 @@ internal enum class PodGrantManagementDenial {
   /** None of the caller's `manage` grants reaches the context, or the context namespace, the operation is on. */
   OUT_OF_REACH,
 
-  /** Setting a person's grants, which only the management authority does. */
-  AUTHORITY_ONLY,
+  /**
+   * Setting a person's grants as a service holding `manage`. Its `manage` came from provisioning or
+   * the owner's grants, with no consent saying it may give others access, so the set is a change
+   * that needs the owner's approval; a service, with no person behind it, is answered `403` for it.
+   */
+  SERVICE_SETS_NONE,
 }
 
 /** Why a grant-management operation the bearer was authorized for did nothing. The adapter words each one. */
