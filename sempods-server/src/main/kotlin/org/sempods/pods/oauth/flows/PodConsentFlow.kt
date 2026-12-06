@@ -205,9 +205,14 @@ class PodConsentFlow @Inject internal constructor(
     }
 
     // ── The grant selection, which every consent dialog shares ────────────
+    // A screen that did not say what `manage` lets the app do with others' access (a 0.3 page called
+    // it "Manage") posts no `manage`: the app's `manage` gives access now, without asking each time.
+    val manageExplained = transaction.manageExplained
     val offer = transaction.binding
       // Creation asks the owner question again: the screen offered it to whoever owned the pod then.
-      ?.let { ConsentSelection.Offer(it.offeredGrants, it.publicReadOffered, it.contextCreationOffered && isOwner) }
+      ?.let {
+        ConsentSelection.Offer(it.offeredGrants, it.publicReadOffered, it.contextCreationOffered && isOwner, manageExplained)
+      }
       // A screen an older node rendered bound no rows (`ConsentTransactionStore`, rollout): what it
       // posts is taken as offered, [ConsentSelection.apply] still drops what the person cannot
       // delegate, and only an owner creates contexts.
@@ -215,6 +220,7 @@ class PodConsentFlow @Inject internal constructor(
         grants = rawSubmitted,
         publicRead = true,
         contextCreation = isOwner,
+        manage = manageExplained,
       )
     val submission = ConsentSelection.Submission(rawSubmitted, form.newContexts, form.newContextScopes)
     val selection = when (val parsed = consentSelection.parse(pod, submission, offer)) {

@@ -681,6 +681,9 @@ class PodAuthorizeFlow @Inject internal constructor(
           binding,
           // The text this screen shows, which the authority it grants records.
           consentText = privilegedFeatures.singleOrNull()?.let(PrivilegedAuthorityRows::consentTextOf),
+          // The `manage` boxes say what the app does with others' access; a page that did not may
+          // post no `manage`.
+          manageExplained = true,
         ),
         webId = identity.webId,
         contexts = contexts,

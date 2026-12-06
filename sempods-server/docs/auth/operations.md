@@ -166,8 +166,10 @@ fifteen minutes. Its posted rows are taken as offered; only rows the person can 
 granted. New forms submitted to an older node can return `400`, requiring authorization to restart.
 0.3 still accepts these tokens; [#341](https://github.com/sempods/sempods-kotlin/issues/341) removes them.
 A page a 0.3 node rendered recorded its rows without their permissions. A 0.4 node refuses a
-submission from it that ticks an existing context, and authorization restarts. Grants on a context
-the page creates still apply, and `manage` there reads and writes nothing.
+submission from it that ticks an existing context, and authorization restarts. Data access on a
+context the page creates still applies. A `manage` box is refused the same way from every page that
+did not say what `manage` lets the app do with others' access: a 0.3 page, an unbound one, and one
+a 0.4 node rendered before the dialog said it.
 
 ## Upgrading old delegations
 
