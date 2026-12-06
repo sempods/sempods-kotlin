@@ -228,7 +228,12 @@ internal object PodAuthorizeResponses {
       "held" to screen.held.map { "${PodConsentContext.relativePathOf(it.substringBeforeLast('#'))} (${it.substringAfterLast('#')})" },
       "csrfToken" to screen.csrfToken,
       "webId" to screen.webId,
-    ) + grantSelectionModel(screen.contexts, screen.podBaseUrl, contextCreationAvailable = true, manageGivesAccess = false))
+    ) + grantSelectionModel(
+      screen.contexts,
+      screen.podBaseUrl,
+      contextCreationAvailable = true,
+      othersAccess = if (screen.manageSeesAccess) OthersAccess.SEES_AND_WITHDRAWS else OthersAccess.NONE,
+    ))
 
   /** The management variant: the authority in words, and no rows. */
   private fun serviceManagementPage(
@@ -260,19 +265,20 @@ internal object PodAuthorizeResponses {
    * is validated against. They are passed as data rather than hardcoded in the template, so a change
    * to [ContextPathRules] reaches the dialog on its own.
    *
-   * @param manageGivesAccess whether `manage` lets the recipient give others access: an app's does,
-   *   without asking each time; a service's lists and withdraws others' access only
-   *   ([org.sempods.pods.oauth.flows.PodGrantManagement.setPerson]).
+   * @param othersAccess what the recipient's `manage` does with others' access, which the `manage`
+   *   boxes say and, where it gives access, the note above them.
    */
   private fun grantSelectionModel(
     contexts: List<PodConsentContext>,
     podBaseUrl: String,
     contextCreationAvailable: Boolean,
-    manageGivesAccess: Boolean,
+    othersAccess: OthersAccess,
   ): Map<String, Any> = mapOf(
     "contexts" to contexts,
-    "manageGivesAccess" to manageGivesAccess,
+    "manageGivesAccess" to (othersAccess == OthersAccess.GIVES),
     "manageOffered" to contexts.any { it.manageOffered },
+    "manageEveryContextLabel" to othersAccess.everyContextLabel,
+    "manageContextLabel" to othersAccess.contextLabel,
     "podBaseUrl" to podBaseUrl,
     // For the preview the form shows while a context is being typed. The posted value is the
     // relative path — the consent submission builds the IRI, there and nowhere else.
@@ -284,6 +290,28 @@ internal object PodAuthorizeResponses {
     "implementedTypes" to ContextPathRules.IMPLEMENTED_TYPES.joinToString(","),
     "contextCreationAvailable" to contextCreationAvailable,
   )
+
+  /**
+   * What a `manage` box says the recipient does with others' access to the context, beside creating
+   * and deleting contexts: [everyContextLabel] on the row of every context, [contextLabel] on any
+   * other and on a context the person creates. An app's `manage` gives access without asking each
+   * time, a service's sees and withdraws it ([org.sempods.pods.oauth.flows.PodGrantManagement.setPerson]),
+   * and neither reaches anyone's access where this pod serves no grant routes.
+   */
+  private enum class OthersAccess(val everyContextLabel: String, val contextLabel: String) {
+    GIVES(
+      everyContextLabel = "Manage every context: create and delete contexts and give others access, without access to the data",
+      contextLabel = "Manage: delete this context, create and delete its sub-contexts, and give others access, without access to the data",
+    ),
+    SEES_AND_WITHDRAWS(
+      everyContextLabel = "Manage every context: create and delete contexts, and see and withdraw others' access, without access to the data",
+      contextLabel = "Manage: delete this context, create and delete its sub-contexts, and see and withdraw others' access, without access to the data",
+    ),
+    NONE(
+      everyContextLabel = "Manage every context: create and delete contexts, without access to the data",
+      contextLabel = "Manage: delete this context and create and delete its sub-contexts, without access to the data",
+    ),
+  }
 
   /**
    * Where the code goes, with `state` beside it exactly as
@@ -380,7 +408,7 @@ internal object PodAuthorizeResponses {
       // not: `PodConsentFlow.privilegedAuthority` refuses a `new_context` it is posted, so the form and
       // the script behind it would only offer work that cannot land.
       contextCreationAvailable = screen.binding.contextCreationOffered,
-      manageGivesAccess = true,
+      othersAccess = if (screen.manageGivesAccess) OthersAccess.GIVES else OthersAccess.NONE,
     ))
 
   /**

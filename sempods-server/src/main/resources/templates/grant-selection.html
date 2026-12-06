@@ -5,8 +5,9 @@
      about its recipient — the header, the lifetime control, public-read, the way out.
 
      The fragments read the shell's variables: `contexts` (a list of `PodConsentContext`),
-     `manageGivesAccess`, `manageOffered`, `contextCreationAvailable`, `podBaseUrl`,
-     `contextPathPrefix`, `reservedSegment`, `delegationTypes` and `implementedTypes`. The field
+     `manageGivesAccess`, `manageOffered`, `manageEveryContextLabel`, `manageContextLabel`,
+     `contextCreationAvailable`, `podBaseUrl`, `contextPathPrefix`, `reservedSegment`,
+     `delegationTypes` and `implementedTypes`. The field
      names they post — `scope`, `new_context`, `new_context_scope` — are what `ConsentSelection`
      reads, and the script finds rows by them. -->
 <head>
@@ -206,7 +207,8 @@
     <h2>Contexts</h2>
     <!-- What `manage` lets an app do with other people's access, and that it does not ask each
          time: this pod requires no approval of a change. Said once, above the rows that offer it.
-         A service's `manage` gives no access, so its dialog has no such note. -->
+         A service's `manage` gives no access, and neither does an app's where this pod serves no
+         grant routes, so those dialogs have no such note. -->
     <p class="manage-note" th:if="${manageGivesAccess and manageOffered}">
       Where you tick Manage, this app can give others access to that context and everything below
       it. It does not ask you each time, and access it gives stays until someone withdraws it, also
@@ -237,8 +239,7 @@
                  th:name="'scope'"
                  th:value="${ctx.uri + '#manage'}"
                  th:checked="${ctx.manageGranted}"/>
-          <span th:if="${manageGivesAccess}" th:text="${ctx.wholePod} ? 'Manage every context: create and delete contexts and give others access, without access to the data' : 'Manage: delete this context, create and delete its sub-contexts, and give others access, without access to the data'">Manage</span>
-          <span th:unless="${manageGivesAccess}" th:text="${ctx.wholePod} ? 'Manage every context: create and delete contexts, and see and withdraw others\' access, without access to the data' : 'Manage: delete this context, create and delete its sub-contexts, and see and withdraw others\' access, without access to the data'">Manage</span>
+          <span th:text="${ctx.wholePod} ? ${manageEveryContextLabel} : ${manageContextLabel}">Manage</span>
         </label>
       </div>
     </div>
@@ -295,7 +296,7 @@
         </select>
         <label>
           <input type="checkbox" name="new_context_scope" value="" data-perms="manage"/>
-          <span th:text="${manageGivesAccess} ? 'Manage: delete this context, create and delete its sub-contexts, and give others access, without access to the data' : 'Manage: delete this context, create and delete its sub-contexts, and see and withdraw others\' access, without access to the data'">Manage</span>
+          <span th:text="${manageContextLabel}">Manage</span>
         </label>
       </div>
     </div>

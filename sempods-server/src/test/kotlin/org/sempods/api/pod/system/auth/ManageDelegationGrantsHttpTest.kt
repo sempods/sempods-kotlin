@@ -295,6 +295,22 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a console that sets its person's grants without manage ends its own manage there`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val console = connect(owned, bob, setOf("$family#manage"))
+
+    // The set replaces Bob's grants on `family`: `write**` alone takes his `manage`, and the console's with it.
+    val set = setPerson(owned, family, bob, console.token, """{"permissions":["write**"]}""")
+
+    assertEquals(200, set.statusCode, set.responseBody)
+    assertEquals(setOf("$family#write**"), resolve(owned, bob))
+    assertEquals(403, assertThrows<SempodsStatusException> { grants(owned, console.token).holders(family) }.status)
+  }
+
+  @Test
   fun `the consent for manage says the app gives others access without asking, and a service's that it only withdraws`() {
     val owned = ownedPod()
     owned.context("notes")

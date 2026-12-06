@@ -698,6 +698,7 @@ class PodAuthorizeFlow @Inject internal constructor(
             appHoldings.holdsAnything(pod.id, normalizedClientId, identity.allUris),
         privilegedFeatures = privilegedFeatures,
         lifetimeAvailable = privilegedFeatures.isEmpty(),
+        manageGivesAccess = served.podManagement,
       ),
     )
   }

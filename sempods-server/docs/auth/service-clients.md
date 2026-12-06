@@ -355,8 +355,9 @@ An application sets within its `manage`, as the [consent for `manage`](oauth.md#
 tells the person. Bob's console holds `family/kids#manage`, and gives Dan `read**` on `family/kids`
 and Carol `write` on `family/kids/school`; on `family`, on `notes` and on the context namespace it
 is answered `403`. The answer leaves out what is anchored above its reach, such as Carol's
-`family#write**`. Bob's console can give Bob himself `write**` on `family/kids`; the console keeps
-only its `manage`. A service whose own grants include `manage` is answered `403` here. Provisioning
+`family#write**`. Bob's console can give Bob himself `manage` and `write**` on `family/kids`; the
+console keeps only its `manage`. A set without `manage` ends Bob's `manage` there, and the console's
+with it. A service whose own grants include `manage` is answered `403` here. Provisioning
 and the owner's grants give it that `manage` with no text saying it may give others access, so the
 pod counts its set as a change that needs the owner's approval, and a service has no person who
 could give one.

@@ -114,8 +114,9 @@ them, is offered it for the whole pod in a row of its own. Above the rows, the d
 `manage` the app [gives others access](service-clients.md#managing-grants) within that reach
 without asking each time, and that what it gives stays until someone withdraws it, also after the
 app is disconnected. The service consent says instead that a service's `manage` sees and withdraws
-others' access. Existing grants are preselected. What the
-app receives is the selection intersected with what the person holds, per permission and reach
+others' access. A pod that serves no grant routes (`:sempods-pod-management`) says neither. Existing
+grants are preselected. What the app receives is the selection intersected with what the person
+holds, per permission and reach
 (`SPS-GRANT-013`, `SPS-GRANT-028`). Grants under linked identities survive replacement under the
 current WebID; removing the app's access clears those too. Context creation is available to the owner and
 creates private contexts. [Operational limits](operations.md#consent-and-grant-updates) cover
