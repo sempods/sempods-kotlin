@@ -110,7 +110,11 @@ client, callback, PKCE parameters and the grants its rows offered. For ordinary 
 Each context offers one choice of data access — none, read, or read and write, on the context alone
 or on its sub-contexts too — and a separate box for `manage`, which administers the context and its
 sub-contexts without reading them. A person whose `manage` reaches every context, the owner among
-them, is offered it for the whole pod in a row of its own. Existing grants are preselected. What the
+them, is offered it for the whole pod in a row of its own. Above the rows, the dialog says that with
+`manage` the app [gives others access](service-clients.md#managing-grants) within that reach
+without asking each time, and that what it gives stays until someone withdraws it, also after the
+app is disconnected. The service consent says instead that a service's `manage` sees and withdraws
+others' access. Existing grants are preselected. What the
 app receives is the selection intersected with what the person holds, per permission and reach
 (`SPS-GRANT-013`, `SPS-GRANT-028`). Grants under linked identities survive replacement under the
 current WebID; removing the app's access clears those too. Context creation is available to the owner and

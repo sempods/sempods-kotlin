@@ -13,9 +13,9 @@ that talks to any pod depends on `sempods-client` alone.
 
 Construct `SempodsPodGrants` with a session on the pod and the console's access token. The owner
 delegates `{pod}/_system/contexts#manage` to the console in the consent dialog ("every context"),
-or `manage` on a subtree; the console then lists and withdraws the grants anchored within that
-reach. [Who manages grants](../sempods-server/docs/auth/service-clients.md#managing-grants) has the
-rules, and the service management authority that sets a person's grants too:
+or `manage` on a subtree; the console then lists, withdraws and sets the grants anchored within
+that reach. [Who manages grants](../sempods-server/docs/auth/service-clients.md#managing-grants) has
+the rules, those of the service management authority among them:
 
 <!-- doc-example: consumer-probe/pod-management/src/test/java/org/sempods/probe/management/PodManagementFromJavaTest.java#construct -->
 ```java

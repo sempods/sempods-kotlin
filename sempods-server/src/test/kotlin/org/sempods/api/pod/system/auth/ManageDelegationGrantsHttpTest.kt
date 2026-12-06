@@ -6,12 +6,14 @@ import org.junit.jupiter.api.assertThrows
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow.ConsentPage
+import org.sempods.client.SempodsPermission
 import org.sempods.client.SempodsRequestAuth
 import org.sempods.client.SempodsStatusException
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
+import org.sempods.management.SempodsGrantPermission
 import org.sempods.management.SempodsPodGrants
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.mongo.persist.PodDao
@@ -26,9 +28,9 @@ import kotlin.test.assertTrue
 /**
  * An owner console administering a pod through a delegation of `manage`, as an application: the
  * routes under `{pod}/_system/auth/grants`, called through [SempodsPodGrants] with the token the
- * owner's consent gave it. It lists and withdraws the grants anchored within its `manage`, sets
- * none, reaches no data, and administers nothing once the person behind the delegation no longer
- * holds that `manage`.
+ * owner's consent gave it. It lists, withdraws and sets the grants anchored within its `manage`,
+ * widens no app's delegation, reaches no data, and administers nothing once the person behind the
+ * delegation no longer holds that `manage`. A service holding `manage` sets nothing.
  *
  * Every console token comes from the consent dialog. The people and services it administers are
  * set up through the store, as `PodGrantsEndpointHttpTest` sets them up.
@@ -202,22 +204,115 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a console sets no person's grants`() {
+  fun `a console the owner delegated every context to sets a person's grants, and the person can delegate them`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read"), grantedBy = owned.webId)
+    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+
+    val set = checkNotNull(grants.setPerson(notes, bob, setOf(SempodsGrantPermission.WRITE)).body)
+
+    assertEquals(bob, set.webId)
+    assertEquals(setOf(SempodsPermission.READ, SempodsPermission.WRITE), set.permissions)
+    assertEquals(setOf("$notes#write"), resolve(owned, bob))
+    // Bob's own consent is what hands it to an app of his: the dialog offers only what he holds.
+    assertEquals(200, read(note, connect(owned, bob, setOf("$notes#write")).token).statusCode)
+  }
+
+  @Test
+  fun `a subtree console sets grants within its reach, and is refused above it, beside it and on the namespace`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val kids = owned.context("family/kids")
+    val school = owned.context("family/kids/school")
+    val notes = owned.context("notes")
+    val (bob, carol, dan) = Triple(person(), person(), person())
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$kids#manage"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), carol, listOf("$family#write**"), grantedBy = owned.webId)
+    val grants = grants(owned, connect(owned, bob, setOf("$kids#manage")).token)
+
+    checkNotNull(grants.setPerson(kids, dan, setOf(SempodsGrantPermission.READ_SUBTREE)).body)
+    checkNotNull(grants.setPerson(school, dan, setOf(SempodsGrantPermission.WRITE)).body)
+    // Carol's `family#write**` reaches `family/kids` from above the reach: her entry leaves it out.
+    val carols = checkNotNull(grants.setPerson(kids, carol, setOf(SempodsGrantPermission.MANAGE)).body)
+    assertEquals(listOf(SempodsGrantPermission.MANAGE to null), carols.grants.map { it.permission to it.inheritedFrom })
+    assertEquals(setOf(SempodsPermission.MANAGE), carols.permissions)
+
+    for (outside in listOf(family, notes, owned.namespace, owned.contextIri("nowhere"))) {
+      assertEquals(403, assertThrows<SempodsStatusException> { grants.setPerson(outside, dan, setOf(SempodsGrantPermission.READ)) }.status, outside)
+    }
+    assertEquals(404, assertThrows<SempodsStatusException> { grants.setPerson(owned.contextIri("family/kids/nowhere"), dan, setOf(SempodsGrantPermission.READ)) }.status)
+    assertEquals(setOf("$kids#read**", "$school#write"), resolve(owned, dan))
+    assertEquals(setOf("$family#write**", "$kids#manage"), resolve(owned, carol))
+  }
+
+  @Test
+  fun `an app whose consent gave no manage, and a service holding manage, set no person's grants`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
     val bob = person()
     podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read"), grantedBy = owned.webId)
-    val console = connect(owned, owned.webId, setOf(owned.everyContext))
+    val writer = connect(owned, owned.webId, setOf("$notes#write**"))
+    val sync = services.register(owned.pod)
+    services.confirm(owned.pod, sync.clientId, owned.cookie, setOf("$notes#write**", "$notes#manage"))
+    val syncToken = services.accessToken(owned.pod, sync)
+    assertEquals(200, grants(owned, syncToken).holders(notes).status, "the service's manage lists the grants")
 
-    val set = http.preparePut("${grantsOf(owned, notes)}/people/${b64(bob)}")
-      .addHeader("Authorization", "Bearer ${console.token}")
-      .addHeader("Content-Type", "application/json")
-      .setBody("""{"permissions":["write"]}""")
-      .execute()
+    for ((token, description) in listOf(writer.token to "manages no context", syncToken to "sets no person's")) {
+      val set = setPerson(owned, notes, bob, token, """{"permissions":["write"]}""")
+      assertEquals(403, set.statusCode, set.responseBody)
+      assertEquals("insufficient_scope", json(set)["error"])
+      assertTrue(description in json(set)["error_description"] as String, set.responseBody)
+    }
+    assertEquals(setOf("$notes#read"), resolve(owned, bob))
+  }
 
-    assertEquals(403, set.statusCode, set.responseBody)
-    assertEquals("insufficient_scope", json(set)["error"])
-    assertEquals(setOf("$notes#read"), podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(bob)))
+  @Test
+  fun `setting a person's grants widens no app's delegation, the console's own included`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val photo = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(family))
+    val (bob, dan) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), dan, listOf("$family#read"), grantedBy = owned.webId)
+    val dansApp = connect(owned, dan, setOf("$family#read"))
+    val console = connect(owned, bob, setOf("$family#manage"))
+    val grants = grants(owned, console.token)
+
+    grants.setPerson(family, dan, setOf(SempodsGrantPermission.WRITE_SUBTREE))
+    // Bob gives himself the data as well; the console holds only the manage he delegated to it.
+    grants.setPerson(family, bob, setOf(SempodsGrantPermission.MANAGE, SempodsGrantPermission.WRITE_SUBTREE))
+
+    assertEquals(setOf("$family#write**"), resolve(owned, dan))
+    assertEquals(setOf("$family#manage", "$family#write**"), resolve(owned, bob))
+    val people = checkNotNull(grants.holders(family).body).people.associateBy { it.webId }
+    assertEquals(setOf(SempodsPermission.READ), people.getValue(dan).delegations.single { it.clientId == dansApp.clientId }.permissions)
+    assertEquals(setOf(SempodsPermission.MANAGE), people.getValue(bob).delegations.single { it.clientId == console.clientId }.permissions)
+    assertRefused(read(photo, console.token))
+    assertEquals(200, read(photo, dansApp.token).statusCode)
+  }
+
+  @Test
+  fun `the consent for manage says the app gives others access without asking, and a service's that it only withdraws`() {
+    val owned = ownedPod()
+    owned.context("notes")
+    val app = flow.register(owned.pod, redirectUri = "http://localhost:5173/callback/${UUID.randomUUID()}")
+    val sync = services.register(owned.pod)
+
+    val appDialog = words(flow.authorize(owned.pod, app, owned.cookie).responseBody)
+    val serviceDialog = words(services.open(owned.pod, sync.clientId, owned.cookie).responseBody)
+
+    assertTrue("Manage: delete this context, create and delete its sub-contexts, and give others access" in appDialog, appDialog)
+    assertTrue(
+      "this app can give others access to that context and everything below it. It does not ask you each time, " +
+        "and access it gives stays until someone withdraws it, also after this app is disconnected." in appDialog,
+      appDialog,
+    )
+    assertTrue("see and withdraw others" in serviceDialog, serviceDialog)
+    assertFalse("give others access" in serviceDialog, serviceDialog)
+    assertFalse("does not ask you each time" in serviceDialog, serviceDialog)
   }
 
   @Test
@@ -256,6 +351,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
     assertEquals(403, assertThrows<SempodsStatusException> { bobsConsole.holders(family) }.status)
     assertEquals(403, assertThrows<SempodsStatusException> { bobsConsole.counts() }.status)
+    assertEquals(403, assertThrows<SempodsStatusException> { bobsConsole.setPerson(family, person(), setOf(SempodsGrantPermission.READ)) }.status)
   }
 
   @Test
@@ -294,6 +390,19 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val request = if (create) http.preparePut(url).addHeader("Content-Type", "application/json").setBody("{}") else http.prepareDelete(url)
     return request.addHeader("Authorization", "Bearer $token").execute()
   }
+
+  private fun setPerson(owned: Owned, context: String, webId: String, token: String, body: String): TestHttpResponse =
+    http.preparePut("${grantsOf(owned, context)}/people/${b64(webId)}")
+      .addHeader("Authorization", "Bearer $token")
+      .addHeader("Content-Type", "application/json")
+      .setBody(body)
+      .execute()
+
+  /** The grants [webId] holds on the pod, as the store resolves them. */
+  private fun resolve(owned: Owned, webId: String): Set<String> = podGrantsFacade.resolveUserGrants(owned.hosted(), listOf(webId))
+
+  /** A page's text with every run of whitespace one space, so a sentence the template wraps reads whole. */
+  private fun words(html: String): String = html.replace(Regex("\\s+"), " ")
 
   private fun withdrawService(owned: Owned, context: String, clientId: String, token: String, ifMatch: String): TestHttpResponse =
     http.prepareDelete("${grantsOf(owned, context)}/services/${b64(clientId)}")

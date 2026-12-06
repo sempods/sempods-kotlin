@@ -228,7 +228,7 @@ internal object PodAuthorizeResponses {
       "held" to screen.held.map { "${PodConsentContext.relativePathOf(it.substringBeforeLast('#'))} (${it.substringAfterLast('#')})" },
       "csrfToken" to screen.csrfToken,
       "webId" to screen.webId,
-    ) + grantSelectionModel(screen.contexts, screen.podBaseUrl, contextCreationAvailable = true))
+    ) + grantSelectionModel(screen.contexts, screen.podBaseUrl, contextCreationAvailable = true, manageGivesAccess = false))
 
   /** The management variant: the authority in words, and no rows. */
   private fun serviceManagementPage(
@@ -259,13 +259,20 @@ internal object PodAuthorizeResponses {
    * What is not on the screen is what is the same on every request: the rules a typed context path
    * is validated against. They are passed as data rather than hardcoded in the template, so a change
    * to [ContextPathRules] reaches the dialog on its own.
+   *
+   * @param manageGivesAccess whether `manage` lets the recipient give others access: an app's does,
+   *   without asking each time; a service's lists and withdraws others' access only
+   *   ([org.sempods.pods.oauth.flows.PodGrantManagement.setPerson]).
    */
   private fun grantSelectionModel(
     contexts: List<PodConsentContext>,
     podBaseUrl: String,
     contextCreationAvailable: Boolean,
+    manageGivesAccess: Boolean,
   ): Map<String, Any> = mapOf(
     "contexts" to contexts,
+    "manageGivesAccess" to manageGivesAccess,
+    "manageOffered" to contexts.any { it.manageOffered },
     "podBaseUrl" to podBaseUrl,
     // For the preview the form shows while a context is being typed. The posted value is the
     // relative path — the consent submission builds the IRI, there and nowhere else.
@@ -373,6 +380,7 @@ internal object PodAuthorizeResponses {
       // not: `PodConsentFlow.privilegedAuthority` refuses a `new_context` it is posted, so the form and
       // the script behind it would only offer work that cannot land.
       contextCreationAvailable = screen.binding.contextCreationOffered,
+      manageGivesAccess = true,
     ))
 
   /**

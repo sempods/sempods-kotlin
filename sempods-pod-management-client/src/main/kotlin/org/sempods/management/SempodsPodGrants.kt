@@ -24,7 +24,7 @@ import java.util.Base64
  *
  * | Bearer | Reaches |
  * |---|---|
- * | An application's, whose grants include `manage` — `{pod}/_system/contexts#manage`, which the owner can delegate as "every context", or `manage` on a subtree — or a service's whose own grants include one | the grants anchored at or below that anchor. [setPerson] answers `403` |
+ * | An application's, whose grants include `manage` — `{pod}/_system/contexts#manage`, which the owner can delegate as "every context", or `manage` on a subtree — or a service's whose own grants include one | the grants anchored at or below that anchor. A service's [setPerson] answers `403` |
  * | A service's holding the pod's management authority, carrying `grants:manage` | every grant |
  *
  * An application's `manage` holds as long as the person who delegated it still holds it: once the
@@ -55,7 +55,7 @@ import java.util.Base64
  * |---|---|
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
  * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
- * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [setPerson] with a `manage` grant; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
+ * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [setPerson] by a service holding `manage`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
  * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
