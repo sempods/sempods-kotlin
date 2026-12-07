@@ -16,6 +16,7 @@ import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.management.SempodsGrantPermission
 import org.sempods.management.SempodsPodGrants
 import org.sempods.pods.grants.PodGrantsFacade
+import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.toHostedPod
@@ -228,6 +229,22 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     assertTrue(everything.revokeApp("dyn:idle"))
     assertTrue(refreshTokenStore.liveTokens(podId, "dyn:idle", listOf(owned.webId)).isEmpty())
     assertFalse(everything.revokeApp("dyn:idle"), "nothing left to revoke")
+  }
+
+  @Test
+  fun `a console revokes a management authority the owner approved under a linked WebID`() {
+    val owned = ownedPod()
+    val linked = person()
+    val tool = newApp(owned)
+    // It writes no grant, so only the authority's row knows the linked WebID it was approved under.
+    val manager = consent(owned, linked, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), alsoKnownAs = listOf(owned.webId), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    assertEquals(200, serviceClients(owned, manager.accessToken).statusCode)
+
+    assertTrue(grants.revokeApp(tool.clientId))
+
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode, "the authority ended with the app")
+    assertFalse(grants.revokeApp(tool.clientId), "nothing left to revoke")
   }
 
   @Test
@@ -492,16 +509,21 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   private fun newApp(owned: Owned): DelegatedAccessFlow.App =
     flow.register(owned.pod, redirectUri = "http://localhost:5173/callback/${UUID.randomUUID()}")
 
-  /** [app] connected through the consent dialog as [webId] signed in, with [scopes] ticked: its access and refresh token. */
+  /**
+   * [app] connected through the consent dialog as [webId] signed in, with [scopes] ticked: its
+   * access and refresh token. A [scope] the app asks for opens a screen of its own, such as a
+   * privileged one.
+   */
   private fun consent(
     owned: Owned,
     webId: String,
     app: DelegatedAccessFlow.App,
     scopes: Set<String>,
     alsoKnownAs: List<String> = emptyList(),
+    scope: String? = null,
   ): DelegatedAccessFlow.Tokens {
     val cookie = signIn(owned.pod.name, webId, alsoKnownAs).cookie
-    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie))
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)
     val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
@@ -513,6 +535,10 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
   private fun grants(owned: Owned, token: String): SempodsPodGrants =
     podAccess.sessionFor(owned.pod.name, SempodsRequestAuth.bearer(token)).let { SempodsPodGrants(it.session, it.calls) }
+
+  /** `GET {pod}/_system/auth/service-clients` with [token]: 200 while a `service-clients:manage` authority stands. */
+  private fun serviceClients(owned: Owned, token: String): TestHttpResponse =
+    http.prepareGet("${podBase(owned)}/_system/auth/service-clients").addHeader("Authorization", "Bearer $token").execute()
 
   private fun contextChange(owned: Owned, path: String, token: String, create: Boolean): TestHttpResponse {
     val url = "${podBase(owned)}/_system/contexts/$path"

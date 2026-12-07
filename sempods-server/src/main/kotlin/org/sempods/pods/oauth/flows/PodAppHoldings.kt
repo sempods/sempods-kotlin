@@ -10,7 +10,8 @@ import org.sempods.pods.oauth.PodManagementAuthorityStore
  * dialog offers a disconnect and whether taking it means anything.
  *
  * Its grants, and a management authority that still stands: one approved on its own writes no
- * grant, and a disconnect is what withdraws it before its hour is up.
+ * grant, and a disconnect is what withdraws it before its hour is up. A caller that knows the
+ * person only from grants asks [personUris] for the URIs such an authority adds.
  */
 class PodAppHoldings @Inject internal constructor(
   private val podGrantsFacade: PodGrantsFacade,
@@ -21,4 +22,11 @@ class PodAppHoldings @Inject internal constructor(
   internal fun holdsAnything(pod: PodId, clientId: String, webIds: Collection<String>): Boolean =
     podGrantsFacade.appGrants(pod, clientId, webIds).isNotEmpty() ||
       managementAuthorities.standsFor(pod, clientId, webIds)
+
+  /**
+   * [webIds], and every other URI a management authority of [clientId] recognised that person by.
+   * A disconnect over them ends an authority approved under a linked WebID that no grant names.
+   */
+  internal fun personUris(pod: PodId, clientId: String, webIds: Set<String>): Set<String> =
+    webIds + managementAuthorities.recognisedUris(pod, clientId, webIds)
 }

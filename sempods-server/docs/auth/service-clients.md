@@ -341,9 +341,11 @@ reaches nothing, its refresh token is answered `invalid_grant`, a consent page r
 cannot hand the access back, and the app asks for consent again to come back. Revoking Bob's app
 leaves Carol's delegation to it. A refresh token belongs to no context, so only a bearer whose
 `manage` reaches every grant the app holds may revoke it; in practice that is `manage` on every
-context, which also revokes an app holding refresh tokens and no grant. Bob's console, holding
-`family/kids#manage`, revokes Dan's app that holds `family/kids#read` alone. It is answered `403`
-for an app that also holds `notes#read`, and withdraws that app on `family/kids` instead.
+context. That bearer also revokes an app holding no grant: one with refresh tokens alone, or one
+with an authority to manage the pod that the owner approved, under any WebID linked to theirs.
+Bob's console, holding `family/kids#manage`, revokes Dan's app that holds `family/kids#read` alone.
+It is answered `403` for an app that also holds `notes#read`, and withdraws that app on
+`family/kids` instead.
 
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:

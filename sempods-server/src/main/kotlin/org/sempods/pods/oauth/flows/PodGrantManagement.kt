@@ -283,7 +283,10 @@ class PodGrantManagement @Inject internal constructor(
     clientId: String,
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
     val snapshot = holders.snapshot(pod)
-    revokeApp(pod, manager, clientId, webId = pod.owner, uris = snapshot.ownerUris, app = snapshot.ownerApp(clientId))
+    // The grants name the owner by what they were approved under. A management authority approved
+    // on its own names no grant, and only its row knows a linked WebID it was approved under.
+    val uris = appHoldings.personUris(pod.id, clientId, snapshot.ownerUris)
+    revokeApp(pod, manager, clientId, webId = pod.owner, uris = uris, app = snapshot.ownerApp(clientId))
   }
 
   /**
