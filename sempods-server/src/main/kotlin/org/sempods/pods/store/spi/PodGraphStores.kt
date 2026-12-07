@@ -13,8 +13,8 @@ import org.sempods.spec.PodRef
 interface PodGraphStores {
 
   /**
-   * [pod]'s store. An implementation that holds none for [pod] throws: this server answers `404`.
-   * A store that addresses its pods by key takes it from [PodRef.name].
+   * [pod]'s store, or `null` when this deployment holds none for it: this server then answers
+   * `404`. A store that addresses its pods by key takes it from [PodRef.name].
    */
-  fun forPod(pod: PodRef): PodGraphStore
+  fun forPod(pod: PodRef): PodGraphStore?
 }

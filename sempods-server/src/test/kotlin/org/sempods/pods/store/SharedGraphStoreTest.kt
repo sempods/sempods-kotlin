@@ -1,6 +1,7 @@
 package org.sempods.pods.store
 
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
@@ -29,8 +30,8 @@ class SharedGraphStoreTest {
     alicePod = PodRef(uri = URI("https://pods.test/alice"), name = "alice", owner = "alice"),
     bobPod = PodRef(uri = URI("https://pods.test/bob"), name = "bob", owner = "bob"),
   )
-  private val alice: PodGraphStore = store.stores.forPod(store.alicePod)
-  private val bob: PodGraphStore = store.stores.forPod(store.bobPod)
+  private val alice: PodGraphStore = checkNotNull(store.stores.forPod(store.alicePod))
+  private val bob: PodGraphStore = checkNotNull(store.stores.forPod(store.bobPod))
   private val all = GraphScope.AllContexts
 
   @AfterEach
@@ -110,6 +111,13 @@ class SharedGraphStoreTest {
 
     // A scope wins over the query's own dataset.
     assertEquals(setOf<Value>(literal("Alice's"), event), alice.column(named, "o", GraphScope.Contexts(listOf(aliceNotes))))
+  }
+
+  @Test
+  fun `a triple that two internal graphs of one context hold counts once`() = with(store) {
+    val count = alice.column("SELECT (COUNT(*) AS ?n) WHERE { GRAPH <$aliceNotes> { ?s ?p ?o } }", "n").single()
+
+    assertEquals(3, (count as Literal).intValue())
   }
 
   @Test

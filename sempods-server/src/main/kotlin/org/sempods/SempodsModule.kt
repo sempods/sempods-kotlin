@@ -124,6 +124,7 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDao
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDao
 import org.sempods.query.SparqlQueryService
+import org.sempods.query.impls.connections.PodConnectionsBindingCheck
 import org.sempods.retrieval.FindAdapter
 import org.sempods.retrieval.FindService
 import org.sempods.retrieval.impls.virtualthreads.VirtualThreadFindExecutor
@@ -192,6 +193,8 @@ class SempodsModule : BaseModule() {
     bind<SparqlQueryService>().asSingleton()
     bind<InMemoryPodGraphStores>().asSingleton()
     bind<PodGraphStores>().to(InMemoryPodGraphStores::class.java)
+    // Eager, so a deployment that still binds PodConnections over this store fails the boot.
+    bind<PodConnectionsBindingCheck>().asEagerSingleton()
     bind<PodRepositoryCache>().asSingleton()
     bind<PodFacade>().asSingleton()
 

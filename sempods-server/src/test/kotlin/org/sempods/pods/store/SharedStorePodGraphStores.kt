@@ -40,8 +40,8 @@ class SharedStorePodGraphStores(
   private val graphs: Map<String, Map<IRI, Set<IRI>>>,
 ) : PodGraphStores {
 
-  override fun forPod(pod: PodRef): PodGraphStore {
-    val contexts = graphs[pod.name] ?: throw NoSuchElementException("no pod ${pod.name} in this store")
+  override fun forPod(pod: PodRef): PodGraphStore? {
+    val contexts = graphs[pod.name] ?: return null
     val view = SailRepository(PodView(base, contexts)).apply { init() }
     return object : ConnectionGraphStore() {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = view.connection.use(block)
@@ -65,7 +65,8 @@ class SharedStorePodGraphStores(
 
     /**
      * The pod's statements matching the pattern, in its contexts. No context means all of the
-     * pod's; a context the pod does not have, or the default graph, holds nothing.
+     * pod's; a context the pod does not have, or the default graph, holds nothing. A triple that two
+     * internal graphs of one context both hold is one statement of that context.
      */
     private fun read(subj: Resource?, pred: IRI?, obj: Value?, requested: Array<out Resource?>): List<Statement> {
       val internal = if (requested.isEmpty()) contextOf.keys else requested.flatMap { contexts[it as? IRI].orEmpty() }
@@ -73,6 +74,7 @@ class SharedStorePodGraphStores(
       return wrappedConnection.getStatements(subj, pred, obj, false, *internal.toTypedArray()).use { statements ->
         statements.asSequence()
           .map { vf.createStatement(it.subject, it.predicate, it.`object`, contextOf.getValue(it.context as IRI)) }
+          .distinct()
           .toList()
       }
     }

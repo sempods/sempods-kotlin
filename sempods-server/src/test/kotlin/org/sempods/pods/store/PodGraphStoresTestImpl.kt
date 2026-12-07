@@ -30,5 +30,5 @@ class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
     })
   }
 
-  override fun forPod(pod: PodRef): PodGraphStore = answer.forPod(pod)
+  override fun forPod(pod: PodRef): PodGraphStore? = answer.forPod(pod)
 }

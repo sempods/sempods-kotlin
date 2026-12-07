@@ -2,12 +2,14 @@ package org.sempods.api.system.sparql
 
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Value
+import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.SempodsTestSetup
+import org.sempods.client.SempodsStatusException
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.pods.authentication.spi.PodRequestAuthentication
 import org.sempods.pods.grants.SempodsCredentials
@@ -15,6 +17,7 @@ import org.sempods.pods.store.TwoPodStore
 import org.sempods.spec.PodRef
 import java.net.URI
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
 /**
@@ -74,5 +77,14 @@ class SharedGraphStoreSparqlHttpTest : SempodsIntegrationTest() {
     val response = rdfAs(store.bobPod.name).sparql().graphModel("CONSTRUCT WHERE { <${store.shared}> ?p ?o }")
     assertEquals(200, response.status)
     assertEquals(setOf<Value>(literal("Bob's")), assertNotNull(response.body).objects().toSet())
+  }
+
+  @Test
+  fun `a pod the store does not hold is not found`() = withSetup {
+    val carol = podRef("carol-${randomId()}")
+    reading(carol, iri("${carol.uri}/_system/contexts/notes"))
+
+    val refused = assertFailsWith<SempodsStatusException> { rdfAs(carol.name).sparql().select("SELECT * WHERE { ?s ?p ?o }") }
+    assertEquals(404, refused.status)
   }
 }

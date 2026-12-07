@@ -36,7 +36,7 @@ class PodGraphStoresObserver private constructor(
       val stores: Provider<InMemoryPodGraphStores> = binder.getProvider(InMemoryPodGraphStores::class.java)
       val observer = PodGraphStoresObserver(
         real = object : PodGraphStores {
-          override fun forPod(pod: PodRef): PodGraphStore = stores.get().forPod(pod)
+          override fun forPod(pod: PodRef): PodGraphStore? = stores.get().forPod(pod)
         },
       )
       binder.bind(PodGraphStores::class.java).toInstance(observer.injectableProxy)

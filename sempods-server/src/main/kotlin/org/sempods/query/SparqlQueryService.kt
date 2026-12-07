@@ -1,7 +1,9 @@
 package org.sempods.query
 
 import com.google.inject.Inject
+import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.pods.store.spi.GraphScope
+import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.store.spi.SparqlRead
 import org.sempods.query.impls.connections.PodConnectionsGraphStores
@@ -110,14 +112,14 @@ class SparqlQueryService @Inject constructor(
    * without one fails before a response is begun; it is read only while the writer runs.
    */
   fun tupleWriter(pod: PodRef, query: String, scope: GraphScope): (OutputStream) -> Unit {
-    val store = stores.forPod(pod)
+    val store = storeOf(pod)
     return { out ->
       store.select(read(query), scope) { res -> QueryResultIO.writeTuple(res, TupleQueryResultFormat.JSON, out) }
     }
   }
 
   fun executeBoolean(pod: PodRef, query: String, scope: GraphScope): Boolean =
-    stores.forPod(pod).ask(read(query), scope)
+    storeOf(pod).ask(read(query), scope)
 
   /**
    * A CONSTRUCT/DESCRIBE as an [RdfSource]. The pod's store is picked now, as for [tupleWriter];
@@ -125,7 +127,7 @@ class SparqlQueryService @Inject constructor(
    * hands it to the response body unevaluated.
    */
   fun graphSource(pod: PodRef, query: String, scope: GraphScope): RdfSource {
-    val store = stores.forPod(pod)
+    val store = storeOf(pod)
     return RdfSource { handler ->
       store.construct(read(query), scope) { res -> res.forEach(handler::handleStatement) }
     }
@@ -157,7 +159,7 @@ class SparqlQueryService @Inject constructor(
     scope: GraphScope,
     bindings: Map<String, Value> = emptyMap(),
   ): Model =
-    stores.forPod(pod).construct(read(query, bindings), scope) { res -> res.toCollection(LinkedHashModel()) }
+    storeOf(pod).construct(read(query, bindings), scope) { res -> res.toCollection(LinkedHashModel()) }
 
   /**
    * Execute a `SELECT ?s ?p ?o ?g` and assemble the rows into a **quad** [Model] — each statement
@@ -172,7 +174,7 @@ class SparqlQueryService @Inject constructor(
     scope: GraphScope,
     bindings: Map<String, Value> = emptyMap(),
   ): Model =
-    stores.forPod(pod).select(read(query, bindings), scope) { res ->
+    storeOf(pod).select(read(query, bindings), scope) { res ->
       val model = LinkedHashModel()
       res.forEach { row ->
         val s = row.getValue("s") as? Resource
@@ -185,6 +187,9 @@ class SparqlQueryService @Inject constructor(
       }
       model
     }
+
+  private fun storeOf(pod: PodRef): PodGraphStore =
+    stores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
 
   private fun read(query: String, bindings: Map<String, Value> = emptyMap()) =
     SparqlRead(text = query, timeout = MAX_EXECUTION_TIME, bindings = bindings)

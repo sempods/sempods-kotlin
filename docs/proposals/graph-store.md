@@ -46,7 +46,7 @@ The writes remain. A sketch; names and types are open:
 
 ```kotlin
 interface PodGraphStores {
-  fun forPod(pod: PodRef): PodGraphStore
+  fun forPod(pod: PodRef): PodGraphStore?
   fun create(pod: PodRef)
   fun drop(pod: PodRef)
 }

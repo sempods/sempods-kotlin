@@ -1,5 +1,6 @@
 package org.sempods.query
 
+import org.sempods.commons.jaxrs.errors.ApiException
 import org.sempods.commons.json.JsonMappers
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
@@ -74,14 +75,18 @@ class SparqlQueryServiceTest {
   }
 
   @Test
-  fun `a pod without a store fails before any result is begun`() {
-    val service = SparqlQueryService(stores { throw IllegalStateException("no store for ${it.name}") })
+  fun `a pod without a store is not found before any result is begun`() {
+    val service = SparqlQueryService(stores { null })
 
-    assertThrows<IllegalStateException> { service.graphSource(pod = pod, query = "CONSTRUCT WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts) }
-    assertThrows<IllegalStateException> { service.tupleWriter(pod = pod, query = "SELECT * WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts) }
+    for (begin in listOf<() -> Any>(
+      { service.graphSource(pod = pod, query = "CONSTRUCT WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts) },
+      { service.tupleWriter(pod = pod, query = "SELECT * WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts) },
+    )) {
+      assertEquals(404, assertThrows<ApiException> { begin() }.statusCode)
+    }
   }
 
-  private fun stores(answer: (PodRef) -> PodGraphStore) = object : PodGraphStores {
-    override fun forPod(pod: PodRef): PodGraphStore = answer(pod)
+  private fun stores(answer: (PodRef) -> PodGraphStore?) = object : PodGraphStores {
+    override fun forPod(pod: PodRef): PodGraphStore? = answer(pod)
   }
 }

@@ -1,7 +1,6 @@
 package org.sempods.pods.store.impls.memory
 
 import com.google.inject.Inject
-import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
@@ -15,6 +14,5 @@ class InMemoryPodGraphStores @Inject internal constructor(
   private val podRepositoryCache: PodRepositoryCache,
 ) : PodGraphStores {
 
-  override fun forPod(pod: PodRef): PodGraphStore =
-    podRepositoryCache.get(pod.name) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
+  override fun forPod(pod: PodRef): PodGraphStore? = podRepositoryCache.get(pod.name)
 }

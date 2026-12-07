@@ -10,7 +10,8 @@ import org.sempods.spec.PodRef
 
 /**
  * One store holding [alicePod] and [bobPod] behind [stores]. Both pods hold [shared]; alice's `notes`
- * context is split across two internal graphs; a metadata graph belongs to neither pod.
+ * context is split across two internal graphs, which both hold its `rdf:type`; a metadata graph
+ * belongs to neither pod.
  */
 class TwoPodStore(val alicePod: PodRef, val bobPod: PodRef) : AutoCloseable {
 
@@ -38,6 +39,7 @@ class TwoPodStore(val alicePod: PodRef, val bobPod: PodRef) : AutoCloseable {
     connection.use { conn ->
       conn.add(shared, name, literal("Alice's"), aliceNotesFirst)
       conn.add(shared, RDF.TYPE, event, aliceNotesSecond)
+      conn.add(shared, RDF.TYPE, event, aliceNotesFirst)
       conn.add(aliceRef, about, shared, aliceNotesSecond)
       conn.add(shared, name, literal("Alice's, private"), alicePrivateGraph)
       conn.add(shared, name, literal("Bob's"), bobNotesGraph)

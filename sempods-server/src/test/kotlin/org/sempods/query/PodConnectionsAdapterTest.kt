@@ -3,7 +3,9 @@
 package org.sempods.query
 
 import com.google.inject.AbstractModule
+import com.google.inject.CreationException
 import com.google.inject.Guice
+import com.google.inject.Provider
 import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
 import org.eclipse.rdf4j.repository.RepositoryConnection
@@ -11,17 +13,25 @@ import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.query.impls.connections.PodConnectionsBindingCheck
 import org.sempods.query.impls.connections.PodConnectionsGraphStores
 import org.sempods.query.spi.PodConnections
 import org.sempods.spec.PodRef
 import java.net.URI
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
-/** A deployment that binds its [PodConnections] keeps reading, through the adapter bound as its [PodGraphStores]. */
+/**
+ * A deployment that binds its [PodConnections] keeps reading, through the adapter bound as its
+ * [PodGraphStores], and fails at startup when it binds no [PodGraphStores] over this server's default.
+ */
 class PodConnectionsAdapterTest {
 
   private val pod = PodRef(uri = URI("https://pods.example/elsewhere"), name = "elsewhere", owner = "owner")
@@ -43,13 +53,16 @@ class PodConnectionsAdapterTest {
     repository.shutDown()
   }
 
+  private val connections = object : PodConnections {
+    override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = repository.connection.use(block)
+  }
+
   private val injector = Guice.createInjector(object : AbstractModule() {
     override fun configure() {
       bind(SparqlQueryService::class.java).asEagerSingleton()
       bind(PodGraphStores::class.java).to(PodConnectionsGraphStores::class.java)
-      bind(PodConnections::class.java).toInstance(object : PodConnections {
-        override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-      })
+      bind(PodConnections::class.java).toInstance(connections)
+      bind(PodConnectionsBindingCheck::class.java).asEagerSingleton()
     }
   })
 
@@ -65,5 +78,20 @@ class PodConnectionsAdapterTest {
     )
     assertTrue(service.executeBoolean(pod = pod, query = "ASK { GRAPH <$private> { ?s ?p ?o } }", scope = GraphScope.AllContexts))
     assertFalse(service.executeBoolean(pod = pod, query = "ASK { GRAPH <$private> { ?s ?p ?o } }", scope = GraphScope.Contexts(listOf(public))))
+  }
+
+  @Test
+  fun `a deployment that binds PodConnections but leaves the in-memory store bound fails at startup`() {
+    val failure = assertFailsWith<CreationException> {
+      Guice.createInjector(object : AbstractModule() {
+        override fun configure() {
+          bind(InMemoryPodGraphStores::class.java).toProvider(Provider<InMemoryPodGraphStores> { fail("the check reads bindings only") })
+          bind(PodGraphStores::class.java).to(InMemoryPodGraphStores::class.java)
+          bind(PodConnections::class.java).toInstance(connections)
+          bind(PodConnectionsBindingCheck::class.java).asEagerSingleton()
+        }
+      })
+    }
+    assertContains(failure.message.orEmpty(), "PodConnectionsGraphStores")
   }
 }
