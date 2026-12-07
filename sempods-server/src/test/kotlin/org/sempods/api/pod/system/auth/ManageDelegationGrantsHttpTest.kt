@@ -22,6 +22,7 @@ import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.oauth.PodRefreshTokenStore
+import org.sempods.pods.oauth.PodTokenIssuer
 import java.net.URI
 import java.util.UUID
 import kotlin.test.assertEquals
@@ -61,6 +62,9 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var refreshTokenStore: PodRefreshTokenStore
+
+  @Inject
+  private lateinit var podTokenIssuer: PodTokenIssuer
 
   @Test
   fun `a console the owner delegated manage on every context to lists and withdraws grants`() {
@@ -245,6 +249,34 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
     assertEquals(401, serviceClients(owned, manager.accessToken).statusCode, "the authority ended with the app")
     assertFalse(grants.revokeApp(tool.clientId), "nothing left to revoke")
+  }
+
+  @Test
+  fun `a revocation checks what the app holds under a WebID only its authority links to the owner`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val notes = owned.context("notes")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val (linked, bob) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), linked, listOf("$notes#read"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val app = newApp(owned)
+    consent(owned, owned.webId, app, setOf("$family#read"))
+    // Delegated before the WebID was linked to the owner's, so no grant row links the two.
+    val linkedsOwn = consent(owned, linked, app, setOf("$notes#read"))
+    // A later sign-in that asserts the link is a browser of its own; `signIn` keeps the first.
+    val linkedAsOwner = "sempods_pod_session=${podTokenIssuer.issueSession(owned.pod.name, linked, listOf(owned.webId))}"
+    val manager = consent(owned, linked, app, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE, cookie = linkedAsOwner)
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+    val everything = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+
+    val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(app.clientId) }
+
+    assertEquals(403, refused.status, "notes#read under the linked WebID lies outside family#manage")
+    assertEquals(200, read(note, linkedsOwn.accessToken).statusCode, "and stays")
+    assertTrue(everything.revokeApp(app.clientId))
+    assertRefused(read(note, linkedsOwn.accessToken))
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode)
   }
 
   @Test
@@ -512,7 +544,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   /**
    * [app] connected through the consent dialog as [webId] signed in, with [scopes] ticked: its
    * access and refresh token. A [scope] the app asks for opens a screen of its own, such as a
-   * privileged one.
+   * privileged one. [cookie] is the browser it runs in, the one [signIn] keeps for [webId] by default.
    */
   private fun consent(
     owned: Owned,
@@ -521,8 +553,8 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     scopes: Set<String>,
     alsoKnownAs: List<String> = emptyList(),
     scope: String? = null,
+    cookie: String = signIn(owned.pod.name, webId, alsoKnownAs).cookie,
   ): DelegatedAccessFlow.Tokens {
-    val cookie = signIn(owned.pod.name, webId, alsoKnownAs).cookie
     val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)

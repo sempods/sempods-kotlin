@@ -109,6 +109,13 @@ class PodGrantHolders @Inject internal constructor(
     )
   }
 
+  /**
+   * Every grant [clientId] holds on [pod] for whoever [webIds] name, whatever any manager's reach:
+   * the rows a disconnect over [webIds] removes.
+   */
+  internal fun appGrants(pod: HostedPod, clientId: String, webIds: Collection<String>): List<ScopeValidationResult.Context> =
+    parse(pod, podGrantsFacade.appGrants(pod.id, clientId, webIds))
+
   /** The people holding WebID grants on [pod] under a WebID other than its owner's, before their delegations are attached. */
   private fun people(pod: HostedPod): People {
     val people = People()
@@ -219,15 +226,15 @@ internal class GrantHoldersSnapshot(
   fun personKnownBy(spellings: Set<String>): Set<String>? = heldPerson(spellings)?.uris
 
   /**
-   * The person, other than the owner, known by one of [spellings], with every grant and delegation
-   * they hold on the pod, **whatever the manager's reach**: a revocation asks whether that reach
-   * covers all of them. `null` for nobody.
+   * The person, other than the owner, known by one of [spellings], **whatever the manager's reach**:
+   * a revocation finds them first and then asks what that reach allows. `null` for nobody.
    */
   fun heldPerson(spellings: Set<String>): HeldPerson? =
     people.firstOrNull { person -> person.uris.any(spellings::contains) }
 
-  /** The owner's app [clientId] with every grant it holds on the pod, whatever the manager's reach; `null` where it holds none. */
-  fun ownerApp(clientId: String): HeldApp? = ownerApps.firstOrNull { it.clientId == clientId }
+  /** Every URI of the people, other than the owner, known by one of [uris]. Empty for nobody. */
+  fun urisOfPeopleKnownBy(uris: Set<String>): Set<String> =
+    people.filter { person -> person.uris.any(uris::contains) }.flatMapTo(mutableSetOf()) { it.uris }
 
   /** Whether the service [clientId] holds a grant anchored within the manager's reach, anywhere on the pod. */
   fun seesService(clientId: String): Boolean =

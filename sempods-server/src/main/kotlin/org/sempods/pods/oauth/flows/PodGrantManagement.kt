@@ -15,7 +15,6 @@ import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.grants.GrantHoldersSnapshot
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.GrantReplacement
-import org.sempods.pods.grants.HeldApp
 import org.sempods.pods.grants.ManageReach
 import org.sempods.pods.grants.PodGrantHolders
 import org.sempods.pods.grants.PodManageReach
@@ -283,10 +282,7 @@ class PodGrantManagement @Inject internal constructor(
     clientId: String,
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
     val snapshot = holders.snapshot(pod)
-    // The grants name the owner by what they were approved under. A management authority approved
-    // on its own names no grant, and only its row knows a linked WebID it was approved under.
-    val uris = appHoldings.personUris(pod.id, clientId, snapshot.ownerUris)
-    revokeApp(pod, manager, clientId, webId = pod.owner, uris = uris, app = snapshot.ownerApp(clientId))
+    revokeApp(pod, manager, clientId, webId = pod.owner, uris = holderUris(pod, snapshot, clientId, snapshot.ownerUris))
   }
 
   /**
@@ -303,7 +299,7 @@ class PodGrantManagement @Inject internal constructor(
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
     val snapshot = holders.snapshot(pod)
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
-    if (spellings.any { it in snapshot.ownerUris }) {
+    if (spellings.any { it in holderUris(pod, snapshot, clientId, snapshot.ownerUris) }) {
       return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
     }
     // A person holding no grant is not in the snapshot, and their app may still hold a family.
@@ -313,15 +309,34 @@ class PodGrantManagement @Inject internal constructor(
       manager,
       clientId,
       webId = person?.webId ?: webId,
-      uris = person?.uris ?: spellings,
-      app = person?.delegations?.firstOrNull { it.clientId == clientId },
+      uris = holderUris(pod, snapshot, clientId, person?.uris ?: spellings),
     )
   }
 
   /**
-   * Disconnects [clientId] from the holder [uris] name, where [manager] reaches every grant [app]
-   * holds on the pod. A refresh-token family is anchored at no context, so it goes only with
-   * every grant behind it:
+   * Every URI that names the holder [known] starts from, to [clientId]: their twins, the people the
+   * grant rows link to them, and the WebIDs a management authority of [clientId] recognised them
+   * by. An authority approved on its own writes no grant, so only its row links a WebID it was
+   * approved under; a delegation that WebID made before it was linked belongs to the holder too.
+   *
+   * [revokeApp] reads, checks, records and disconnects over this one set, so what it checks is what
+   * it removes.
+   */
+  private fun holderUris(pod: HostedPod, snapshot: GrantHoldersSnapshot, clientId: String, known: Set<String>): Set<String> {
+    var uris = known
+    while (true) {
+      val linked = appHoldings.personUris(pod.id, clientId, uris)
+        .flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
+      val grown = linked + snapshot.urisOfPeopleKnownBy(linked)
+      if (grown == uris) return uris
+      uris = grown
+    }
+  }
+
+  /**
+   * Disconnects [clientId] from the holder [uris] name, where [manager] reaches every grant the app
+   * holds for them on the pod. A refresh-token family is anchored at no context, so it goes only
+   * with every grant behind it:
    *
    * | The manager | What the app holds | Answer |
    * |---|---|---|
@@ -331,7 +346,8 @@ class PodGrantManagement @Inject internal constructor(
    * | narrower | no grant anchored within its reach | [PodGrantManagementRefusal.NOT_HELD] |
    * | either | nothing | [PodGrantManagementRefusal.NOT_HELD] |
    *
-   * `before` is every grant the app held.
+   * The grants are the rows the disconnect removes, read over [uris] and [webId]. `before` is every
+   * one of them.
    */
   private fun revokeApp(
     pod: HostedPod,
@@ -339,9 +355,8 @@ class PodGrantManagement @Inject internal constructor(
     clientId: String,
     webId: String,
     uris: Set<String>,
-    app: HeldApp?,
   ): PodGrantManagementResult<GrantChange<Unit>> {
-    val grants = app?.grants.orEmpty()
+    val grants = holders.appGrants(pod, clientId, uris + webId)
     if (!manager.covers(GrantReach(pod.baseUrl).namespace)) {
       if (grants.none { manager.covers(it.contextUri) }) {
         return PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)

@@ -343,6 +343,7 @@ leaves Carol's delegation to it. A refresh token belongs to no context, so only 
 `manage` reaches every grant the app holds may revoke it; in practice that is `manage` on every
 context. That bearer also revokes an app holding no grant: one with refresh tokens alone, or one
 with an authority to manage the pod that the owner approved, under any WebID linked to theirs.
+What the app holds under such a WebID is the owner's too, and the reach is checked against it.
 Bob's console, holding `family/kids#manage`, revokes Dan's app that holds `family/kids#read` alone.
 It is answered `403` for an app that also holds `notes#read`, and withdraws that app on
 `family/kids` instead.
