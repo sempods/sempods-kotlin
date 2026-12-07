@@ -99,7 +99,10 @@ The journal is the pod's ordered list of change records. A commit runs in this o
 3. **Apply.** The store applies the record. Readers see the change from here on.
 4. **Receipt.** The pod layer answers.
 
-A failed or unanswered apply is repeated before the pod serves the next request.
+A failed or unanswered apply is repeated before the pod serves the next request. A store that
+applies by consuming the journal ([#538](https://github.com/sempods/sempods-kotlin/issues/538))
+applies on its own: the receipt follows the append, and §"Reads behind the head" says what a reader
+sees.
 
 ### Invariants
 
@@ -182,6 +185,39 @@ A write that must not answer before a consumer has its record waits until that c
 reaches the receipt's sequence, up to a deadline. At the deadline the answer is "committed, consumer
 pending", and the caller may wait again.
 
+## Reads behind the head
+
+A store that applies a record after the receipt can answer a read from a state behind the pod's
+head: a replica of a remote store, or a store that consumes the journal. It keeps each pod's last
+applied sequence with its data (R3), so the server knows how far behind it is.
+
+- **The write block reads at the head.** It reads the store's applied state and adds the writer's
+  records that the store has not applied yet. A precondition is decided on that state. A client that
+  read an older state gets `412` and reads again.
+- **Every response carries a sequence:** a write its record's, or the head when nothing changed; a
+  read the one its store had applied.
+- **A read may name a sequence.** It is then served from a state at or past it. The server waits up
+  to a deadline and then answers `503` with `Retry-After`. A read that names none may see an older
+  state.
+- **A write may ask to wait** with a [`Prefer`](https://www.rfc-editor.org/rfc/rfc7240) preference.
+  It answers once every store that serves reads has applied the record, as in §"Consumers". At the
+  deadline it answers as every finished write does
+  ([`SPS-CRUD-033`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-033)),
+  without `Preference-Applied`.
+- **The read seam takes the sequence** as an argument of each read.
+
+A client writes, and two readers follow:
+
+```text
+PUT …/notes/1                    → 201  sequence 43
+GET …/notes/1                    → 200  sequence 41   a reader that names no sequence
+GET …/notes/1   at least 43      → 200  sequence 43   the client that wrote, once the store has 43
+```
+
+A client that sends back the last sequence it saw never reads an older state again. A store that
+applies before the receipt, such as a Sail, reads at the head and meets every named sequence at
+once.
+
 ## Routing
 
 A router implements `PodGraphStores`. Backends are named in configuration. A pod's backend name is
@@ -197,8 +233,8 @@ pods, one dataset each or one dataset with each pod's graphs; the router does no
   resource is its own-subject statements and blank nodes are forbidden
   ([`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#resource-boundary--no-blank-nodes-rfc-3987-iris-only)),
   and current because the server is the only writer.
-- Reads go to the store's writer, or to a replica that has applied the pod's head. A replica that
-  lags behind would break a read after a write.
+- A read goes to the store's writer or to a replica. A read that names a sequence goes to one that
+  has applied it (§"Reads behind the head").
 - [SPARQL 1.1 Update](https://www.w3.org/TR/sparql11-update/) asks a store to apply a request
   atomically without requiring it. A backend must (R4).
 - The time limit ([`SPS-SPARQL-019`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-019))
@@ -217,3 +253,6 @@ pods, one dataset each or one dataset with each pod's graphs; the router does no
   ([#534](https://github.com/sempods/sempods-kotlin/issues/534)).
 - Whether a store must keep the lexical form of literals. That is a question for sempods-spec,
   together with a change feed clients can read and a `503` while a pod moves between backends.
+- What the sequence, the sequence a read names and the wait preference are called on the wire.
+  Until sempods-spec takes them up, they are this server's extension, and a client that relies on
+  one checks the sequence the response carries.
