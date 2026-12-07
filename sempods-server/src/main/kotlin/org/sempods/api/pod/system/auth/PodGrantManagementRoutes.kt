@@ -35,7 +35,7 @@ import java.time.temporal.ChronoUnit
 
 /**
  * [PodGrantManagement] as the answers of `{pod}/_system/auth/grants`: who holds grants on each
- * context, and the withdrawal of one direct grant. The routes are `:sempods-pod-management`'s; each
+ * context, the withdrawal of one direct grant, setting a person's, and revoking an app entirely. The routes are `:sempods-pod-management`'s; each
  * method here reads the pod and the bearer — one whose `manage` grants reach the context, or one
  * carrying [GRANTS_MANAGE_SCOPE] — runs the operation and words the answer, so a route cannot reach
  * the operation without its checks. What each answers is
@@ -165,6 +165,34 @@ class PodGrantManagementRoutes @Inject internal constructor(
     }) { withdrawn(requestContext, app, contextUri, it) }
   }
 
+  /** Revokes one of the owner's apps entirely: its delegation on every context, its refresh-token families and its consent. */
+  fun revokeApp(
+    pod: String,
+    clientId: String,
+    requestContext: ContainerRequestContext,
+  ): Response {
+    lateinit var app: String
+    return answer(pod, requestContext, { p, caller ->
+      app = decode(clientId, "client_id")
+      management.revokeOwnerApp(p, caller, app)
+    }) { revoked(requestContext, app, it) }
+  }
+
+  /** Revokes one person's app entirely, as [revokeApp] does the owner's, and keeps their own grants and other apps. */
+  fun revokeDelegation(
+    pod: String,
+    webId: String,
+    clientId: String,
+    requestContext: ContainerRequestContext,
+  ): Response {
+    lateinit var app: String
+    return answer(pod, requestContext, { p, caller ->
+      val subject = decode(webId, "WebID")
+      app = decode(clientId, "client_id")
+      management.revokeDelegatedApp(p, caller, subject, app)
+    }) { revoked(requestContext, app, it) }
+  }
+
   /**
    * Withdraws a service's direct grants on the context, at the grants version `If-Match` names —
    * the `grants_version` of the listing, or the `ETag` of `GET …/service-clients/{clientId}`.
@@ -192,6 +220,12 @@ class PodGrantManagementRoutes @Inject internal constructor(
   /** `204` for a withdrawal, with what it removed from [recipient] on [contextUri] in the audit row. */
   private fun withdrawn(requestContext: ContainerRequestContext, recipient: String, contextUri: String, change: GrantChange<Unit>): Response {
     ServiceRequestAudit.change(requestContext, AuditedGrantChange(recipient, contextUri, change.before, after = emptySet()))
+    return Response.noContent().build()
+  }
+
+  /** `204` for a revocation, with every grant it ended in the audit row; they span the pod, so the row names no context. */
+  private fun revoked(requestContext: ContainerRequestContext, app: String, change: GrantChange<Unit>): Response {
+    ServiceRequestAudit.change(requestContext, AuditedGrantChange(app, context = null, change.before, after = emptySet()))
     return Response.noContent().build()
   }
 
@@ -224,6 +258,8 @@ class PodGrantManagementRoutes @Inject internal constructor(
     val description = when (reason) {
       PodGrantManagementDenial.NO_MANAGE -> "this caller manages no context on this pod"
       PodGrantManagementDenial.OUT_OF_REACH -> "no manage grant of this caller reaches this context"
+      PodGrantManagementDenial.NOT_EVERY_GRANT ->
+        "the manage grants of this caller do not reach every grant this app holds; withdraw it on each context instead"
       PodGrantManagementDenial.SERVICE_SETS_NONE ->
         "a service's manage grant lists and withdraws grants; it sets no person's"
     }

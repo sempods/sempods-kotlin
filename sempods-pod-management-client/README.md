@@ -3,8 +3,9 @@
 [Client family](../sempods-client/README.md) · [Grant management](../sempods-server/docs/auth/service-clients.md#managing-grants)
 
 Use `org.sempods:sempods-pod-management-client` in an owner console: it lists the grants people,
-apps and services hold on each context of a pod, withdraws a direct one, and sets the grants a
-person holds on one (`setPerson`). It runs on **Java 21+**.
+apps and services hold on each context of a pod, withdraws a direct one, sets the grants a person
+holds on one (`setPerson`), and revokes an app on every context (`revokeApp`, `revokeDelegation`).
+It runs on **Java 21+**.
 
 **It speaks the sempods reference implementation's own routes**, `{pod}/_system/auth/grants…`, and
 nothing a pod is required to offer: the specification leaves an owner's grant management to

@@ -11,8 +11,8 @@ import java.io.IOException
 import java.util.Base64
 
 /**
- * The grants held on each context of a pod, the withdrawal of one direct grant, and setting what a
- * person holds on one — what an owner console shows its owner. Only explicit grants are listed: a
+ * The grants held on each context of a pod, the withdrawal of one direct grant, setting what a
+ * person holds on one, and revoking an app entirely — what an owner console shows its owner. Only explicit grants are listed: a
  * public context is readable by anyone, and withdrawing grants leaves that as it is.
  * `sempods-server/docs/auth/service-clients.md` §"Managing grants" has the pod's side.
  *
@@ -29,7 +29,7 @@ import java.util.Base64
  *
  * An application's `manage` holds as long as the person who delegated it still holds it: once the
  * owner no longer owns the pod, their console is answered `403`. A pod without these routes answers
- * [counts], [holders] and [setPerson] with `404`, and a withdrawal with `false`.
+ * [counts], [holders] and [setPerson] with `404`, and a withdrawal or a revocation with `false`.
  *
  * ```java
  * var grants = new SempodsPodGrants(new SempodsSession(pod, SempodsRequestAuth.bearer(token)), client);
@@ -55,8 +55,8 @@ import java.util.Base64
  * |---|---|
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
  * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
- * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [setPerson] by a service holding `manage`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
- * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal answers `false` instead |
+ * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [revokeApp], [revokeDelegation]: one of the app's grants lies outside the token's reach; [setPerson] by a service holding `manage`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
+ * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal or a revocation answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
  * | `428` | [withdrawService] sent without a version; this client always sends one |
@@ -140,6 +140,38 @@ class SempodsPodGrants(
   @Throws(IOException::class)
   fun withdrawApp(contextIri: String, clientId: String): Boolean =
     exchange.status(withdrawal(contextIri, APPS, clientId).build(), 204, 404) == 204
+
+  /**
+   * Revokes the owner's app [clientId] entirely: what the owner delegated to it on every context, its
+   * refresh tokens, and the consent that stood. The app's next request reaches nothing, its refresh
+   * token is answered `invalid_grant`, and it asks for consent again to come back. What another person
+   * delegated to the same app stays. `true` for `204`, `false` for `404`: nothing to revoke, or a pod
+   * without this route, which still lists the app in [holders].
+   *
+   * The token's `manage` must reach every grant the app holds, in practice `manage` on every context:
+   * the refresh tokens belong to no context. Otherwise the pod answers `403`, and [withdrawApp] on each
+   * context withdraws it instead.
+   */
+  @Throws(IOException::class)
+  fun revokeApp(clientId: String): Boolean {
+    val request = session.newRequest("DELETE", GRANTS, APPS, segment(clientId, "client ID")).header("Accept", APPLICATION_JSON).build()
+    return exchange.status(request, 204, 404) == 204
+  }
+
+  /**
+   * Revokes the app [clientId] entirely for [webId], as [revokeApp] does for the owner's: every one
+   * of the person's [SempodsGrantPerson.delegations] to it, on every context. Their own grants and
+   * their other apps stay. `true` for `204`, `false` for `404`, also for the owner's WebID: the
+   * owner's apps are [revokeApp]'s. The token's reach is [revokeApp]'s too; a narrower one withdraws
+   * on each context with [withdrawDelegation].
+   */
+  @Throws(IOException::class)
+  fun revokeDelegation(webId: String, clientId: String): Boolean {
+    val request = session.newRequest("DELETE", GRANTS, PEOPLE, segment(webId, "WebID"), APPS, segment(clientId, "client ID"))
+      .header("Accept", APPLICATION_JSON)
+      .build()
+    return exchange.status(request, 204, 404) == 204
+  }
 
   /**
    * Withdraws [clientId]'s direct grants on [contextIri], keeping its others — only if its grants are

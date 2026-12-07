@@ -863,6 +863,27 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `revoking an app is recorded with every grant it held, and the owner and a malformed segment are refused`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val other = owned.context("other")
+    val service = managing(owned)
+    val token = didWeb.accessToken(owned.pod, service)
+    mintScopedToken(owned.pod.name, listOf("$notes#write", "$other#read"), webId = owned.webId)
+    val revoke = "${podBase(owned)}/_system/auth/grants"
+
+    assertEquals(404, delete("$revoke/people/${b64(owned.webId)}/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode, "the owner is no person")
+    assertEquals(400, delete("$revoke/apps/not*base64", token).statusCode)
+    assertEquals(204, delete("$revoke/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode)
+    assertEquals(404, delete("$revoke/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode, "nothing left")
+
+    val podId = checkNotNull(owned.pod.id)
+    assertEquals(emptySet(), podGrantsDao.fetchGrantStrings(podId, MINTED_CLIENT_ID, listOf(owned.webId)))
+    val revoked = auditLog.findRecent(podId).filter { it.clientId == service.did && it.statusCode == 204 }.single()
+    assertEquals(AuditedGrantChange(MINTED_CLIENT_ID, context = null, before = setOf("$notes#write", "$other#read"), after = emptySet()), revoked.grantChange)
+  }
+
+  @Test
   fun `setting and withdrawing on one context leave a person's delegations on another`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -978,6 +999,8 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
       auth(http.prepareDelete("$base/people/${b64(person())}/apps/${b64("dyn:x")}")).execute(),
       auth(http.preparePut("$base/people/${b64(person())}").setBody("""{"permissions":["read"]}""")).execute(),
       auth(http.prepareDelete("$base/apps/${b64("dyn:x")}")).execute(),
+      auth(http.prepareDelete("${podBase(owned)}/_system/auth/grants/apps/${b64("dyn:x")}")).execute(),
+      auth(http.prepareDelete("${podBase(owned)}/_system/auth/grants/people/${b64(person())}/apps/${b64("dyn:x")}")).execute(),
       auth(http.prepareDelete("$base/services/${b64("svc:x")}").addHeader("If-Match", "\"1\"")).execute(),
       // The precondition is asked about only once the authority stood.
       auth(http.prepareDelete("$base/services/${b64("svc:x")}")).execute(),

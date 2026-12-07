@@ -189,7 +189,7 @@ class PodServiceAuditLogDao internal constructor(
       grantChange = getString(PodServiceAuditLogDboFields.grantRecipient)?.let { recipient ->
         AuditedGrantChange(
           recipient = recipient,
-          context = getString(PodServiceAuditLogDboFields.grantContext) ?: return@let null,
+          context = getString(PodServiceAuditLogDboFields.grantContext),
           before = getStringSet(PodServiceAuditLogDboFields.grantsBefore),
           after = getStringSet(PodServiceAuditLogDboFields.grantsAfter),
         )

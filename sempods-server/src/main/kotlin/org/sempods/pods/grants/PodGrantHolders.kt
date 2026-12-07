@@ -216,8 +216,18 @@ internal class GrantHoldersSnapshot(
    * Every URI of the person, other than the owner, known by one of [spellings] anywhere on the pod —
    * holding grants or delegations, whether they reach a given context or not. `null` for nobody.
    */
-  fun personKnownBy(spellings: Set<String>): Set<String>? =
-    people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
+  fun personKnownBy(spellings: Set<String>): Set<String>? = heldPerson(spellings)?.uris
+
+  /**
+   * The person, other than the owner, known by one of [spellings], with every grant and delegation
+   * they hold on the pod, **whatever the manager's reach**: a revocation asks whether that reach
+   * covers all of them. `null` for nobody.
+   */
+  fun heldPerson(spellings: Set<String>): HeldPerson? =
+    people.firstOrNull { person -> person.uris.any(spellings::contains) }
+
+  /** The owner's app [clientId] with every grant it holds on the pod, whatever the manager's reach; `null` where it holds none. */
+  fun ownerApp(clientId: String): HeldApp? = ownerApps.firstOrNull { it.clientId == clientId }
 
   /** Whether the service [clientId] holds a grant anchored within the manager's reach, anywhere on the pod. */
   fun seesService(clientId: String): Boolean =
