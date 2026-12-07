@@ -13,6 +13,8 @@ import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.sempods.commons.jaxrs.errors.ApiErrors
+import org.sempods.commons.jaxrs.errors.ApiException
 import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStores
@@ -78,6 +80,24 @@ class PodConnectionsAdapterTest {
     )
     assertTrue(service.executeBoolean(pod = pod, query = "ASK { GRAPH <$private> { ?s ?p ?o } }", scope = GraphScope.AllContexts))
     assertFalse(service.executeBoolean(pod = pod, query = "ASK { GRAPH <$private> { ?s ?p ?o } }", scope = GraphScope.Contexts(listOf(public))))
+  }
+
+  @Test
+  fun `a pod the deployment's PodConnections does not hold is not found`() {
+    val service = Guice.createInjector(object : AbstractModule() {
+      override fun configure() {
+        bind(PodGraphStores::class.java).to(PodConnectionsGraphStores::class.java)
+        bind(PodConnections::class.java).toInstance(object : PodConnections {
+          override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T =
+            throw ApiErrors.throwNotFoundError("pod", pod.name)
+        })
+      }
+    }).getInstance(SparqlQueryService::class.java)
+
+    val refused = assertFailsWith<ApiException> {
+      service.executeBoolean(pod = pod, query = "ASK { ?s ?p ?o }", scope = GraphScope.AllContexts)
+    }
+    assertEquals(404, refused.statusCode)
   }
 
   @Test

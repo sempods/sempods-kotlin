@@ -14,7 +14,8 @@ import org.sempods.spec.PodRef
  * [PodGraphStores] over a deployment's [PodConnections]: each read runs on the connection it hands
  * out for the pod. That connection exposes the pod's statements and no other pod's, so
  * [org.sempods.pods.store.spi.GraphScope.AllContexts] reads all of it, as a read without a `Dataset`
- * did before.
+ * did before. [forPod] never answers `null`: the first read reports a pod the deployment does not
+ * hold, as [PodConnections.withConnection] says.
  *
  * A deployment that still binds [PodConnections] binds this as its [PodGraphStores].
  */

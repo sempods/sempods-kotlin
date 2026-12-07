@@ -20,8 +20,9 @@ interface PodConnections {
 
   /**
    * Run [block] with a connection to [pod]'s store, and close the connection when it returns.
-   * [block] only reads. An implementation that holds no store for [pod] throws: this server
-   * answers `404`.
+   * [block] only reads. An implementation that holds no store for [pod] throws the `ApiException`
+   * of [org.sempods.commons.jaxrs.errors.ApiErrors.throwNotFoundError]: this server answers `404`.
+   * Any other exception is a `500`.
    */
   fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T
 }
