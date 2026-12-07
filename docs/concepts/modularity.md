@@ -109,7 +109,7 @@ The same reading applies in reverse to what a seam *returns*. `SempodsCredential
 | Host access from outside | [Host provisioning](../../sempods-server/docs/host-provisioning.md) (`{server}/_system/admin/pods/…`), currently registered by `SempodsModule` | `SempodsControlPlaneClient` (`sempods-control-plane-client`), bound to one server base URL and one admin credential |
 
 Per-pod store *selection* (a factory choosing a different backend per pod) is not part of
-this list — the store interface exists, the per-pod choice does not. [Issue #139](https://github.com/sempods/sempods-kotlin/issues/139) owns the proposed selection seam.
+this list — the store interface exists, the per-pod choice does not. [Graph store seam](../proposals/graph-store.md) proposes it, and [#531](https://github.com/sempods/sempods-kotlin/issues/531) owns it.
 
 Two of these have exactly one implementation, for opposite reasons. The **authorization** seam has
 one because the grant model is what every deployment shipped here runs, and the alternatives it

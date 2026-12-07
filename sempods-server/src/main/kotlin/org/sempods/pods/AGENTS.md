@@ -62,5 +62,6 @@ or returns a row is `internal` too — giving one a public answer means giving i
 - The document contract the `commons-mongo` helpers implement, and the conventions over it (IST):
   [`document-contract.md`](../../../../../../../sempods-commons-mongo/docs/document-contract.md)
 - Architecture: `docs/architecture/module-layering.md`
-- [Durable recovery design](https://github.com/sempods/sempods-kotlin/issues/143) and
-  [deployment/store selection](https://github.com/sempods/sempods-kotlin/issues/139)
+- Redesign of the store seam, store selection and the durable change record (proposed):
+  [graph store proposal](../../../../../../../docs/proposals/graph-store.md), owned by
+  [#531](https://github.com/sempods/sempods-kotlin/issues/531)
