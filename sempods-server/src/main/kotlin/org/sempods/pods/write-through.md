@@ -1,7 +1,7 @@
 # Write-through Store + Change Dispatch (IST)
 
-Current pod write behavior. [Durable recovery design](https://github.com/sempods/sempods-kotlin/issues/143)
-and [store selection](https://github.com/sempods/sempods-kotlin/issues/139) have separate planning owners.
+Current pod write behavior. [#531](https://github.com/sempods/sempods-kotlin/issues/531) owns its redesign, with the durable change record as
+[#143](https://github.com/sempods/sempods-kotlin/issues/143); the design is the [graph store proposal](../../../../../../../docs/proposals/graph-store.md).
 
 ## Principle
 
