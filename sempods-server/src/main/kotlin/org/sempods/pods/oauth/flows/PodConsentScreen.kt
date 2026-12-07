@@ -29,6 +29,9 @@ import org.sempods.pods.oauth.ConnectionTerms
  * @param lifetimeAvailable whether the dialog carries the lifetime control at all. False wherever
  *   [privilegedFeatures] is non-empty, so that ticking an ordinary box cannot turn an hour-long
  *   authority into a renewable one; [sessionTerms] and [durableTerms] then have nothing to state.
+ * @param manageGivesAccess whether a `manage` this dialog delegates lets the app give others access
+ *   ([PodGrantManagement.setPerson]): only where this pod serves the grant routes
+ *   (`:sempods-pod-management`). Without them the dialog says nothing about others' access.
  */
 internal data class PodConsentScreen(
   val podName: String,
@@ -50,6 +53,7 @@ internal data class PodConsentScreen(
   val disconnectAvailable: Boolean,
   val privilegedFeatures: List<String>,
   val lifetimeAvailable: Boolean,
+  val manageGivesAccess: Boolean,
 )
 
 /**

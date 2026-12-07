@@ -155,6 +155,7 @@ class PodServiceConsentFlow @Inject internal constructor(
         managementHeld = held != null,
         managementRenewable = renewable,
         contextLifecycle = CONTEXTS_MANAGE_SCOPE in managementScopes,
+        manageSeesAccess = served.podManagement,
       ),
     )
   }
@@ -393,6 +394,12 @@ internal data class PodServiceConsentScreen(
    * every context's name it covers either way, through the grant counts.
    */
   val contextLifecycle: Boolean = true,
+  /**
+   * Whether a `manage` this service holds sees and withdraws others' access: only where this pod
+   * serves the grant routes (`:sempods-pod-management`). It gives none either way
+   * ([PodGrantManagement.setPerson]).
+   */
+  val manageSeesAccess: Boolean = true,
 )
 
 /** What the service consent answers. */

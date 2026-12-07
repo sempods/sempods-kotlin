@@ -505,6 +505,54 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
   }
 
   @Test
+  fun `a page that did not say what manage does posts no manage, and still grants data access on a context it creates`() {
+    // A 0.3 page called the box "Manage" and nothing more; the app's `manage` gives others access now.
+    val owned = Owned()
+    val managed = "notes-${randomId()}"
+    val written = "photos-${randomId()}"
+    val manage = "${owned.contextUri}#manage"
+    val binding = ConsentBinding(
+      clientId = clientId, redirectUri = redirectUri, state = null, codeChallenge = challenge,
+      codeChallengeMethod = "S256", offeredGrants = setOf(manage), publicReadOffered = false,
+      contextCreationOffered = true,
+    )
+    fun page(explained: Boolean) = consentTransactionStore.issue(
+      owned.pod.name, owned.webId, owned.standing(), emptySet(), owned.disconnects(), binding, manageExplained = explained,
+    )
+
+    val refused = listOf(
+      flow.submit(owned.pod, form(csrf = page(explained = false), state = null, scopes = listOf(manage)), owned.session),
+      flow.submit(
+        owned.pod,
+        form(csrf = page(explained = false), state = null, newContexts = listOf(managed), newContextScopes = listOf("$managed#manage")),
+        owned.session,
+      ),
+      // An unbound page an older node rendered says it no more.
+      flow.submit(owned.pod, form(csrf = owned.ticket(), scopes = listOf(manage)), owned.session),
+    )
+
+    for (result in refused) {
+      val delivery = redirectedError(result)
+      assertEquals(OAuthErrorCode.INVALID_SCOPE, delivery.code)
+      assertEquals("a grant this dialog did not offer", delivery.description)
+    }
+    assertEquals(emptySet(), owned.held())
+    assertFalse(podFacade.getContexts(owned.pod.name).any { it.toString().endsWith("/$managed") }, "no context was created")
+
+    issuedCode(
+      flow.submit(
+        owned.pod,
+        form(csrf = page(explained = false), state = null, newContexts = listOf(written), newContextScopes = listOf("$written#write")),
+        owned.session,
+      ),
+    )
+    assertTrue(owned.held().single().endsWith("/$written#write"), "${owned.held()}")
+
+    issuedCode(flow.submit(owned.pod, form(csrf = page(explained = true), state = null, scopes = listOf(manage)), owned.session))
+    assertEquals(setOf(manage), owned.held())
+  }
+
+  @Test
   fun `a pending context somebody else created meanwhile is not granted`() {
     // Between the checks and the creation: the context exists, and it is not the one the person
     // added to the list.

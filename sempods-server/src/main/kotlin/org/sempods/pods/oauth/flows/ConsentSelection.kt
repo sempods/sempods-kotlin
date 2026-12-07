@@ -106,11 +106,26 @@ internal class ConsentSelection @Inject constructor(
    *   permission a row did not offer is as foreign as a row it did not render.
    * @param publicRead whether it rendered the `public-read` box.
    * @param contextCreation whether it let the person create contexts.
+   * @param manage whether a `manage` it posts counts as offered, on a row or on a context it creates:
+   *   not where the dialog did not say what `manage` does with others' access.
    */
-  data class Offer(val grants: Set<String>, val publicRead: Boolean, val contextCreation: Boolean) {
+  data class Offer(
+    val grants: Set<String>,
+    val publicRead: Boolean,
+    val contextCreation: Boolean,
+    val manage: Boolean = true,
+  ) {
 
     /** Whether [scope] is one of the grants this dialog offered. */
-    fun offers(scope: String): Boolean = if (scope == PUBLIC_READ_SCOPE) publicRead else scope in grants
+    fun offers(scope: String): Boolean = when {
+      scope == PUBLIC_READ_SCOPE -> publicRead
+      !manage && isManage(scope) -> false
+      else -> scope in grants
+    }
+
+    /** Whether a `<context>#<permission>` field, a row's or a context's to create, names `manage`. */
+    fun isManage(field: String): Boolean =
+      ScopePermission.of(field.substringAfterLast('#', missingDelimiterValue = "")) == ScopePermission.manage
   }
 
   /**
@@ -166,7 +181,7 @@ internal class ConsentSelection @Inject constructor(
       .distinct()
     val newContextScopes = postedScopes(submission.newContextScopes)
 
-    val unoffered = scopes.filterNot(offer::offers)
+    val unoffered = scopes.filterNot(offer::offers) + newContextScopes.filter { !offer.manage && offer.isManage(it) }
     if (unoffered.isNotEmpty()) {
       logger.warn {
         "[oauth/consent] rejected: grants this dialog did not offer (pod='${pod.name}', " +

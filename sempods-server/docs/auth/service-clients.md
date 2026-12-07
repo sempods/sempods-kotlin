@@ -223,7 +223,7 @@ The routes take one of two bearers:
 
 | Bearer | What it manages |
 |---|---|
-| An application holding `manage`: the owner delegates `{pod}/_system/contexts#manage` in the [consent dialog](oauth.md#authorize-flow-overview) as the whole pod, or someone delegates `manage` on a subtree. A service whose own grants include `manage` takes the same row | The grants anchored at or below that anchor. It sets no person's grants |
+| An application holding `manage`: the owner delegates `{pod}/_system/contexts#manage` in the [consent dialog](oauth.md#authorize-flow-overview) as the whole pod, or someone delegates `manage` on a subtree. A service whose own grants include `manage` takes the same row | The grants anchored at or below that anchor. An application also sets a person's there; a service sets none |
 | A service holding the [management authority](#managing-a-pod-as-a-service), whose token carries `grants:manage`. An authorization request naming that scope is refused `invalid_scope` | Every grant. It also sets a person's |
 
 The routes are experimental and specific to this implementation:
@@ -351,7 +351,18 @@ absolute `http` or `https` WebID, and not the owner's. No version is checked: tw
 Bob's grants on `notes` at the same moment can leave him both sets, and the next set replaces them.
 Apps and services are not granted here.
 
-Setting needs the authority approved under the page that says the service may share Alice's data.
+An application sets within its `manage`, as the [consent for `manage`](oauth.md#authorize-flow-overview)
+tells the person. Bob's console holds `family/kids#manage`, and gives Dan `read**` on `family/kids`
+and Carol `write` on `family/kids/school`; on `family`, on `notes` and on the context namespace it
+is answered `403`. The answer leaves out what is anchored above its reach, such as Carol's
+`family#write**`. Bob's console can give Bob himself `manage` and `write**` on `family/kids`; the
+console keeps only its `manage`. A set without `manage` ends Bob's `manage` there, and the console's
+with it. A service whose own grants include `manage` is answered `403` here. Provisioning
+and the owner's grants give it that `manage` with no text saying it may give others access, so the
+pod counts its set as a change that needs the owner's approval, and a service has no person who
+could give one.
+
+The authority sets after approval under the page that says the service may share Alice's data.
 An authority approved before that text lists and withdraws as before and answers `403` here. The
 same consent URL then offers "Allow again".
 
@@ -360,7 +371,7 @@ same consent URL then offers "Allow again".
 | `200` | Set; the person's entry |
 | `204` | Withdrawn |
 | `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
-| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a set by an application; the authority after a change of owner, or a set under an authority approved before it could share |
+| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a set by a service holding `manage`; the authority after a change of owner, or a set under an authority approved before it could share |
 | `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |

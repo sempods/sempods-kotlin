@@ -65,6 +65,10 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
    * @param consentText the version of the privileged consent text this screen rendered, which the
    *   authority the person approves records; `null` on an ordinary screen and on one an older node
    *   rendered.
+   * @param manageExplained whether the screen said what a `manage` box lets the app do with others'
+   *   access, and whether it asks first, as every delegated screen does since this was recorded. A
+   *   screen without it posts no `manage`, on a row or on a context it creates: it is refused like a
+   *   grant the screen did not offer, and authorization starts again.
    */
   data class Transaction @JvmOverloads constructor(
     val pod: String,
@@ -74,6 +78,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
     val disconnects: Long,
     val binding: ConsentBinding? = null,
     val consentText: Int? = null,
+    val manageExplained: Boolean = false,
   )
 
   private val transactions = OneTimeStore(
@@ -89,6 +94,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
       putStrings("offeredFeatureScopes", it.offeredFeatureScopes)
       putNotNull("disconnects", it.disconnects.takeIf { count -> count > 0 })
       putNotNull("consentText", it.consentText)
+      if (it.manageExplained) put("manageExplained", true)
       it.binding?.let { binding ->
         put("clientId", binding.clientId)
         putNotNull("redirectUri", binding.redirectUri)
@@ -119,6 +125,8 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
         // it compares equal to a document that has never recorded an ending.
         disconnects = get("disconnects", Number::class.java)?.toLong() ?: 0L,
         consentText = get("consentText", Number::class.java)?.toInt(),
+        // Absent on a screen rendered before the dialog said it, and on every service consent.
+        manageExplained = getBoolean("manageExplained") ?: false,
         // Absent on a transaction an older node wrote; see the class comment for how long that is
         // accepted.
         binding = getString("clientId")?.let { clientId ->
@@ -140,8 +148,9 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
             codeChallenge = getString("codeChallenge"),
             codeChallengeMethod = getString("codeChallengeMethod"),
             // Absent on a screen a node before 0.4 rendered, which recorded its rows without their
-            // permissions: a submission ticking one of them is refused. Grants on a context it
-            // creates still apply, under the 0.4 meaning of `manage` (`operations.md`).
+            // permissions: a submission ticking one of them is refused. Data access on a context it
+            // creates still applies; `manage` there is refused ([Transaction.manageExplained],
+            // `operations.md`).
             offeredGrants = getStringSet("offeredGrants"),
             publicReadOffered = getBoolean("publicReadOffered") ?: false,
             contextCreationOffered = getBoolean("contextCreationOffered") ?: false,
@@ -186,6 +195,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
    *
    * @param binding see [Transaction.binding].
    * @param consentText see [Transaction.consentText].
+   * @param manageExplained see [Transaction.manageExplained].
    */
   @JvmOverloads
   fun issue(
@@ -196,8 +206,9 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
     disconnects: Long,
     binding: ConsentBinding,
     consentText: Int? = null,
+    manageExplained: Boolean = false,
   ): String = transactions.issue(
-    Transaction(pod, webId, consentGeneration, offeredFeatureScopes, disconnects, binding, consentText),
+    Transaction(pod, webId, consentGeneration, offeredFeatureScopes, disconnects, binding, consentText, manageExplained),
   )
 
   /** The screen behind the token, spent in the same operation. */

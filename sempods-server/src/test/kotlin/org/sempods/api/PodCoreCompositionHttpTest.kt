@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test
 import org.sempods.SempodsCoreIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.api.pod.system.auth.DelegatedAccessFlow
 import org.sempods.api.pod.system.auth.DidWebAccessFlow
 import org.sempods.api.pod.system.auth.DidWebServiceFixture
 import org.sempods.api.pod.system.auth.ServiceAccessFlow
@@ -41,6 +42,9 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
 
   @Inject
   private lateinit var http: TestHttpClient
+
+  @Inject
+  private lateinit var delegated: DelegatedAccessFlow
 
   @Inject
   private lateinit var didWeb: DidWebAccessFlow
@@ -172,6 +176,23 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
   }
 
   @Test
+  fun `the consent for manage says nothing about others' access`() {
+    val pod = sempodsTestFactory.newPod(ownerUser = sempodsTestFactory.newOwner())
+    val cookie = signIn(pod.name, pod.owner).cookie
+    val app = delegated.register(pod)
+    val sync = services.register(pod)
+
+    val appDialog = words(delegated.authorize(pod, app, cookie).responseBody)
+    val serviceDialog = words(services.open(pod, sync.clientId, cookie).responseBody)
+
+    for (dialog in listOf(appDialog, serviceDialog)) {
+      assertTrue("Manage every context:" in dialog, dialog)
+      assertFalse("give others access" in dialog || "withdraw others" in dialog, dialog)
+      assertFalse("does not ask you each time" in dialog, dialog)
+    }
+  }
+
+  @Test
   fun `a service holding an authority from before gets no token`() {
     val pod = sempodsTestFactory.newPod(ownerUser = sempodsTestFactory.newOwner())
     val service = DidWebServiceFixture.newService()
@@ -213,6 +234,8 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
   private fun podBase(pod: PodDbo) = "${SempodsModule.config.apiBaseUrl}${pod.name}"
 
   private fun org.sempods.commons.okhttp.TestHttpRequest.bearer(token: String) = addHeader("Authorization", "Bearer $token")
+
+  private fun words(html: String): String = html.replace(Regex("\\s+"), " ")
 
   private fun parse(response: TestHttpResponse): Map<String, Any?> =
     JsonMappers.default().readValue(response.responseBody, Map::class.java) as Map<String, Any?>
