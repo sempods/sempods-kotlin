@@ -62,7 +62,8 @@ interface PodGraphStore {
 - **`GraphScope`** is either "all of this pod's contexts" or a non-empty set of context IRIs. The pod
   layer answers an empty readable set itself, before a store is asked. The store maps contexts to its
   own graphs from a mapping it trusts, and bounds an explicit scope by the same mapping, so a scope
-  naming another pod's context reads nothing.
+  naming another pod's context reads nothing. A query sees context IRIs only: `GRAPH ?g` binds
+  contexts, and `GRAPH <c>` sees all of a context's internal graphs.
 - **`ChangeSet`** says what to do in one context: replace a resource's statements in a context,
   remove a resource from a context, drop a context. Deleting a resource in all its contexts is
   `drop`'s business when a pod goes, never a client write.
@@ -91,45 +92,42 @@ remote backend.
 
 The journal is the pod's ordered list of change records. A commit runs in this order:
 
-1. **Delta.** The writer computes the net delta of the change set against the state it holds.
+1. **Delta.** The writer computes the net delta of the change set against the store's state at the
+   head.
 2. **Append.** It appends the record under `head + 1`, on the condition that the head is still the
    one it read. The append is the decision: once it succeeds, the write happened.
-3. **Apply.** The store applies the delta. Readers see the change from here on, never before the
-   append.
+3. **Apply.** The store applies the record. Readers see the change from here on.
 4. **Receipt.** The pod layer answers.
 
-If the apply fails, or its answer is lost, the writer applies the record again before the pod serves
-the next request. Applying a net delta twice in order leaves the same state, so a retry is safe.
+A failed or unanswered apply is repeated before the pod serves the next request.
 
-The condition on the head is what keeps a second writer out. A writer that lost its role still
-holds the old head, so its append fails and it writes nothing. A unique index on `(pod, sequence)`
-gives that condition to a journal kept in MongoDB.
+### Invariants
 
-### Per backend
+Every backend keeps these. The known way is one way to keep an invariant, and the Fuseki spike in
+[#536](https://github.com/sempods/sempods-kotlin/issues/536) tries it before an iteration builds it.
+Each counterexample is a test that every backend passes, in the contract test kit or in the issue
+named.
 
-| Backend | Journal | Delta from | Apply |
+| | Invariant | Known way | Counterexample |
 |---|---|---|---|
-| Sail, memory | Durable log, MongoDB today | The Sail's connection listener, in the still open transaction | Commit that transaction |
-| Sail, native | The same | The same | The same; a restart replays the records after the store's last applied sequence |
-| SPARQL 1.1 Protocol | The same | The touched resources, read before and after | One request of `DELETE DATA` and `INSERT DATA` with the exact quads |
-| Store with its own log | The store's log | The store's writer | The store's writer |
+| R1 | A replaced writer appends nothing more. | A handover appends a record that names the new writer. The old writer's next append then collides on the unique index `(pod, sequence)`, and a writer that reads a handover it did not make stops. | The old writer's first append after a handover ([#534](https://github.com/sempods/sempods-kotlin/issues/534), [#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
+| R2 | The store holds what the journal says. | The writer reads the touched resources at the head and computes their target state itself; a Sail does both in its open transaction. A backend on a store that keeps literals by value canonicalizes the delta before the append. | Writing `"01"^^xsd:integer` to a store that keeps `"1"` (kit, [#536](https://github.com/sempods/sempods-kotlin/issues/536)) |
+| R3 | A late apply changes nothing. | The store keeps the last applied sequence with its data and applies record *n* only on top of *n* − 1. Over SPARQL that is one `DELETE … INSERT … WHERE` request conditioned on that marker. | Apply 18, then 19, then 18 again (kit) |
+| R4 | Readers see only complete states ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)). | The store applies a record atomically. A store that cannot is not eligible as a backend. | A GET while a PATCH applies (kit, [#536](https://github.com/sempods/sempods-kotlin/issues/536)) |
+| R5 | A write is decided at most once. | Each record carries an internal id of the write. A writer whose append answer was lost looks the record up by that id. | The append's answer is lost ([#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
+| R6 | A large commit is applied whole or not at all. | Dropping a context is one pattern `DELETE` conditioned on the marker, so the apply stays small. Replay applies a split record only when all its parts are there. | A middle part is missing while the closing part is there ([#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
+| R7 | A context's removal takes effect with exactly one record. | One record carries the removal and the removed quads. The registry row goes after it, and [#541](https://github.com/sempods/sempods-kotlin/issues/541) makes that step resumable. | A crash between the append and the registry ([#143](https://github.com/sempods/sempods-kotlin/issues/143), [#541](https://github.com/sempods/sempods-kotlin/issues/541)) |
 
-The remote backend can compute the delta exactly because a resource is its own-subject statements
-and blank nodes are forbidden ([`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#resource-boundary--no-blank-nodes-rfc-3987-iris-only)),
-and its reads are current because the server is the only writer.
-
-A store with its own log owes the same contract: the head condition, the net delta, a record only for
-a commit that happened, and the sequence in its answer. A log written by recording every add and
-delete call does not meet it. It repeats adds of present quads and deletes of absent ones, it
-records an update even when its batch aborts afterwards, it names no pod, and its writer answers
-without a position.
+A store with its own log is the journal itself and keeps the same invariants. It also names the pod
+and answers each write with its sequence. A log that records every add and delete call is not net
+(§"Change records"), and it keeps the record of an update whose batch aborts afterwards, which breaks
+R2.
 
 ### One writer per pod
 
 The server provides the single writer: the pod layer serializes a pod's write blocks, and with
 several server replicas one replica holds a pod's writer role. The role moves by controlled
-handover, with a write pause; there is no automatic failover. A replica that did not notice it lost
-the role is stopped by the head condition.
+handover with a write pause (R1); there is no automatic failover.
 
 The in-memory backend needs this anyway. Each replica would otherwise hold its own copy of the pod.
 
@@ -137,26 +135,27 @@ The in-memory backend needs this anyway. Each replica would otherwise hold its o
 
 ### The record
 
-One record per commit that changed something:
+One record per commit that changed something, and one per handover:
 
 | Field | Meaning |
 |---|---|
 | pod | The `PodId` |
 | sequence | The pod's next number, without gaps, from 1 |
 | previous | The sequence before it, so a reader can check the chain |
-| change | Either the net data change, as quads with their context, or a context lifecycle event: created or removed |
+| write id | An internal id of the write (R5) |
+| change | One of: the net data change as quads with their context; a context created; a context removed, with the quads it removes (R7); a handover naming the new writer (R1) |
 | time | The commit time |
 
-A data change adds no quad that was present and deletes none that was absent. A context lifecycle
-event is a record of its own, so deleting an empty context leaves a trace too. Grants and media
+A data change adds no quad that was present and deletes none that was absent. Creating or removing
+a context is a record, so removing an empty context leaves a trace too. Grants and media
 assignments are not in the journal; they stay in their own stores, and restoring a whole pod is the
 deployment's work ([deployment responsibilities](../concepts/modularity.md#deployment-and-upgrades)).
 
-The actor and a request id can join later; `PodChangeSet` already notes the actor as missing.
+The actor can join later; `PodChangeSet` already notes it as missing.
 
-A large commit, such as dropping a big context, can be split into parts of bounded size under one
-sequence. The last part closes the commit; a consumer applies the parts once the closing part has
-arrived.
+A large record, such as a big context's removal, is split into parts of bounded size under one
+sequence. Appending the closing part decides the commit, and the closing part holds the count and a
+checksum of the parts (R6).
 
 The sequence belongs to the pod. It survives a pod moving to another backend, and a reader sees a
 missed record as a gap. A store's own position, such as a log offset, sits beside it for
@@ -169,7 +168,8 @@ records but does not number them, so the sequence is a header of its own.
 ### Recovery
 
 A snapshot carries the sequence it was taken at and a check of its content. Recovery loads the latest
-snapshot and replays the records after it. A gap in the sequence reports a lost record. A snapshot
+snapshot and replays the records after it; a store that keeps its data, such as the native Sail,
+replays only the records after its marker (R3). A gap in the sequence reports a lost record. A snapshot
 that fails its content check reports lost snapshot rows, which `resourceRowCount` reports today; the
 count can go once snapshots check their content.
 
@@ -193,23 +193,27 @@ pods, one dataset each or one dataset with each pod's graphs; the router does no
 - The scope travels as `default-graph-uri` and `named-graph-uri`. [`SPS-SPARQL-008`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-008)
   needs this dataset to win over `FROM` and `FROM NAMED` in the query text. Whether it does is
   checked per store before the store is used.
+- The writer reads a change set's prior state from the store (R2). That read is exact because a
+  resource is its own-subject statements and blank nodes are forbidden
+  ([`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#resource-boundary--no-blank-nodes-rfc-3987-iris-only)),
+  and current because the server is the only writer.
 - Reads go to the store's writer, or to a replica that has applied the pod's head. A replica that
   lags behind would break a read after a write.
 - [SPARQL 1.1 Update](https://www.w3.org/TR/sparql11-update/) asks a store to apply a request
-  atomically, but does not require it. A store that does not can show readers half a commit until
-  the apply completes. The contract test kit measures this per store.
+  atomically without requiring it. A backend must (R4).
 - The time limit ([`SPS-SPARQL-019`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-019))
   needs a timeout against the remote store. [#404](https://github.com/sempods/sempods-kotlin/issues/404)
   owns what a timed-out query answers.
-- Some stores keep literals by value. [TDB](https://jena.apache.org/documentation/tdb/value_canonicalization.html)
-  returns `"01"^^xsd:integer` as `"1"`, so a representation and its tag change when a pod moves onto
-  it. The contract test kit measures lexical fidelity, and a backend declares whether it keeps it.
+- Some stores keep literals by value: [TDB](https://jena.apache.org/documentation/tdb/value_canonicalization.html)
+  returns `"01"^^xsd:integer` as `"1"`. A backend on such a store canonicalizes the delta (R2) and
+  declares it. Clients then read the canonical form, and a representation and its tag change when a
+  pod moves onto that store.
 
 ## Open questions
 
 - Where the pod's head is recorded apart from the journal, so that losing the journal's last records
   is visible ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
-- How a controlled handover moves the writer role between replicas
+- How requests reach a pod's writer, and how the write pause of a handover works
   ([#534](https://github.com/sempods/sempods-kotlin/issues/534)).
 - Whether a store must keep the lexical form of literals. That is a question for sempods-spec,
   together with a change feed clients can read and a `503` while a pod moves between backends.
