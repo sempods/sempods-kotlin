@@ -1,31 +1,27 @@
 package org.sempods.query
 
-import org.eclipse.rdf4j.model.impl.SimpleValueFactory
-import org.eclipse.rdf4j.query.Dataset
-import org.eclipse.rdf4j.query.impl.SimpleDataset
+import org.sempods.pods.store.spi.GraphScope
+import org.sempods.rdf.toIri
 import java.net.URI
 
 object SparqlSandbox {
 
   /**
-   * `true` means the caller is authenticated/anonymous but has no readable contexts. RDF4J must
-   * not receive this as an empty Dataset: an empty Dataset is treated like no restriction by the
-   * store, so callers must short-circuit to an empty result first.
+   * `true` means the caller is authenticated/anonymous but has no readable contexts. No store is
+   * asked then: the caller answers with an empty result first
+   * ([`SPS-SPARQL-010`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-010)).
    */
   fun matchesNothing(restrictedContexts: Set<URI>?): Boolean = restrictedContexts?.isEmpty() == true
 
-  fun buildDataset(restrictedContexts: Set<URI>?): Dataset? {
-    restrictedContexts ?: return null
+  /**
+   * The scope a read of [restrictedContexts] has: every context of the pod for `null`, those
+   * contexts otherwise. An empty set has no scope and must be answered by [matchesNothing] first.
+   */
+  fun scope(restrictedContexts: Set<URI>?): GraphScope {
+    restrictedContexts ?: return GraphScope.AllContexts
     require(restrictedContexts.isNotEmpty()) {
-      "empty restrictedContexts must be short-circuited before building an RDF4J Dataset"
+      "empty restrictedContexts must be short-circuited before a store is asked"
     }
-    val vf = SimpleValueFactory.getInstance()
-    val dataset = SimpleDataset()
-    restrictedContexts.forEach { ctx ->
-      val iri = vf.createIRI(ctx.toString())
-      dataset.addDefaultGraph(iri)
-      dataset.addNamedGraph(iri)
-    }
-    return dataset
+    return GraphScope.Contexts(restrictedContexts.map(URI::toIri))
   }
 }

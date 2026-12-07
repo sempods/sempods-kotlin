@@ -1,7 +1,8 @@
 # Graph store seam
 
-> **Disposition: proposed — not implemented.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
-> owns the decisions, the iterations and the adoption links. Current behaviour is in
+> **Disposition: proposed — the reads are implemented, the rest is not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
+> owns the decisions, the iterations and the adoption links; [#532](https://github.com/sempods/sempods-kotlin/issues/532)
+> adopted the reads. Current behaviour is in
 > [`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md) and the
 > [seam table](../concepts/modularity.md#seams-that-exist).
 
@@ -35,43 +36,32 @@ the numbering, durability, and where a pod lives.
 
 ### Operations with an explicit scope
 
-Today `PodRepository.withConnection` and `PodConnections` hand out an RDF4J `RepositoryConnection`. A
-remote store answers the same calls differently. On a store whose default graph is empty,
-`getStatements(s, null, null)` without a context returns nothing, so a delete that reads first deletes
-nothing. A caller can also write through the connection past the change capture.
+The reads are in place: `PodGraphStores.forPod` hands out a pod's `PodGraphStore`, and each read
+takes an explicit `GraphScope` (the KDoc in `org.sempods.pods.store.spi` is the contract, and the
+[seam table](../concepts/modularity.md#seams-that-exist) says who binds it). The seam is keyed by
+`PodRef`, not `PodId`: the SPARQL callers hold the pod the credentials carry, and a deployment's own
+store may address its pods by name.
 
-The seam offers what the pod layer uses, with the scope explicit. A sketch; names and types are open:
+The writes remain. A sketch; names and types are open:
 
 ```kotlin
 interface PodGraphStores {
-  /** The pod's store. Throws when this deployment holds none for [pod]; the server answers 404. */
-  fun forPod(pod: PodId): PodGraphStore
-  fun create(pod: PodId)
-  fun drop(pod: PodId)
+  fun forPod(pod: PodRef): PodGraphStore
+  fun create(pod: PodRef)
+  fun drop(pod: PodRef)
 }
 
 interface PodGraphStore {
-  fun resource(subject: IRI, scope: GraphScope): Model
-  fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean
-  fun referencing(target: IRI, context: IRI): Set<IRI>
-  fun <T> query(query: ParsedQuery, scope: GraphScope, timeout: Duration, result: (QueryResult) -> T): T
+  // the reads, as they are
   fun commit(changes: ChangeSet): CommitReceipt
 }
 ```
 
-- **`GraphScope`** is either "all of this pod's contexts" or a non-empty set of context IRIs. The pod
-  layer answers an empty readable set itself, before a store is asked. The store maps contexts to its
-  own graphs from a mapping it trusts, and bounds an explicit scope by the same mapping, so a scope
-  naming another pod's context reads nothing. A query sees context IRIs only: `GRAPH ?g` binds
-  contexts, and `GRAPH <c>` sees all of a context's internal graphs.
 - **`ChangeSet`** says what to do in one context: replace a resource's statements in a context,
   remove a resource from a context, drop a context. Deleting a resource in all its contexts is
   `drop`'s business when a pod goes, never a client write.
 - **`CommitReceipt`** carries the net delta and the sequence number. An empty delta takes no number
   and reports "unchanged", which is today's `false`.
-- The read-only check, the `SERVICE` check
-  ([`SPS-SPARQL-005`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-005))
-  and the time limit stay in `SparqlQueryService`, above every backend.
 
 ### The write block
 

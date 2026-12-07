@@ -1,0 +1,31 @@
+@file:Suppress("DEPRECATION")
+
+package org.sempods.query.impls.connections
+
+import com.google.inject.Inject
+import org.eclipse.rdf4j.repository.RepositoryConnection
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.query.spi.PodConnections
+import org.sempods.spec.PodRef
+
+/**
+ * [PodGraphStores] over a deployment's [PodConnections]: each read runs on the connection it hands
+ * out for the pod. That connection exposes the pod's statements and no other pod's, so
+ * [org.sempods.pods.store.spi.GraphScope.AllContexts] reads all of it, as a read without a `Dataset`
+ * did before.
+ *
+ * A deployment that still binds [PodConnections] binds this as its [PodGraphStores].
+ */
+@Deprecated(
+  message = "Bind a PodGraphStores of your own. This adapter goes together with PodConnections; see docs/migration/0.4.md.",
+)
+class PodConnectionsGraphStores @Inject constructor(
+  private val podConnections: PodConnections,
+) : PodGraphStores {
+
+  override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore() {
+    override fun <T> withConnection(block: (RepositoryConnection) -> T): T = podConnections.withConnection(pod, block)
+  }
+}

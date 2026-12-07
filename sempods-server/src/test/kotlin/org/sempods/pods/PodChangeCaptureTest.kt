@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.changes.ChangeOperation
 import org.sempods.pods.changes.Durability
 import org.sempods.pods.changes.PodChangeDispatcher
@@ -142,7 +143,7 @@ class PodChangeCaptureTest {
 
     // Fail-fast before the store mutation: nothing dispatched, nothing written.
     assertTrue(recorder.received.isEmpty())
-    repo.withConnection { conn -> assertFalse(conn.hasStatement(iri, null, null, false)) }
+    assertTrue(repo.resource(iri, GraphScope.AllContexts).isEmpty())
   }
 
   @Test

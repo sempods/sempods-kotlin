@@ -6,8 +6,9 @@ This package contains the per-pod data abstraction and business logic orchestrat
 
 | Class | Role |
 |---|---|
-| `PodRepository` | Interface — resource-level RDF store abstraction per pod. All read/write operations go through this. |
-| `InMemoryPodRepository` | **Writes** go write-through against the MemoryStore (source of truth on write), then the backup sink mirrors the change into MongoDB — see `write-through.md`. **Reads** (`getResource`, `existsResource`, `findReferencingResources`) come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
+| `PodRepository` | Interface — the RDF store of one pod: the reads of `store.spi.PodGraphStore`, and the resource-level writes. |
+| `store.spi.PodGraphStores` | The read seam: a pod's `PodGraphStore` by `PodRef`, which `SparqlQueryService` reads through. Bound to `InMemoryPodGraphStores` here, which hands out the pod's `PodRepository`; a deployment binds its own. |
+| `InMemoryPodRepository` | **Writes** go write-through against the MemoryStore (source of truth on write), then the backup sink mirrors the change into MongoDB — see `write-through.md`. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
 | `PodRepositoryCache` | Singleton — manages `PodRepository` lifecycle: lazy init, caching, invalidation. Entry point to get a `PodRepository` for a pod name. The lazy init rebuilds a pod's volatile store from its backup rows, and checks what it loaded against the row count the write path maintains on the pod registry row — which is what tells a pod whose durable state went missing from one that was never written to. |
 | `media.PodMediaFacade` | The pod's **own** media: bytes in `PodMediaStore`, everything else in `persist.PodMediaDao`, and the rules connecting them — including `sweepUnreferenced` (the grace-period garbage collection) and `reconcile` (store↔registry drift, a report only). Bound only where a deployment configures a store; the DAO is bound always, so the lifecycle cascades in `PodFacade.removeContext` and `SempodsFacade.deletePod` keep working without one. Concept doc: `docs/media.md`. |
 | `PodFacade` | Business logic orchestration — resource and slot manipulation, context lifecycle. Sits between endpoints/services and `PodRepository`. |
@@ -19,10 +20,10 @@ This package contains the per-pod data abstraction and business logic orchestrat
 ```
 Endpoint  (or, over HTTP, sempods-client)
     │
-    ▼
-PodFacade  (business logic: resources, slots, context lifecycle)
-    │
-    ├──▶ PodRepositoryCache.get(podName) → PodRepository
+    ├──▶ PodFacade  (business logic: resources, slots, context lifecycle)
+    │        │
+    │        ▼
+    │    PodRepositoryCache.get(podName) → PodRepository
     │        │
     │        ▼
     │    InMemoryPodRepository
@@ -30,7 +31,7 @@ PodFacade  (business logic: resources, slots, context lifecycle)
     │        │                                                          └→ media cleanup
     │        └─ reads  → MemoryStore  (domain listings live in the consuming app as SPARQL)
     │
-    └──▶ PodRepository.withConnection { ... }  (SPARQL via MemoryStore)
+    └──▶ SparqlQueryService  (SPARQL, find) → PodGraphStores.forPod(pod) → the same PodRepository
 ```
 
 ## Method groups in PodFacade

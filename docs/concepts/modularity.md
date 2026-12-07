@@ -92,8 +92,8 @@ The same reading applies in reverse to what a seam *returns*. `SempodsCredential
 
 | Seam | Contract | Implementations today |
 |---|---|---|
-| RDF store per pod | `pods/PodRepository` | `InMemoryPodRepository` (MemoryStore, write-through to MongoDB sinks); lifecycle owned by `PodRepositoryCache` |
-| SPARQL connection per pod | `query/spi/PodConnections` — a read connection to a pod's store, keyed by `PodRef`. `SparqlQueryService` takes it, so the `_system/sparql` route, `SparqlTextFindAdapter` and `SparqlResourceExpander` read from whatever store a deployment binds; the read-only check, the time limit and the `Dataset` stay in the service | `query/impls/mongo/MongoPodConnections` — the `PodRepository` that `PodRepositoryCache` holds for the pod's name |
+| RDF store per pod | `pods/PodRepository` — the reads below, and the resource-level writes | `InMemoryPodRepository` (MemoryStore, write-through to MongoDB sinks); lifecycle owned by `PodRepositoryCache` |
+| Graph store reads per pod | `pods/store/spi/PodGraphStores` — a pod's `PodGraphStore`, keyed by `PodRef`: resource reads and SPARQL `SELECT`, `ASK` and `CONSTRUCT`, each in an explicit `GraphScope`. `SparqlQueryService` takes it, so the `_system/sparql` route, `SparqlTextFindAdapter` and `SparqlResourceExpander` read from whatever store a deployment binds; the read-only check, the `SERVICE` check and the time limit stay in the service, and an empty scope is answered before a store is asked | `pods/store/impls/memory/InMemoryPodGraphStores` — the `PodRepository` that `PodRepositoryCache` holds for the pod's name. `query/impls/connections/PodConnectionsGraphStores`, deprecated — over the `query/spi/PodConnections` a deployment of 0.3 binds, until 0.5 ([migration](../migration/0.4.md)) |
 | Write-path sinks | `pods/changes/PodChangeListener` (Multibinder) — a `PodChangeSet` names its pod by `PodId` and by name, so a sink a deployment supplies inherits no key type | `BackupSinkPodChangeListener` (critical — the pod's durable persistence); a deployment contributes listeners without changing the write path |
 | `find` engine | `retrieval/FindAdapter` (Multibinder) | `SparqlTextFindAdapter`; the interface KDoc states the intent — "find is a specification, not an algorithm" |
 | Resource expansion | `retrieval/ResourceExpander` | `SparqlResourceExpander` |
@@ -342,7 +342,7 @@ dependency isolation has anything to say about, and the four client artifacts ar
 Eight published modules cannot satisfy the callability rule, and the root build names each with the
 reason. Two shapes cover all of them: a service whose Java promise is the Guice module an embedder
 installs, which its own probe compiles against rather than its whole surface; and a Kotlin module
-whose seams hand out a Kotlin lambda, `PodRepository.withConnection` and `TraceContextHolder.with`
+whose seams take a Kotlin lambda, `PodGraphStore.select` and `TraceContextHolder.with`
 among them. Narrowing what can be narrowed is
 [#15](https://github.com/sempods/sempods-kotlin/issues/15).
 

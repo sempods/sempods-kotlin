@@ -12,8 +12,8 @@ import java.net.URI
  * [PodChangeListener].
  *
  * Deliberately storage-agnostic: it lives next to (not inside) the repository implementation so
- * subscribers — the backup sink, media cleanup, and future ones like audit/ChangeStreams (vision
- * V4.1) or pod-local search indexing (V4.2) — can subscribe without touching the write path.
+ * subscribers — the backup sink, media cleanup, and future ones like audit, ChangeStreams or
+ * pod-local search indexing — can subscribe without touching the write path.
  */
 interface PodChangeListener {
 
@@ -51,8 +51,8 @@ enum class ChangeOperation { CREATED, UPDATED, DELETED }
  * Context (named graph) is a first-class concern in sempods — it carries authorization and many
  * operations are context-bound. The delta Models stay context-aware (every statement keeps its
  * graph), and [contexts] surfaces the touched graphs explicitly so context-scoped consumers can
- * filter cheaply. (Vision V4.1 ChangeStreams are "scoped by context"; the per-statement graph in
- * the Models supports a finer per-context projection downstream.)
+ * filter cheaply. (ChangeStreams, in `docs/vision.md` §"Future directions", would be scoped by
+ * context; the per-statement graph in the Models supports a finer per-context projection downstream.)
  *
  * @property contexts the named graphs actually touched by this change — the contexts of [added] ∪
  *   [removed]. Note: this is the *changed* graphs, not necessarily every graph the resource still
@@ -86,8 +86,8 @@ data class ResourceChange(
  * changes are **intent-explicit** (only the operation knows them). Mixing operation intent into this
  * delta-derived set would break the capture-driven model.
  *
- * TODO: when a consumer needs it (audit dashboard — vision V2.3; context-scoped ChangeStreams /
- *   visibility-aware index — V4.1/V4.2), add a sibling `ContextChange` event type
+ * TODO: when a consumer needs it (an audit dashboard, context-scoped ChangeStreams, a
+ *   visibility-aware index), add a sibling `ContextChange` event type
  *   (`context, op: CREATED | VISIBILITY_CHANGED | REMOVED, public`, plus revoked grants/tokens for a
  *   faithful audit trail) emitted from `PodFacade.createContext` / `setContextPublic` /
  *   `removeContext`, and widen the listener SPI (e.g. a sealed change hierarchy) to carry both. Do
@@ -101,7 +101,7 @@ data class PodChangeSet(
   val podId: PodId,
   val podName: String,
   val resources: List<ResourceChange>,
-  // TODO: carry the actor (WebID / OAuth-client id) for audit + ChangeStreams (vision V4.1).
+  // TODO: carry the actor (WebID / OAuth-client id) for audit and ChangeStreams.
   //   Intentionally omitted for now — the principal (SempodsCredentials) is request-local and does
   //   not reach the repository write path today; threading it here is a follow-up.
 )
