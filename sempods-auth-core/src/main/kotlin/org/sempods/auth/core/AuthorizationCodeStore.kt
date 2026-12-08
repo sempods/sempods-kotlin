@@ -1,6 +1,8 @@
 package org.sempods.auth.core
 
 import com.mongodb.client.MongoDatabase
+import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Indexes
 import org.sempods.commons.mongo.getStringSet
 import org.sempods.commons.mongo.putNotNull
 import org.sempods.commons.mongo.putStrings
@@ -106,6 +108,12 @@ class AuthorizationCodeStore(db: MongoDatabase, collectionName: String) {
     },
   )
 
+  init {
+    // [holdsLive] asks by these three. Every service builds this store, so each indexes its own
+    // collection, whether or not it ever asks.
+    db.getCollection(collectionName).createIndex(Indexes.ascending("realm", "clientId", "subject"))
+  }
+
   fun issue(
     subject: String,
     realm: String,
@@ -143,4 +151,32 @@ class AuthorizationCodeStore(db: MongoDatabase, collectionName: String) {
    * into a 500 on a request that can only ever fail anyway.
    */
   fun consume(code: String): Entry? = codes.consume(code)
+
+  /**
+   * Whether a live code of [realm] and [clientId] carries [scope] and was issued to one of the
+   * subjects [generations] names, under the [Entry.consentGeneration] it gives for that subject.
+   *
+   * For a server that versions its consent and has to know whether an authority approved there is
+   * still on its way to the token endpoint: an authority that writes nothing before its code is
+   * exchanged leaves no other trace. A code issued under another generation is one the exchange
+   * refuses, so it is no part of the answer, and a subject the server holds no generation for is
+   * left out of [generations].
+   *
+   * Matched on [Entry.subject], the URI the exchange reads the generation under, rather than on
+   * [Entry.subjectUris]. One indexed read, however many subjects.
+   */
+  fun holdsLive(realm: String, clientId: String, scope: String, generations: Map<String, Long>): Boolean {
+    if (generations.isEmpty()) return false
+    val issuedUnder = generations.map { (subject, generation) ->
+      Filters.and(Filters.eq("subject", subject), Filters.eq("consentGeneration", generation))
+    }
+    return codes.findLive(
+      Filters.and(
+        Filters.eq("realm", realm),
+        Filters.eq("clientId", clientId),
+        Filters.or(issuedUnder),
+        Filters.eq("scopes", scope),
+      ),
+    ) != null
+  }
 }
