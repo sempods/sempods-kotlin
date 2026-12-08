@@ -432,7 +432,11 @@ class PodGrantsFacade @Inject constructor(
    * (standalone Mongo), both sides write first and check second, so one always sees the other.
    * [GrantReplacement.Replaced.granted] is what survived that check.
    *
-   * - A delegation is re-derived from the person's authority ([cascadeToAppGrants]).
+   * - A delegation is re-derived from the person's authority ([cascadeToAppGrants]), for the app it
+   *   is given to alone. That is all the race can leave unbacked: the revocation's own cascade has
+   *   swept the person's other apps already. A delegation to another app that nothing backs, such as
+   *   a former owner's, is not this consent's to end, as it is not a disconnect's
+   *   ([removeDelegations]) or a change's on another context ([atOrBelow]).
    * - Both drop grants anchored at a context no longer registered ([unanchored]): a subtree grant
    *   above a deleted context still reaches its IRI, so the authority alone would keep them. For a
    *   service, the drop is bound to the registration, not its version, so a write landing in
@@ -486,6 +490,7 @@ class PodGrantsFacade @Inject constructor(
     val cascade = cascadeToAppGrants(
       pod,
       recipient.aliases.toSet() + webIdUriDeriver.derivableAliases(recipient.webId),
+      isCandidateApp = { it == recipient.clientId },
     )
     // Re-read rather than subtract where the cascade changed anything: it reports counts, and the
     // caller needs the exact surviving set to decide whether issuing a token still makes sense.
@@ -773,11 +778,15 @@ class PodGrantsFacade @Inject constructor(
    * Narrows every app-level grant of the subject identified by [targetUris] to what the recomputed
    * user level still backs, through [sweepUnbackedAppGrants], which states what is a candidate and
    * when a session ends.
+   *
+   * The person is the URIs every one of their rows recorded, whichever apps [isCandidateApp] keeps:
+   * a WebID that only another app's consent linked still names them, and still backs what they gave.
    */
   private fun cascadeToAppGrants(
     pod: HostedPod,
     targetUris: Set<String>,
     isCandidateContext: (contextUri: String) -> Boolean = { true },
+    isCandidateApp: (appId: String) -> Boolean = { true },
   ): GrantCascadeResult {
     val rows = podGrantsDao.fetchGrantsForSubject(pod.id.objectId(), targetUris)
     if (rows.isEmpty()) return GrantCascadeResult.empty
@@ -791,7 +800,7 @@ class PodGrantsFacade @Inject constructor(
         row.subjectUris?.let(::addAll)
       }
     }
-    return sweepUnbackedAppGrants(pod, rows, subjectUris, isCandidateContext)
+    return sweepUnbackedAppGrants(pod, rows, subjectUris, isCandidateContext, isCandidateApp)
   }
 
   /**
@@ -836,7 +845,8 @@ class PodGrantsFacade @Inject constructor(
 
   /**
    * Shared core: recompute [subjectUris]' user level and narrow the context grants among [rows] it
-   * no longer backs ([narrow]), optionally only those anchored where [isCandidateContext] says.
+   * no longer backs ([narrow]), optionally only those anchored where [isCandidateContext] says and
+   * held by an app [isCandidateApp] keeps.
    *
    * Only *context* grants are candidates. `grants` also holds the genuine OAuth feature
    * scope `public-read`, which never appears in [resolveUserGrants]; sweeping by "not in the
@@ -874,6 +884,7 @@ class PodGrantsFacade @Inject constructor(
     rows: List<PodGrantDbo>,
     subjectUris: Set<String>,
     isCandidateContext: (contextUri: String) -> Boolean = { true },
+    isCandidateApp: (appId: String) -> Boolean = { true },
   ): GrantCascadeResult {
     val podBaseUrl = pod.baseUrl
     val stillGranted = resolveUserGrants(pod, subjectUris)
@@ -885,7 +896,7 @@ class PodGrantsFacade @Inject constructor(
     val storedPodId = pod.id.objectId()
     var wroteNarrower = false
 
-    rows.groupBy { it.appId to it.webId }.forEach { (key, appRows) ->
+    rows.filter { isCandidateApp(it.appId) }.groupBy { it.appId to it.webId }.forEach { (key, appRows) ->
       val (appId, appWebId) = key
       val candidates = appRows
         .filter { row ->
@@ -941,7 +952,8 @@ class PodGrantsFacade @Inject constructor(
       affectedApps = affectedApps,
     )
     if (!wroteNarrower || resolveUserGrants(pod, subjectUris) == stillGranted) return swept
-    return swept + sweepUnbackedAppGrants(pod, podGrantsDao.fetchGrantsForSubject(storedPodId, subjectUris), subjectUris, isCandidateContext)
+    val rowsNow = podGrantsDao.fetchGrantsForSubject(storedPodId, subjectUris)
+    return swept + sweepUnbackedAppGrants(pod, rowsNow, subjectUris, isCandidateContext, isCandidateApp)
   }
 
   companion object {
