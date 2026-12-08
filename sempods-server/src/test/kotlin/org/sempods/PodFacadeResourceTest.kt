@@ -2,6 +2,7 @@ package org.sempods
 
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.ontologies.Ontologies
+import org.sempods.pods.seedResource
 import org.sempods.rdf.toIri
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
@@ -12,12 +13,13 @@ import org.junit.jupiter.api.Test
 import java.net.URI
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * What the store does with a resource model: `putResourceModel` writes the statements a model
- * carries under the contexts the model names, `getResourceInContext` projects back onto one of
- * them, and `patchResource` replaces a single context while the resource's other contexts survive.
+ * What the store does with a resource's statements in one context: `patchResource` replaces them
+ * while the resource's other contexts survive, `getResource` of one context projects back onto it,
+ * and an empty replacement removes the resource from its context alone.
  *
  * On [org.sempods.pods.PodFacade] rather than over HTTP, deliberately. These are assertions about
  * storage, and the transport is narrower than the store: it accepts only contexts registered inside
@@ -27,36 +29,31 @@ import kotlin.test.assertTrue
 class PodFacadeResourceTest : SempodsIntegrationTest() {
 
   @Test
-  fun `putResourceModel stores every context the model names`() {
-    val pod = sempodsTestFactory.newPod().name
+  fun `an empty replacement removes the resource from its context alone`() {
+    val pod = sempodsTestFactory.ref(sempodsTestFactory.newPod())
 
     val subject = URI("https://localhost:8080/item-${randomId()}")
-    val contextA = URI("https://localhost:8080/context-a-${randomId()}").toIri()
-    val contextB = URI("https://localhost:8080/context-b-${randomId()}").toIri()
+    val emptied = URI("https://localhost:8080/context-emptied-${randomId()}")
+    val kept = URI("https://localhost:8080/context-kept-${randomId()}")
 
-    val nameInA = "name-a-${randomId()}"
-    val nameInB = "name-b-${randomId()}"
+    val initial = LinkedHashModel()
+    initial.addEvent(subject.toIri(), emptied.toIri(), "emptied-${randomId()}")
+    initial.addEvent(subject.toIri(), kept.toIri(), "kept-${randomId()}")
+    podFacade.seedResource(pod, subject, initial)
 
-    val model = LinkedHashModel()
-    model.addEvent(subject.toIri(), contextA, nameInA)
-    model.addEvent(subject.toIri(), contextB, nameInB)
+    assertTrue(podFacade.patchResource(pod = pod, resourceUri = subject, contextUri = emptied, replacementModel = LinkedHashModel()))
 
-    assertTrue(podFacade.putResourceModel(podName = pod, resourceUri = subject, model = model))
+    assertNull(podFacade.getResource(pod, subject, listOf(emptied)))
+    assertNotNull(podFacade.getResource(pod, subject, listOf(kept)))
 
-    val inA = assertNotNull(podFacade.getResourceInContext(pod, subject, URI(contextA.stringValue())))
-    assertEquals(setOf(nameInA), inA.names(subject.toIri()))
-    assertTrue(
-      inA.contains(subject.toIri(), RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, contextA),
-      "the type statement belongs to the context it was written under",
-    )
+    assertTrue(podFacade.patchResource(pod = pod, resourceUri = subject, contextUri = kept, replacementModel = LinkedHashModel()))
 
-    val inB = assertNotNull(podFacade.getResourceInContext(pod, subject, URI(contextB.stringValue())))
-    assertEquals(setOf(nameInB), inB.names(subject.toIri()))
+    assertNull(podFacade.getResource(pod, subject), "the resource had no other context left")
   }
 
   @Test
   fun `patchResource replaces the target context and leaves the others alone`() {
-    val pod = sempodsTestFactory.newPod().name
+    val pod = sempodsTestFactory.ref(sempodsTestFactory.newPod())
 
     val subject = URI("https://localhost:8080/item-${randomId()}")
     val target = URI("https://localhost:8080/context-target-${randomId()}")
@@ -68,7 +65,7 @@ class PodFacadeResourceTest : SempodsIntegrationTest() {
     val initial = LinkedHashModel()
     initial.addEvent(subject.toIri(), target.toIri(), nameInTarget)
     initial.addEvent(subject.toIri(), untouched.toIri(), nameInUntouched)
-    podFacade.putResourceModel(podName = pod, resourceUri = subject, model = initial)
+    podFacade.seedResource(pod, subject, initial)
 
     val replacement = LinkedHashModel()
     val replacedName = "replaced-${randomId()}"
@@ -76,21 +73,21 @@ class PodFacadeResourceTest : SempodsIntegrationTest() {
 
     assertTrue(
       podFacade.patchResource(
-        podName = pod,
+        pod = pod,
         resourceUri = subject,
         contextUri = target,
         replacementModel = replacement,
       ),
     )
 
-    val inTarget = assertNotNull(podFacade.getResourceInContext(pod, subject, target))
+    val inTarget = assertNotNull(podFacade.getResource(pod, subject, listOf(target)))
     assertEquals(
       setOf(replacedName),
       inTarget.names(subject.toIri()),
       "the old value of the patched context is gone rather than doubled",
     )
 
-    val inUntouched = assertNotNull(podFacade.getResourceInContext(pod, subject, untouched))
+    val inUntouched = assertNotNull(podFacade.getResource(pod, subject, listOf(untouched)))
     assertEquals(
       setOf(nameInUntouched),
       inUntouched.names(subject.toIri()),

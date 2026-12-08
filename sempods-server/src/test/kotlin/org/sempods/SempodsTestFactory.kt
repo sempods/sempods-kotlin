@@ -7,6 +7,8 @@ import org.sempods.ontologies.Ontologies
 import org.sempods.pods.PodFacade
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.mongo.persist.toRef
+import org.sempods.spec.PodRef
 import org.sempods.rdf.toIri
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.util.Values
@@ -63,6 +65,12 @@ class SempodsTestFactory {
 
     return podDbo
   }
+
+  /** [pod] as the pod layer addresses it — what `PodFacade` reads and writes resources by. */
+  internal fun ref(pod: PodDbo): PodRef = pod.toRef(sempodsUriBuilder)
+
+  /** The pod named [podName], as [ref] gives it. */
+  internal fun ref(podName: String): PodRef = ref(checkNotNull(podDao.fetchByName(podName)) { "no pod $podName" })
 
   /**
    * The public context [newPod] creates — asked of the factory that created it, rather than

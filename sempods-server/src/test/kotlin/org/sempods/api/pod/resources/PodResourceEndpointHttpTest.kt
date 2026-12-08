@@ -1,5 +1,6 @@
 package org.sempods.api.pod.resources
 
+import org.sempods.pods.seedResource
 import com.google.inject.Inject
 import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.utils.UriEncodingUtil.encodeUriToUrlSafeBase64
@@ -165,8 +166,8 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val model = LinkedHashModel()
     model.add(resource, vf.createIRI("https://schema.org/name"), vf.createLiteral("Bob"), ctxA.toIri())
     model.add(resource, vf.createIRI("https://schema.org/description"), vf.createLiteral("Private note"), ctxB.toIri())
-    podFacade.putResourceModel(
-      podName = pod.name,
+    podFacade.seedResource(
+      pod = sempodsTestFactory.ref(pod),
       resourceUri = resourceUri,
       model = model,
     )
@@ -269,7 +270,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val model = LinkedHashModel().apply {
       add(resource, vf.createIRI("https://schema.org/name"), vf.createLiteral("Top secret"), ctxPrivate.toIri())
     }
-    podFacade.putResourceModel(podName = pod.name, resourceUri = resourceUri, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(pod), resourceUri = resourceUri, model = model)
 
     // Baseline: a plain anonymous GET is 404 (no visible statements).
     val plain = httpClient.prepareGet(resourceUri.toString())
@@ -611,6 +612,30 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `PUT N-Quads with an RDF 1_2 triple term as a value returns 400`() {
+    val pod = sempodsTestFactory.newPod()
+    val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/default")
+    val eventId = TestUtil.randomId()
+    val eventUri = sempodsTestFactory.eventUri(podName = pod.name, eventId = eventId)
+    // Neither an IRI nor a literal: stored, it would come back from a JSON-LD read as a string.
+    val nQuads = """
+      <$eventUri> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://schema.org/Event> <$writeContextUri> .
+      <$eventUri> <https://schema.org/about> <<( <$eventUri> <https://schema.org/name> "said" )>> <$writeContextUri> .
+    """.trimIndent()
+
+    val response = httpClient.preparePut(
+      withContext("${SempodsModule.config.apiBaseUrl}${pod.name}/events/$eventId", writeContextUri.toString())
+    )
+      .addHeader("Content-Type", "application/n-quads")
+      .addHeader("Authorization", "Bearer $token")
+      .setBody(nQuads)
+      .execute()
+
+    assertEquals(400, response.statusCode, response.responseBody)
+    assertTrue(response.responseBody.contains("neither an IRI nor a literal"), response.responseBody)
+  }
+
+  @Test
   fun `DELETE should remove outgoing edges but keep incoming edges from other resources`() = withSetup {
     val pod = sempodsTestFactory.newPod()
     val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/tasks")
@@ -837,6 +862,18 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val statements = modelOf(pod.name, token, eventUri).filter(eventUri.toIri(), null, null, writeContextUri.toIri())
     assertTrue(statements.any { it.predicate.stringValue() == "https://schema.org/name" && it.`object`.stringValue() == name })
     assertFalse(statements.any { it.predicate.stringValue() == "https://schema.org/description" })
+  }
+
+  @Test
+  fun `PATCH merge-patch that removes every property removes the resource from its context`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/tasks")
+    val eventUri = sempodsTestFactory.eventUri(podName = pod.name)
+    sempodsTestFactory.seedEvent(pod = pod.name, eventUri = eventUri, context = writeContextUri, name = "name-${TestUtil.randomId()}")
+
+    assertEquals(204, patch(pod.name, token, eventUri, writeContextUri, """{"@type":null,"https://schema.org/name":null}""").status)
+
+    assertNull(podFacade.getResource(sempodsTestFactory.ref(pod), eventUri, listOf(writeContextUri)))
   }
 
   @Test
@@ -1600,7 +1637,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     model.add(resource, vf.createIRI("https://schema.org/name"), vf.createLiteral("In A"), ctxA.toIri())
     model.add(resource, vf.createIRI("https://schema.org/description"), vf.createLiteral("In B"), ctxB.toIri())
     model.add(resource, vf.createIRI("https://schema.org/text"), vf.createLiteral("In C"), ctxC.toIri())
-    podFacade.putResourceModel(podName = pod.name, resourceUri = resourceUri, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(pod), resourceUri = resourceUri, model = model)
     val resources = podAs(pod.name, bearer = tokenAll).resources()
     fun readIn(selection: SempodsContextSelection) =
       resources.getText(resourceUri.toString(), SempodsGraphFormat.JSON_LD, SempodsReadOptions.of(selection))
@@ -1782,7 +1819,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val vf = SimpleValueFactory.getInstance()
     val model = LinkedHashModel()
     model.add(resource, vf.createIRI("https://schema.org/name"), vf.createLiteral("Bob"), ctxA.toIri())
-    podFacade.putResourceModel(podName = pod.name, resourceUri = resourceUri, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(pod), resourceUri = resourceUri, model = model)
 
     val unknownContext = "${SempodsModule.config.apiBaseUrl}${pod.name}/not-a-real-context"
     val url = "${resourceUri}?context=${URLEncoder.encode(unknownContext, StandardCharsets.UTF_8)}"
@@ -1806,7 +1843,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val resourceUri = URI("${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/bob")
     val model = LinkedHashModel()
     model.add(resourceUri.toIri(), Values.iri("https://schema.org/name"), Values.literal("Bob"), ctxA.toIri())
-    podFacade.putResourceModel(podName = pod.name, resourceUri = resourceUri, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(pod), resourceUri = resourceUri, model = model)
 
     fun read(vararg contexts: URI) = httpClient
       .prepareGet("$resourceUri?" + contexts.joinToString("&") { "context=${URLEncoder.encode(it.toString(), StandardCharsets.UTF_8)}" })
@@ -1834,7 +1871,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val model = LinkedHashModel()
     model.add(resource, vf.createIRI("https://schema.org/name"), vf.createLiteral("Bob"), ctx.toIri())
     model.add(resource, vf.createIRI("https://schema.org/description"), vf.createLiteral("note"), ctx.toIri())
-    podFacade.putResourceModel(podName = pod.name, resourceUri = resourceUri, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(pod), resourceUri = resourceUri, model = model)
 
     // Per-predicate `rel=edit-slot` discovery was removed: it scaled response headers with the
     // resource's predicate count and blew Jetty's responseHeaderSize on rich resources. Clients
@@ -1886,8 +1923,8 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
     val token = mintScopedToken(pod.name, listOf("$tasks#read", "$tasks#write", "$notes#read"))
     val bob = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/bob"
     val name = Values.iri("https://schema.org/name")
-    podFacade.putResourceModel(
-      podName = pod.name,
+    podFacade.seedResource(
+      pod = sempodsTestFactory.ref(pod),
       resourceUri = URI(bob),
       model = LinkedHashModel().apply {
         add(Values.iri(bob), name, Values.literal("Bob"), Values.iri(tasks.toString()))

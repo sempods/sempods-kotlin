@@ -82,9 +82,9 @@ data class ResourceChange(
  * dispatch. The data side of a context removal *is* visible here — the stripped statements arrive as
  * `removed` with their graph — but "context ctxA was deleted, 3 grants revoked" is not.
  *
- * The split is intentional: data changes are **delta-derived** (from the capture), context-lifecycle
- * changes are **intent-explicit** (only the operation knows them). Mixing operation intent into this
- * delta-derived set would break the capture-driven model.
+ * The split is intentional: data changes are **delta-derived** (from the commit's receipt),
+ * context-lifecycle changes are **intent-explicit** (only the operation knows them). Mixing operation
+ * intent into this delta-derived set would break that model.
  *
  * TODO: when a consumer needs it (an audit dashboard, context-scoped ChangeStreams, a
  *   visibility-aware index), add a sibling `ContextChange` event type

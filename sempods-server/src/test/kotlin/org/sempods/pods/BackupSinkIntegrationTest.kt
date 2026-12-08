@@ -68,7 +68,7 @@ class BackupSinkIntegrationTest : SempodsIntegrationTest() {
       add(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context)
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Backup me"), context)
     }
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
     // The best-effort backup sink mirrored the context's statements as N-Quads, per (resource, context).
     val contextUri = URI(context.toString())

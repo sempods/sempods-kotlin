@@ -4,8 +4,8 @@ import com.google.inject.Inject
 import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.PodFacade
+import org.sempods.spec.PodRef
 import org.eclipse.rdf4j.model.Model
-import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import java.net.URI
 
 /**
@@ -57,36 +57,15 @@ class PodResourceReadService @Inject constructor(
   }
 
   /**
-   * Load the visible representation of [resourceUri], filtered to [visibleContexts]. Throws 404
-   * when the resource has no statements at all, or none in a context the caller may read — the
-   * visibility 404 must be decided here, before any ETag/precondition handling, so a conditional
-   * request cannot leak the existence (and content-hash fingerprint) of a resource the caller
-   * cannot see.
+   * Load the visible representation of [resourceUri]: its statements in [visibleContexts], read
+   * from the store in those contexts alone. Throws 404 when the resource has no statements at all,
+   * or none in a context the caller may read — the visibility 404 must be decided here, before any
+   * ETag/precondition handling, so a conditional request cannot leak the existence (and
+   * content-hash fingerprint) of a resource the caller cannot see.
    */
   fun loadVisibleResourceModelOrThrow(
-    pod: String,
+    pod: PodRef,
     resourceUri: URI,
     visibleContexts: Set<URI>?,
-  ): Model {
-    val model = podFacade.getResource(pod, resourceUri)
-      ?: throw ApiErrors.throwNotFoundError()
-    val visibleModel = filterByContexts(model, visibleContexts)
-    if (visibleModel.isEmpty()) {
-      throw ApiErrors.throwNotFoundError()
-    }
-    return visibleModel
-  }
-
-  private fun filterByContexts(model: Model, visibleContexts: Set<URI>?): Model {
-    visibleContexts ?: return model
-    val allowed = visibleContexts.map(URI::toString).toSet()
-    val filtered = LinkedHashModel()
-    model.forEach { stmt ->
-      val contextUri = stmt.context?.stringValue()
-      if (contextUri != null && allowed.contains(contextUri)) {
-        filtered.add(stmt)
-      }
-    }
-    return filtered
-  }
+  ): Model = podFacade.getResource(pod, resourceUri, visibleContexts) ?: throw ApiErrors.throwNotFoundError()
 }

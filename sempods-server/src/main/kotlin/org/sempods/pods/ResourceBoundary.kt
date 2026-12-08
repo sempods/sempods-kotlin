@@ -1,10 +1,10 @@
 package org.sempods.pods
 
-import org.eclipse.rdf4j.model.BNode
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
+import org.eclipse.rdf4j.model.Value
 
 /**
  * Resource boundary invariant for the write-through store: a resource's model may only contain
@@ -16,19 +16,20 @@ import org.eclipse.rdf4j.model.Statement
  * the hard RDF operational problems (isomorphism, relabeling, cross-context closures). sempods has
  * never produced them — the canonical JSON-LD CRUD API cannot express anonymous nested objects —
  * so they are rejected outright; a nested value must be its own IRI-named resource. External RDF
- * carrying blank nodes would be skolemized at the import boundary (a future concern).
+ * carrying blank nodes would be skolemized at the import boundary (a future concern). Every other
+ * term goes with them, an RDF 1.2 triple term too: an object is an IRI or a literal
+ * ([isStorableValue]).
  */
 object ResourceBoundary {
 
   /**
-   * Enforce the boundary before persisting [model] as the document of [resourceIri]: every
-   * statement must have [resourceIri] as subject, must not carry a blank node, and every IRI in it
-   * — subject, predicate, object, a literal's datatype, the context — must pass [IriSyntax]. An
-   * in-process write backstop, mirrored at the HTTP layer.
+   * Enforce the boundary on [model], the statements a write adds to [resourceIri]: every statement
+   * must have [resourceIri] as subject and an IRI or a literal as object ([isStorableValue]), and
+   * every IRI in it — subject, predicate, object, a literal's datatype, the context — must pass
+   * [IriSyntax]. An in-process write backstop, mirrored at the HTTP layer.
    *
-   * It judges the whole document, statements already stored in other contexts included, so a
-   * write to a resource that holds an IRI from before the [IriSyntax] rule fails until that IRI is
-   * repaired.
+   * [PodFacade] passes what a write adds and nothing else, so a statement stored before a rule can
+   * be removed, and a write beside it is not refused for it.
    */
   fun requireWithinBoundary(resourceIri: IRI, model: Model) {
     model.forEach { st ->
@@ -36,9 +37,10 @@ object ResourceBoundary {
         "Model for resource '$resourceIri' contains a statement about a different subject " +
           "'${st.subject.stringValue()}' — a resource may only carry statements about itself"
       }
-      require(st.subject !is BNode && st.`object` !is BNode) {
-        "Model for resource '$resourceIri' contains a blank node — pod data must be fully " +
-          "IRI/literal-valued; a nested value must be its own IRI-named resource"
+      require(st.subject is IRI && isStorableValue(st.`object`)) {
+        "Model for resource '$resourceIri' contains a value that is neither an IRI nor a literal, a " +
+          "blank node say — pod data must be fully IRI/literal-valued; a nested value must be its own " +
+          "IRI-named resource"
       }
       iris(st).forEach { iri ->
         IriSyntax.rejectionReason(iri.stringValue())?.let { reason ->
@@ -47,6 +49,12 @@ object ResourceBoundary {
       }
     }
   }
+
+  /**
+   * Whether a pod stores [value] as an object: an IRI or a literal. A blank node is not one, and
+   * neither is an RDF 1.2 triple term, which an N-Quads body can carry.
+   */
+  internal fun isStorableValue(value: Value): Boolean = value is IRI || value is Literal
 
   private fun iris(st: Statement): List<IRI> = listOfNotNull(
     st.subject as? IRI,

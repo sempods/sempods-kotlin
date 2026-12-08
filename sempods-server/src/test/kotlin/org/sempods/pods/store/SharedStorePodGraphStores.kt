@@ -21,6 +21,8 @@ import org.eclipse.rdf4j.sail.SailConnection
 import org.eclipse.rdf4j.sail.helpers.SailConnectionWrapper
 import org.eclipse.rdf4j.sail.helpers.SailWrapper
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.spi.CommitReceipt
+import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.spec.PodRef
@@ -32,6 +34,8 @@ import org.sempods.spec.PodRef
  * Each pod reads through a view of [base] that exposes its own internal graphs alone, under its
  * context IRIs. Queries are evaluated over that view, so nothing of the query text is rewritten —
  * a `FROM NAMED` naming another pod's context, or an internal graph, names nothing here.
+ *
+ * It serves reads only: a commit, a create and a drop fail.
  *
  * @param graphs per pod name: each context IRI and the internal graphs that hold it.
  */
@@ -45,8 +49,13 @@ class SharedStorePodGraphStores(
     val view = SailRepository(PodView(base, contexts)).apply { init() }
     return object : ConnectionGraphStore() {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = view.connection.use(block)
+      override fun commit(change: GraphChange): CommitReceipt = throw UnsupportedOperationException("the shared store serves reads only")
     }
   }
+
+  override fun create(pod: PodRef) = throw UnsupportedOperationException("the shared store serves reads only")
+
+  override fun drop(pod: PodRef) = throw UnsupportedOperationException("the shared store serves reads only")
 
   /** [base] as one pod sees it. Initialising or shutting the view down leaves [base] alone. */
   private class PodView(base: Sail, private val contexts: Map<IRI, Set<IRI>>) : SailWrapper(base) {

@@ -5,8 +5,8 @@ Current pod write behavior. [#531](https://github.com/sempods/sempods-kotlin/iss
 
 ## Principle
 
-The in-memory RDF store (`MemoryStore` behind each `PodRepository`) is the **source of truth on
-write**. A committed write produces a `PodChangeSet` that the `PodChangeDispatcher` fans out to
+The in-memory RDF store (`MemoryStore` behind each `InMemoryPodRepository`) is the **source of
+truth on write**. A committed write produces a `PodChangeSet` that the `PodChangeDispatcher` fans out to
 every registered `PodChangeListener` (package `org.sempods.pods.changes`). One sink subscribes
 today:
 
@@ -23,42 +23,60 @@ Pod media assignments are registry state, outside this write path. Their cascade
 Additional sinks can subscribe by contributing to the listener set binder in `SempodsModule`;
 the write path does not change. Each declares a `Durability` — at most one may be `CRITICAL` (see below).
 
-## Write flow (`InMemoryPodRepository`)
+## Write flow
 
-`putResource`, `removeFromContext`, `removeContext`, `deleteResource` are thin store-mutation
-blocks run through one `doWork` helper, serialized per pod by a write lock. `exclusively` holds the
-same lock around a caller's read, decision and write, which is how `PodFacade` keeps a
-read-modify-write of one subject from dropping a concurrent one, and how a write precondition is
-evaluated against the state the write replaces. The block declares
-nothing about *which* resources it touches — the captured statement delta is the single source
-for the changed-resource set, the change events, and the rollback undo log:
+A write passes two layers: the pod layer decides what changes, the store applies it.
 
-1. **Capture** the statement-level delta: a `SailChangeCapture` (`SailConnectionListener`) is
-   registered on the store connection for the duration of the transaction and buffers
-   `statementAdded` / `statementRemoved`. Decoupled from any write-path bookkeeping, it will also
-   see non-`doWork` writes once those open up (SPARQL UPDATE, bulk loads). Deriving the delta from
-   a Sail listener is also what ties a pod to an RDF4J Sail backend — the proposed store-selection
-   seam must account for that coupling.
-2. **Run the block** inside a `begin(SNAPSHOT)` / `commit()` transaction. Each block keeps its
-   own graph-isomorphism guard so an identical-content no-op never touches the store. After the
-   block, the **net delta** is read from the capture (replace-all churn netted out); an empty net
-   delta ⇒ no-op write, rolled back, returns `false`.
-3. **Build the `PodChangeSet`** (post-commit): blank nodes are forbidden, so every delta statement's
-   subject IS the owning resource IRI — affected resources and per-resource partitioning are a direct
-   group-by subject, no anchor climbing. Per resource the post-image is read from the store and the
-   operation (`CREATED` / `UPDATED` / `DELETED`) is derived from post-image and delta (pre-image =
+### The write block
+
+A write runs in its pod's **write block** (`PodWriteBlocks`, one per process): a pod's blocks run
+one at a time in this process, blocks of different pods side by side. The pod's create and delete
+run in it too (see "Pod deletion" below). Inside it `PodFacade`:
+
+1. reads the subject's statements in the one context the write names;
+2. checks the write's preconditions against that read;
+3. stages the net `GraphChange.Delta`: what the target state adds to the read, and what it drops;
+4. commits the delta, and moves the pod's `lastModifiedAt` when the receipt says the store changed.
+
+An empty delta ends the write there, with no commit. A tag the response echoes is read in the same
+block, after the commit.
+
+Without the block, two writes computed from the same read would each drop what the other changed,
+and two conditional writes could both pass a precondition only one may. A store therefore sees one
+commit at a time per pod. One process is the pod's one writer; with several replicas, the writer
+role is [#534](https://github.com/sempods/sempods-kotlin/issues/534).
+
+Every change names one context
+([`SPS-CRUD-013`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-013)).
+Deleting a context (`PodFacade.removeContext`) commits a `GraphChange.DropContext`; deleting a pod
+goes through `PodGraphStores.drop` (see "Pod deletion" below).
+
+### The commit (`InMemoryPodRepository`)
+
+`commit(change)` runs in one `begin(SNAPSHOT)` / `commit()` transaction under the store's write
+lock:
+
+1. **Apply net.** A `Delta` removes the statements of `removed` the store holds and adds those of
+   `added` it does not hold yet. A `DropContext` reads the context's statements, then clears it. What
+   actually changed is the `CommitReceipt`. An empty receipt rolls back and dispatches nothing.
+2. **Build the `PodChangeSet`** from the receipt, in the transaction before it commits, so a failure
+   here rolls the change back: blank nodes are forbidden, so every
+   statement's subject IS the owning resource IRI — affected resources and per-resource partitioning
+   are a direct group-by subject. Per resource the post-image is read in the transaction and the
+   operation (`CREATED` / `UPDATED` / `DELETED`) is derived from post-image and receipt (pre-image =
    `after − added + removed`). The full post-image is carried in the event so a sink can persist it
    without a store connection.
-4. **Dispatch** the `PodChangeSet` to the listeners (synchronous, post-commit). The backup sink
+3. **Dispatch** the `PodChangeSet` to the listeners (synchronous, post-commit). The backup sink
    writes only the **touched** contexts (`ResourceChange.contexts`): per context it upserts the
-   N-Quads if the resource still has statements there, else deletes that `(resource, context)` row —
-   a context drop, or, when the whole resource was deleted, all of its rows.
+   N-Quads if the resource still has statements there, else deletes that `(resource, context)` row.
+
+The receipt is the one source for the changed-resource set, the change events and the undo log.
 
 ### Failure semantics
 
 Dispatch is two-phase by `Durability`. The single **critical** listener runs first; if it throws
 (e.g. MongoDB fails), the store change is rolled back by a **compensating transaction** that
-replays the captured delta as an undo log (remove what was added, re-add what was removed), and
+replays the receipt as an undo log (remove what was added, re-add what was removed), and
 the request fails. Then **best-effort** listeners run; their failures are logged and swallowed —
 a lagging index or media cleanup never rolls a user's write back.
 
@@ -70,7 +88,7 @@ a failed *update* restores the previous state rather than an empty one.
 
 **Partial application.** One logical change becomes N row writes — one per touched
 `(resource, context)` — and the compensation above undoes only the store. A multi-resource change
-set (`removeContext` is the big one) is therefore **not atomic against the backup collection**: if a
+set (a context drop is the big one) is therefore **not atomic against the backup collection**: if a
 row write fails part-way, the request reports failure while the backup holds a mix of pre- and
 post-image, and a later restart materializes that mix. Both directions occur — surviving upserts
 make part of a rejected write real, surviving deletes drop data the store still holds.
@@ -85,7 +103,7 @@ The pod's row count is inside the same window. A hard kill after the up-front su
 the closing write leaves the count short by up to the set's planned deletes while the rows are still
 there — the silent direction, and the one the sign rule below cannot reach, because nothing was
 wrong about what the sink did, the process simply stopped. It is bounded by the set (one row for the
-common write, more for `removeContext`) and it closes with everything else here: one durable record
+common write, more for a context drop) and it closes with everything else here: one durable record
 per change set.
 
 Closing it needs the change to become **one** durable record instead of N. A MongoDB transaction
@@ -96,17 +114,21 @@ The recovery design linked above must settle when retries can be retired.
 
 A resource is exactly its **own-subject** statements, and **blank nodes are forbidden** (see
 `ResourceBoundary`): pod data is fully IRI/literal-valued, a nested value must be its own IRI-named
-resource. `putResource` enforces this up front (foreign subject or any blank node ⇒ reject) — the
-persistence backstop for every in-process write path, covered by `PodRepositoryBoundaryTest`; the
-HTTP layer additionally rejects with 400. This is the de-facto state — the canonical JSON-LD CRUD
-API cannot express anonymous nested objects — now made explicit; external RDF carrying blank nodes
-would be skolemized at the import boundary (future). Because there is no blank-node closure, a
-resource = `getStatements(subject)`, owner = subject, and context removal is a single
-`clear(context)` (no orphan pruning).
+resource, and an RDF 1.2 triple term is refused like a blank node. The HTTP layer rejects a
+violation with 400; the in-process write path has two backstops:
 
-Every IRI in the resource — subject, predicate, object, a literal's datatype, the context — must
-also pass `IriSyntax` (an absolute RFC 3987 IRI); `requireWithinBoundary` says what that means for
-a resource stored before the rule.
+- `GraphChange.Delta` refuses a blank-node subject, an object it adds that is neither an IRI nor a
+  literal, and a statement of another context, when it is built. Any value it removes passes, so one
+  stored before the rule can go.
+- `PodFacade` holds what a write **adds** to `ResourceBoundary`: the resource's own subject, and
+  every IRI — subject, predicate, object, a literal's datatype, the context — an absolute RFC 3987
+  IRI (`IriSyntax`). What a write removes is not judged, so a statement stored before a rule can
+  always be removed and does not block a write beside it. `PodFacadeBoundaryTest` covers both.
+
+This is the de-facto state — the canonical JSON-LD CRUD API cannot express anonymous nested
+objects — made explicit; external RDF carrying blank nodes would be skolemized at the import
+boundary (future). Because there is no blank-node closure, a resource = `getStatements(subject)`,
+owner = subject, and context removal is a single `clear(context)` (no orphan pruning).
 
 ### Context awareness
 
@@ -125,10 +147,10 @@ or context-scoped ChangeStreams need it — see the note on `PodChangeSet`.
 
 ## Reads
 
-Reads are served from the **store**, through the reads of `PodGraphStore` that `PodRepository`
-extends: resource reads and SPARQL alike run over a read connection. They take **no** `writeLock` —
-the `MemoryStore` serves concurrent reads while a write holds the lock, and a reader sees a
-consistent snapshot (SNAPSHOT isolation). The store holds this pod alone, so a read of all contexts
+Reads are served from the **store**, through the `PodGraphStore` that `PodGraphStores.forPod`
+hands out: resource reads and SPARQL alike run over a read connection. They enter **no** write block
+and take **no** write lock — the `MemoryStore` serves concurrent reads while a commit runs, and a
+reader sees the state before the commit or after it (SNAPSHOT isolation). The store holds this pod alone, so a read of all contexts
 reads the whole store. What each read returns is on `PodGraphStore`.
 
 Domain listings such as `findEvents` are not a sempods concern: they live in the consuming
@@ -254,13 +276,25 @@ high when the rows were read before that delete and exact when after, while pres
 subtraction is exact in the first case and one too *low* in the second. The first pair is reported by
 the next recovery and lowered; the second is never reported at all.
 
-What this does **not** cover is a write that bypasses `doWork` entirely (SPARQL UPDATE, bulk loads —
-see step 1 above): it reaches neither the sink nor the count, so the two stay consistent with each
+What this does **not** cover is a write that bypasses `commit` (a SPARQL UPDATE or bulk load, should
+one open up): it reaches neither the sink nor the count, so the two stay consistent with each
 other while the store diverges from both.
 
 ## Pod deletion
 
-`SempodsFacade.deletePod` drops every pod-scoped collection, backup rows included.
+A pod's store is set up through `PodGraphStores.create` before its registry row is written
+(`AdminPodsEndpoint`); the in-memory backend has nothing to set up, since a pod with no backup rows
+loads empty.
+
+`SempodsFacade.deletePod` drops the pod's store through `PodGraphStores.drop` while the registry row
+is still there: here the backup rows and the cached `MemoryStore`. It removes the backup rows by the
+pod's id as well, whatever the binding, since a deployment that moved to a store of its own can
+still hold rows from before. The rest of the cascade, and its order, are the facade's.
+
+Both run in the pod's write block, the create from its existence check on. A write that holds the
+block finishes before the delete starts; one that waits for it finds no pod afterwards and answers
+`404`. And no create or delete of the name runs meanwhile, so `create` and `drop` reach the pod
+they were called for even in a store that resolves pods by name.
 
 The pod's own media are the one thing it does **not** drop: after the contexts are gone, it stamps
 the pod's rows `unreferencedSince` through `PodMediaDao.markPodUnreferenced` and leaves the bytes to

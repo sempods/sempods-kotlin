@@ -16,10 +16,16 @@ import org.sempods.pods.oauth.PodTokenIssuer
 import org.sempods.client.SempodsContextCreate
 import org.sempods.client.SempodsGraphFormat
 import org.eclipse.rdf4j.model.util.Values
+import org.eclipse.rdf4j.repository.RepositoryConnection
+import org.eclipse.rdf4j.repository.sail.SailRepository
+import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDao
+import org.sempods.query.impls.connections.PodConnectionsGraphStores
+import org.sempods.query.spi.PodConnections
+import org.sempods.spec.PodRef
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.commons.tests.TestUtil
@@ -346,6 +352,32 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(204, contexts.delete(tasks).status)
     assertNull(podContextsDao.fetchByContextUri(podId = checkNotNull(pod.id), contextUri = tasks))
     assertEquals(404, contexts.delete(tasks).status, "a second removal finds nothing to remove")
+  }
+
+  @Suppress("DEPRECATION")
+  @Test
+  fun `delete on a deployment that reads through PodConnections removes the context and leaves the deployment's store alone`() = withSetup {
+    val ownerUser = sempodsTestFactory.newOwner()
+    val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
+    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val tasks = contextUri(pod.name, "apps/example/tasks")
+    val contexts = podAs(pod.name, bearer = ownerToken).contexts()
+    assertEquals(201, contexts.create(tasks).status)
+    val deployment = SailRepository(MemoryStore()).apply { init() }
+    try {
+      val task = Values.iri("${SempodsModule.config.apiBaseUrl}${pod.name}/tasks/t1")
+      deployment.connection.use { it.add(task, RDF.TYPE, Values.iri("https://schema.org/Action"), Values.iri(tasks)) }
+      graphStores.answerWith(PodConnectionsGraphStores(object : PodConnections {
+        override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = deployment.connection.use(block)
+      }))
+
+      assertEquals(204, contexts.delete(tasks).status)
+
+      assertNull(podContextsDao.fetchByContextUri(podId = checkNotNull(pod.id), contextUri = tasks))
+      deployment.connection.use { assertTrue(it.hasStatement(task, null, null, false), "the deployment's store is the deployment's") }
+    } finally {
+      deployment.shutDown()
+    }
   }
 
   @Test
@@ -1386,7 +1418,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
     // Such statements were accepted before, so a store may still hold them.
     podFacade.addSlotValue(
-      podName = pod.name,
+      pod = sempodsTestFactory.ref(pod),
       subjectUri = URI(iri),
       predicateUri = URI(SempodsVocabulary.PUBLIC),
       contextUri = URI(iri),

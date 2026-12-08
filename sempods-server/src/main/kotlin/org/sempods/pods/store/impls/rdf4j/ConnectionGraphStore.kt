@@ -1,8 +1,10 @@
 package org.sempods.pods.store.impls.rdf4j
 
+import org.eclipse.rdf4j.common.transaction.IsolationLevels
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
+import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.query.GraphQueryResult
@@ -11,18 +13,24 @@ import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.TupleQueryResult
 import org.eclipse.rdf4j.query.impl.SimpleDataset
 import org.eclipse.rdf4j.repository.RepositoryConnection
+import org.sempods.pods.store.spi.CommitReceipt
+import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.SparqlRead
 
 /**
- * [PodGraphStore]'s reads over an RDF4J connection that exposes one pod's statements and no other
- * pod's. The in-memory store holds exactly one pod, and a connection from the deprecated
- * `PodConnections` promises the same.
+ * [PodGraphStore] over an RDF4J connection that exposes one pod's statements and no other pod's.
+ * The in-memory store holds exactly one pod, and a connection from the deprecated `PodConnections`
+ * promises the same.
  *
  * So [GraphScope.AllContexts] reads the whole connection, and a query's own `FROM` and `FROM NAMED`
  * apply within it. [GraphScope.Contexts] becomes the query's `Dataset`, which RDF4J lets win over
  * the query's own dataset clause.
+ *
+ * A [commit] is one `SNAPSHOT` transaction on the connection, so a reader sees it whole or not at
+ * all. Inside it the store checks each statement of a delta against what it holds, which makes the
+ * receipt net against the store.
  */
 internal abstract class ConnectionGraphStore : PodGraphStore {
 
@@ -39,7 +47,8 @@ internal abstract class ConnectionGraphStore : PodGraphStore {
     val contexts = scope.contextIds()
     when (types) {
       null -> conn.hasStatement(subject, null, null, false, *contexts)
-      else -> types.any { type -> conn.hasStatement(subject, RDF.TYPE, type, false, *contexts) }
+      // One read of the subject's types, so a commit between two checks cannot hide both.
+      else -> conn.getStatements(subject, RDF.TYPE, null, false, *contexts).use { held -> held.any { it.`object` in types } }
     }
   }
 
@@ -62,6 +71,51 @@ internal abstract class ConnectionGraphStore : PodGraphStore {
     withConnection { conn ->
       conn.prepareGraphQuery(QueryLanguage.SPARQL, query.text).limitedTo(query, scope).evaluate().use(result)
     }
+
+  override fun commit(change: GraphChange): CommitReceipt = withConnection { conn ->
+    conn.begin(IsolationLevels.SNAPSHOT)
+    val (receipt, afterCommit) = try {
+      val receipt = apply(conn, change)
+      if (!receipt.changed) {
+        conn.rollback()
+        return@withConnection receipt
+      }
+      receipt to beforeCommit(conn, receipt)
+    } catch (e: Exception) {
+      if (conn.isActive) conn.rollback()
+      throw e
+    }
+    conn.commit()
+    afterCommit()
+    receipt
+  }
+
+  /**
+   * Runs in the transaction of a [commit] that changed the store, before it commits, so a failure
+   * here rolls the change back. What it answers runs after the commit, on the same connection.
+   * Nothing, by default.
+   */
+  protected open fun beforeCommit(conn: RepositoryConnection, receipt: CommitReceipt): () -> Unit = {}
+
+  /** Applies [change] inside [conn]'s open transaction and answers what it changed. */
+  private fun apply(conn: RepositoryConnection, change: GraphChange): CommitReceipt = when (change) {
+    is GraphChange.Delta -> {
+      val removed = change.removed.filterTo(LinkedHashModel()) { conn.holds(it) }
+      val added = change.added.filterNotTo(LinkedHashModel()) { conn.holds(it) }
+      conn.remove(removed)
+      conn.add(added)
+      CommitReceipt(added = added, removed = removed)
+    }
+    is GraphChange.DropContext -> {
+      val removed = LinkedHashModel()
+      conn.getStatements(null, null, null, false, change.context).use { it.forEach(removed::add) }
+      conn.clear(change.context)
+      CommitReceipt(added = LinkedHashModel(), removed = removed)
+    }
+  }
+
+  private fun RepositoryConnection.holds(st: Statement): Boolean =
+    hasStatement(st.subject, st.predicate, st.`object`, false, st.context)
 
   private fun GraphScope.contextIds(): Array<Resource> = when (this) {
     GraphScope.AllContexts -> emptyArray()

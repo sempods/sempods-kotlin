@@ -7,6 +7,8 @@ import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PodSignOutStore
 import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.PodWriteBlocks
+import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
@@ -14,8 +16,10 @@ import org.sempods.pods.media.persist.PodMediaDao
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.mongo.persist.toRef
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDao
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
+import org.sempods.pods.store.spi.PodGraphStores
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -23,7 +27,7 @@ import org.bson.types.ObjectId
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.commons.logging.LogSafeText
 
-class SempodsFacade @Inject constructor(
+class SempodsFacade @Inject internal constructor(
   private val podDao: PodDao,
   private val backupDao: RdfResourceBackupDao,
   private val podMediaDao: PodMediaDao,
@@ -36,9 +40,12 @@ class SempodsFacade @Inject constructor(
   private val dynamicClientRegistrationDao: DynamicClientRegistrationDao,
   private val podServiceClientStore: PodServiceClientStore,
   private val podServiceAuditLogDao: PodServiceAuditLogDao,
-  // Provider breaks the SempodsFacade ↔ PodRepositoryCache injection cycle (the cache depends on
-  // this facade).
+  // Providers break the SempodsFacade ↔ PodRepositoryCache injection cycle (the cache depends on
+  // this facade, and the in-memory PodGraphStores on the cache).
   private val podRepositoryCacheProvider: Provider<PodRepositoryCache>,
+  private val podGraphStoresProvider: Provider<PodGraphStores>,
+  private val sempodsUriBuilder: SempodsUriBuilder,
+  private val writeBlocks: PodWriteBlocks,
 ) {
 
   private val podIdCache = ConcurrentHashMap<String, ObjectId>()
@@ -74,14 +81,21 @@ class SempodsFacade @Inject constructor(
     return getPodId(pod = pod) != null
   }
 
+  /**
+   * Deletes the pod named [pod], if there is one. All of it runs in the name's write block
+   * ([PodWriteBlocks]), the cache eviction too, so no write to the pod still holds the repository it
+   * evicts; [deletePod] by id takes the same block again.
+   */
   internal fun deletePod(pod: String) {
     // Ahead of the lookup, so `pod` is still whatever the admin route was called with. Deleting an
     // unknown pod is a no-op by contract, and a name that is not a pod name never becomes one.
     logger.info { "Delete pod ${LogSafeText.of(pod)}" }
-    // By name as well, so a repository still cached for a pod another replica deleted goes too.
-    podRepositoryCacheProvider.get().invalidate(pod)
-    podIdCache.clear()
-    getPodId(pod = pod)?.let { deletePod(it) }
+    writeBlocks.run(pod) {
+      // By name as well, so a repository still cached for a pod another replica deleted goes too.
+      podRepositoryCacheProvider.get().invalidate(pod)
+      podIdCache.clear()
+      getPodId(pod = pod)?.let { deletePod(it) }
+    }
   }
 
   /**
@@ -96,9 +110,23 @@ class SempodsFacade @Inject constructor(
    * stale state while the rows disappear, and again once the row is gone: until then a concurrent
    * read still resolves the pod and can load its repository anew, which a pod created later under
    * the name would otherwise find cached.
+   *
+   * The pod's store goes through [PodGraphStores.drop] while the registry row is still there. The
+   * backup rows this server wrote go by [podId] whatever the binding: a deployment that binds a store
+   * of its own can still hold rows from writes before it did.
+   *
+   * It runs in the pod's write block ([PodWriteBlocks]), and reads the row again in it: no write to
+   * the pod and no create of its name runs meanwhile, so a store that resolves the pod by its name
+   * in [PodGraphStores.drop] finds this pod and no other.
    */
   internal fun deletePod(podId: ObjectId): Boolean {
-    val name = podDao.fetchById(podId)?.name
+    val name = podDao.fetchById(podId)?.name ?: return removePod(podId, row = null)
+    return writeBlocks.run(name) { removePod(podId, row = podDao.fetchById(podId)) }
+  }
+
+  /** [deletePod]'s cascade, for [row] as read in the pod's write block, or `null` where it is gone. */
+  private fun removePod(podId: ObjectId, row: PodDbo?): Boolean {
+    val name = row?.name
     val repositories = podRepositoryCacheProvider.get()
     name?.let { repositories.invalidate(it, podId) }
     podIdCache.clear()
@@ -111,6 +139,7 @@ class SempodsFacade @Inject constructor(
     dynamicClientRegistrationDao.deleteByPod(podId)
     podServiceClientStore.deleteByPod(pod)
     podServiceAuditLogDao.deleteByPod(podId)
+    row?.let { podGraphStoresProvider.get().drop(it.toRef(sempodsUriBuilder)) }
     backupDao.deleteByPod(podId)
     podContextsDao.deleteByPod(podId)
     // The pod's own media, on the other path: stamped unreferenced rather than deleted, so the

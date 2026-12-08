@@ -101,6 +101,7 @@ import org.sempods.mcp.core.ToolCatalog
 import org.sempods.mcp.core.ToolVariant
 import org.sempods.pods.PodFacade
 import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.changes.BackupSinkPodChangeListener
@@ -197,6 +198,7 @@ class SempodsModule : BaseModule() {
     // Eager, so a deployment that still binds PodConnections over this store fails the boot.
     bind<PodConnectionsBindingCheck>().asEagerSingleton()
     bind<PodRepositoryCache>().asSingleton()
+    bind<PodWriteBlocks>().asSingleton()
     bind<PodFacade>().asSingleton()
 
     // Change-event fan-out for committed pod writes. New sinks (audit, search index, …) subscribe

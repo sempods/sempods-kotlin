@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 
 /**
  * Docker-free unit test of the durability contract: the single critical listener runs first and
- * its failure propagates (so `doWork` compensates the store); best-effort failures are swallowed.
+ * its failure propagates (so the commit compensates the store); best-effort failures are swallowed.
  */
 class PodChangeDispatcherTest {
 

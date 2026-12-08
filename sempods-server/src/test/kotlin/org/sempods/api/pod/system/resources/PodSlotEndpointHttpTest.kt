@@ -7,6 +7,12 @@ import org.sempods.SempodsModule
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.seedResource
+import org.sempods.pods.store.spi.CommitReceipt
+import org.sempods.pods.store.spi.GraphChange
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.spec.PodRef
 import org.sempods.commons.utils.UriEncodingUtil
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.client.SempodsContent
@@ -158,6 +164,31 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
     val second = postIri(slot, token, carol)
     assertEquals(200, second.statusCode, "duplicate POST must collapse to no-op 200")
     assertEquals(null, second.headers.get("Location"))
+  }
+
+  @Test
+  fun `POST answers 200 where the store holds the value already in another spelling`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (contextUri, token) = createContextWithToken(pod, "contacts")
+    val bob = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/bob"
+    val age = "https://schema.org/age"
+    podFacade.seedResource(sempodsTestFactory.ref(pod), URI(bob), LinkedHashModel().apply {
+      add(Values.iri(bob), Values.iri(age), Values.literal("1", XSD.INTEGER), Values.iri(contextUri.toString()))
+    })
+    // A store that normalises a value: `01` is the `1` it holds, so the commit changes nothing.
+    val real = graphStores.real
+    graphStores.answerWith(object : PodGraphStores by real {
+      override fun forPod(pod: PodRef): PodGraphStore? = real.forPod(pod)?.let { store ->
+        object : PodGraphStore by store {
+          override fun commit(change: GraphChange): CommitReceipt = CommitReceipt.unchanged()
+        }
+      }
+    })
+
+    val added = podAs(pod.name, bearer = token).slots()
+      .add(bob, age, SempodsContent.of("""{"@value":"01","@type":"${XSD.INTEGER}"}"""), inContext(contextUri))
+
+    assertEquals(200, added.status, "the value was there already (SPS-CRUD-047)")
   }
 
   @Test
@@ -409,6 +440,37 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
     val inB = podAs(pod.name, bearer = tokenAB).slots().getJson(bob, schemaChildren, selected(ctxB))
     assertEquals(200, inB.status, "context B must still contain the slot value")
     assertEquals(setOf(carol), idsOf(inB.body))
+  }
+
+  @Test
+  fun `a slot write commits one change in its own context, and the store changes there alone`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (ctxA, tokenA) = createContextWithToken(pod, "ctx-a")
+    val (ctxB, _) = createContextWithToken(pod, "ctx-b", webId = "https://id.test/other")
+    val bob = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/bob"
+    val carol = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/carol"
+    val dave = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/dave"
+    val children = Values.iri(schemaChildren)
+    val ref = sempodsTestFactory.ref(pod)
+    podFacade.seedResource(ref, URI(bob), LinkedHashModel().apply {
+      add(Values.iri(bob), children, Values.iri(carol), Values.iri(ctxA.toString()))
+      add(Values.iri(bob), children, Values.iri(carol), Values.iri(ctxB.toString()))
+    })
+    val before = graphStores.commits.size
+
+    val replaced = podAs(pod.name, bearer = tokenA).slots().put(bob, schemaChildren, SempodsContent.of("""[{"@id":"$dave"}]"""), inContext(ctxA))
+
+    assertEquals(204, replaced.status)
+    val commit = graphStores.commits.drop(before).single()
+    assertEquals(Values.iri(ctxA.toString()), commit.change.context)
+    assertEquals(setOf(Values.iri(dave)), commit.receipt.added.objects())
+    assertEquals(setOf(Values.iri(carol)), commit.receipt.removed.objects())
+    assertEquals(setOf(Values.iri(ctxA.toString())), commit.receipt.added.contexts() + commit.receipt.removed.contexts())
+    assertEquals(
+      setOf(Values.iri(carol)),
+      assertNotNull(podFacade.getResource(ref, URI(bob), listOf(ctxB))).objects(),
+      "context B holds what it held",
+    )
   }
 
   // ── Error paths ─────────────────────────────────────────────────────────────

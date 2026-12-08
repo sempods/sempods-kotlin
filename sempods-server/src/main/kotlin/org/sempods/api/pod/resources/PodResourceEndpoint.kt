@@ -61,7 +61,6 @@ class PodResourceEndpoint @Inject constructor(
     val contextUri = podContextWriteAuthorizer.resolveSingleWriteContextOrThrow(pod, contextParams)
 
     val outcome = podResourceWriteService.putResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       contentTypeHeader = contentTypeHeader,
@@ -100,7 +99,6 @@ class PodResourceEndpoint @Inject constructor(
     val contextUri = podContextWriteAuthorizer.resolveSingleWriteContextOrThrow(pod, contextParams)
 
     podResourceWriteService.mergePatchResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       body = body,
@@ -126,7 +124,6 @@ class PodResourceEndpoint @Inject constructor(
     val contextUri = podContextWriteAuthorizer.resolveSingleWriteContextOrThrow(pod, contextParams)
 
     podResourceWriteService.deleteResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       credentials = credentials,
@@ -156,7 +153,7 @@ class PodResourceEndpoint @Inject constructor(
     // must get 404 here — otherwise a conditional request would short-circuit to 304 (If-None-Match)
     // or 412 (If-Match) and leak the resource's existence, bypassing the read sandbox.
     val scope = podResourceReadService.resolveReadScope(pod, credentials, contextParams)
-    val model = podResourceReadService.loadVisibleResourceModelOrThrow(pod, resourceUri, scope.visible)
+    val model = podResourceReadService.loadVisibleResourceModelOrThrow(credentials.pod, resourceUri, scope.visible)
 
     val form = if (includeContexts) RepresentationTags.Form.JSON_LD_WITH_CONTEXTS else RepresentationTags.Form.JSON_LD
     val entityTag = RepresentationTags.resource(model, scope.selection, form)
@@ -191,7 +188,7 @@ class PodResourceEndpoint @Inject constructor(
 
     // Visibility 404 before any precondition handling — see getEntry for the rationale.
     val scope = podResourceReadService.resolveReadScope(pod, credentials, contextParams)
-    val model = podResourceReadService.loadVisibleResourceModelOrThrow(pod, resourceUri, scope.visible)
+    val model = podResourceReadService.loadVisibleResourceModelOrThrow(credentials.pod, resourceUri, scope.visible)
 
     val entityTag = RepresentationTags.resource(model, scope.selection, RepresentationTags.Form.N_QUADS)
     evaluatePreconditions(requestContext, entityTag)?.let { return Response.fromResponse(it).revalidatedPrivately().build() }

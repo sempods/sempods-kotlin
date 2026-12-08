@@ -87,7 +87,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
 
     val requestedContexts = resolveReadContexts(pod, contextParams)
     val slotModel = podSlotWriteService.getSlot(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       requestedContexts = requestedContexts,
@@ -129,7 +128,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val tag = podSlotWriteService.replaceSlot(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -161,7 +159,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val result = podSlotWriteService.addSlotValue(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -221,7 +218,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val (cleared, clearedTag) = podSlotWriteService.clearSlot(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -271,7 +267,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val (removed, tag) = podSlotWriteService.removeSlotEdge(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -345,7 +340,7 @@ class PodSystemResourcesEndpoint @Inject constructor(
     // Visibility 404 BEFORE any precondition handling — a conditional request must not leak the
     // existence of a resource the caller cannot read.
     val scope = podResourceReadService.resolveReadScope(pod, credentials, contextParams)
-    val model = podResourceReadService.loadVisibleResourceModelOrThrow(pod, resourceUri, scope.visible)
+    val model = podResourceReadService.loadVisibleResourceModelOrThrow(credentials.pod, resourceUri, scope.visible)
 
     val form = if (includeContexts) RepresentationTags.Form.JSON_LD_WITH_CONTEXTS else RepresentationTags.Form.JSON_LD
     val entityTag = RepresentationTags.resource(model, scope.selection, form)
@@ -372,7 +367,7 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val resourceUri = decodeUriSegmentOrThrow(resourceB64, "resource")
 
     val scope = podResourceReadService.resolveReadScope(pod, credentials, contextParams)
-    val model = podResourceReadService.loadVisibleResourceModelOrThrow(pod, resourceUri, scope.visible)
+    val model = podResourceReadService.loadVisibleResourceModelOrThrow(credentials.pod, resourceUri, scope.visible)
 
     val entityTag = RepresentationTags.resource(model, scope.selection, RepresentationTags.Form.N_QUADS)
     evaluatePreconditions(requestContext, entityTag)?.let { return Response.fromResponse(it).revalidatedPrivately().build() }
@@ -440,7 +435,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val outcome = podResourceWriteService.putResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       contentTypeHeader = contentTypeHeader,
@@ -482,7 +476,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     podResourceWriteService.mergePatchResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       body = body,
@@ -507,7 +500,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     podResourceWriteService.deleteResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       credentials = credentials,

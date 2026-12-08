@@ -13,8 +13,10 @@ import org.sempods.SempodsUriBuilder
 import org.bson.types.ObjectId
 import org.sempods.admin.AdminAuthorizer
 import org.sempods.api.system.admin.AdminAuthorizedEndpoint
+import org.sempods.pods.HostedPod
 import org.sempods.pods.IriSyntax
 import org.sempods.pods.PodFacade
+import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.ServedModules
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.mongo.persist.PodDao
@@ -24,6 +26,7 @@ import org.sempods.pods.oauth.flows.PodServiceClientProvisioning
 import org.sempods.pods.oauth.flows.PodServiceClientRefusal
 import org.sempods.pods.oauth.flows.PodServiceClientRequest
 import org.sempods.pods.oauth.flows.PodServiceClientResult
+import org.sempods.pods.store.spi.PodGraphStores
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.DELETE
 import jakarta.ws.rs.GET
@@ -75,6 +78,8 @@ class AdminPodsEndpoint @Inject internal constructor(
   private val podServiceClientProvisioning: PodServiceClientProvisioning,
   private val sempodsUriBuilder: SempodsUriBuilder,
   private val served: ServedModules,
+  private val podGraphStores: PodGraphStores,
+  private val writeBlocks: PodWriteBlocks,
   adminAuthorizer: AdminAuthorizer,
 ) : AdminAuthorizedEndpoint(adminAuthorizer) {
 
@@ -123,6 +128,18 @@ class AdminPodsEndpoint @Inject internal constructor(
    * ([PodServiceClientProvisioning.provisionManagement]). An existing pod is left as it is, this
    * member included. A deployment without `:sempods-pod-management` offers no such authority, and
    * answers the member 400 ([ServedModules.serviceManagementScopes]).
+   *
+   * The pod's store is set up before its row as well ([PodGraphStores.create]). Each stage takes back
+   * what was staged when it fails, the management client and the store:
+   *
+   * - A store that cannot be set up takes both back, the store only while no pod holds the name.
+   * - A row the name's unique index refuses is a create that lost the race to another process. It
+   *   answers `alreadyExists`, takes the management client back and keeps the store, the winner's.
+   * - A row that fails otherwise takes both back once the row is known not to be there: a write that
+   *   failed after the row landed leaves the pod whole.
+   *
+   * From the existence check on it runs in the pod's write block ([PodWriteBlocks]): no write to the
+   * name and no other create or delete of it runs meanwhile in this process.
    */
   @PUT
   @Path("{pod}")
@@ -148,51 +165,79 @@ class AdminPodsEndpoint @Inject internal constructor(
     }
     val managementClientName = request.managementClientName?.trim()?.takeIf { it.isNotEmpty() }
 
-    if (sempodsFacade.existsPod(pod)) {
-      return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
-    }
-    try {
-      SempodsUriBuilder.checkPodName(pod)
-    } catch (e: IllegalArgumentException) {
-      throw badRequest(e.message ?: "invalid pod name")
-    }
+    return writeBlocks.run(pod) {
+      if (sempodsFacade.existsPod(pod)) {
+        return@run Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
+      }
+      try {
+        SempodsUriBuilder.checkPodName(pod)
+      } catch (e: IllegalArgumentException) {
+        throw badRequest(e.message ?: "invalid pod name")
+      }
 
-    // The management client first, under the id the row will have; see the KDoc.
-    val podId = ObjectId()
-    val hosted = PodDbo(id = podId, name = pod, owner = ownerWebId).toHostedPod(sempodsUriBuilder)
-    managementClient?.let { clientId ->
-      podServiceClientProvisioning.provisionManagement(
-        pod = hosted,
-        clientId = clientId,
-        label = managementClientName ?: clientId,
-        owner = ownerWebId,
-        ownerUris = webIdUriDeriver.derivableAliases(ownerWebId).toSet(),
-        scopes = served.serviceManagementScopes,
-      )
-    }
+      // The management client first, under the id the row will have; see the KDoc.
+      val podId = ObjectId()
+      val hosted = PodDbo(id = podId, name = pod, owner = ownerWebId).toHostedPod(sempodsUriBuilder)
+      managementClient?.let { clientId ->
+        podServiceClientProvisioning.provisionManagement(
+          pod = hosted,
+          clientId = clientId,
+          label = managementClientName ?: clientId,
+          owner = ownerWebId,
+          ownerUris = webIdUriDeriver.derivableAliases(ownerWebId).toSet(),
+          scopes = served.serviceManagementScopes,
+        )
+      }
 
-    try {
-      podDao.insert(
-        name = pod,
-        owner = ownerWebId,
-        id = podId,
-        serviceClientEpoch = managementClient?.let { PodServiceClientProvisioning.MANAGEMENT_EPOCH },
-      )
-    } catch (e: MongoWriteException) {
-      if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
-      // Unique index on the pod name — a concurrent create won the race. The post-condition the
-      // caller asked for holds either way, so this stays idempotent rather than surfacing a 500.
-      // Only for that case: another write failure reported as `alreadyExists` would tell the
-      // caller a pod is there when none is.
-      if (!e.isDuplicateKey()) throw e
-      return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
-    } catch (e: IllegalArgumentException) {
-      if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
-      throw badRequest(e.message ?: "invalid pod")
-    }
+      // Each stage takes back what was staged when it fails; see the KDoc.
+      try {
+        podGraphStores.create(hosted.ref)
+      } catch (e: Exception) {
+        // No row was written. A store under a name a pod holds is that pod's.
+        val nameFree = runCatching { podDao.fetchByName(pod) == null }.getOrDefault(false)
+        unstage(e, hosted, managementClient != null, dropStore = nameFree)
+        throw if (e is IllegalArgumentException) badRequest(e.message ?: "invalid pod") else e
+      }
+      try {
+        podDao.insert(
+          name = pod,
+          owner = ownerWebId,
+          id = podId,
+          serviceClientEpoch = managementClient?.let { PodServiceClientProvisioning.MANAGEMENT_EPOCH },
+        )
+      } catch (e: Exception) {
+        // Unique index on the pod name — a concurrent create won the race. The post-condition the
+        // caller asked for holds either way, so this stays idempotent rather than surfacing a 500.
+        // Only for that case: another write failure reported as `alreadyExists` would tell the
+        // caller a pod is there when none is.
+        if (e is MongoWriteException && e.isDuplicateKey()) {
+          unstage(e, hosted, managementClient != null, dropStore = false)
+          return@run Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
+        }
+        // Any other failure may have come after the row was written, a lost acknowledgement say.
+        // Where that cannot be ruled out, nothing goes.
+        if (runCatching { podDao.fetchById(podId) == null }.getOrDefault(false)) {
+          unstage(e, hosted, managementClient != null, dropStore = true)
+        }
+        throw if (e is IllegalArgumentException) badRequest(e.message ?: "invalid pod") else e
+      }
 
-    logger.info { "Admin '$adminClientId' created pod '$pod' for owner '$ownerWebId'" }
-    return Response.status(201).entity(PodLifecycleResponse(pod = pod, result = CREATED)).build()
+      logger.info { "Admin '$adminClientId' created pod '$pod' for owner '$ownerWebId'" }
+      Response.status(201).entity(PodLifecycleResponse(pod = pod, result = CREATED)).build()
+    }
+  }
+
+  /**
+   * Takes back what [createPod] staged before the row: the management client, and the store where
+   * [dropStore]. Each is tried whatever the other did, and what fails is added to [cause].
+   */
+  private fun unstage(cause: Exception, hosted: HostedPod, managementClient: Boolean, dropStore: Boolean) {
+    if (managementClient) {
+      runCatching { podServiceClientProvisioning.discardManagement(hosted) }.onFailure(cause::addSuppressed)
+    }
+    if (dropStore) {
+      runCatching { podGraphStores.drop(hosted.ref) }.onFailure(cause::addSuppressed)
+    }
   }
 
   /**

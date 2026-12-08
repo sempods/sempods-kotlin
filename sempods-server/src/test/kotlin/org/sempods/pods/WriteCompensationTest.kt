@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.ontologies.Ontologies
 import org.sempods.pods.changes.Durability
@@ -37,7 +38,7 @@ class WriteCompensationTest {
 
   private val context = Values.iri("https://pods.test/compensation/contexts/main")
 
-  private fun repositoryWith(listener: PodChangeListener): PodRepository {
+  private fun repositoryWith(listener: PodChangeListener): PodGraphStore {
     val rdfRepository = SailRepository(MemoryStore())
     rdfRepository.init()
     return InMemoryPodRepository(ObjectId().toPodId(), "test-pod", rdfRepository, PodChangeDispatcher(setOf(listener)))
@@ -53,7 +54,7 @@ class WriteCompensationTest {
     val repo = repositoryWith(FailingListener(Durability.CRITICAL))
     val resourceUri = URI("https://example.org/comp-${System.nanoTime()}")
 
-    assertFailsWith<IllegalStateException> { repo.putResource(resourceUri, eventModel(resourceUri)) }
+    assertFailsWith<IllegalStateException> { repo.writeResource(resourceUri, eventModel(resourceUri)) }
 
     assertTrue(
       repo.resource(resourceUri.toIri(), GraphScope.AllContexts).isEmpty(),
@@ -75,14 +76,14 @@ class WriteCompensationTest {
       }
     }
     val repo = InMemoryPodRepository(ObjectId().toPodId(), "test-pod", rdfRepository, PodChangeDispatcher(setOf(listener)))
-    assertTrue(repo.putResource(resourceUri, eventModel(resourceUri)))
+    assertTrue(repo.writeResource(resourceUri, eventModel(resourceUri)))
 
     failing = true
     val updated = LinkedHashModel().apply {
       add(resourceUri.toIri(), RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context)
       add(resourceUri.toIri(), Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Never persisted"), context)
     }
-    assertFailsWith<IllegalStateException> { repo.putResource(resourceUri, updated) }
+    assertFailsWith<IllegalStateException> { repo.writeResource(resourceUri, updated) }
 
     // The undo log replays the delta both ways: the failed update is gone, the prior state is back.
     val restored = repo.resource(resourceUri.toIri(), GraphScope.AllContexts)
@@ -95,7 +96,7 @@ class WriteCompensationTest {
     val repo = repositoryWith(FailingListener(Durability.BEST_EFFORT))
     val resourceUri = URI("https://example.org/comp-be-${System.nanoTime()}")
 
-    assertTrue(repo.putResource(resourceUri, eventModel(resourceUri)))
+    assertTrue(repo.writeResource(resourceUri, eventModel(resourceUri)))
 
     assertFalse(
       repo.resource(resourceUri.toIri(), GraphScope.AllContexts).isEmpty(),

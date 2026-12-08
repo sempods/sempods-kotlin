@@ -132,7 +132,7 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
       "revoking a service leaves the owner's contexts where they are",
     )
     assertNotNull(
-      podFacade.getResourceInContext(owned.pod.name, entry, URI(diary)),
+      podFacade.getResource(sempodsTestFactory.ref(owned.pod), entry, listOf(URI(diary))),
       "and what the service wrote into them",
     )
     assertFalse(checkNotNull(owners.list().body).any { it.clientId == service.clientId })

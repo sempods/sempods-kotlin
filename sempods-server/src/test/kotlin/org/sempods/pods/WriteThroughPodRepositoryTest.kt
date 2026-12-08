@@ -58,7 +58,7 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("First"), context)
     }
 
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
     // Same repository instance is still cached — no invalidation/rebuild happened.
     assertSame(repo, podRepositoryCache.get(pod.name))
@@ -75,7 +75,7 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
     )
 
     // An identical re-write is a no-op — no change, so no pod-timestamp bump.
-    assertFalse(repo.putResource(resourceUri, model))
+    assertFalse(repo.writeResource(resourceUri, model))
   }
 
   @Test
@@ -89,7 +89,7 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
     val model = LinkedHashModel().apply {
       add(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context)
     }
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
     assertTrue(repo.deleteResource(resourceUri))
 
@@ -114,9 +114,9 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
       add(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context)
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("kept"), otherContext)
     }
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
-    assertTrue(repo.removeContext(URI(context.toString())))
+    assertTrue(repo.dropContext(URI(context.toString())))
 
     val backedUp = backedUpModel(podId, resourceUri)
     assertEquals(1, backedUp.size, "got: $backedUp")
@@ -126,6 +126,6 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
     )
 
     // Removing a context nobody uses is a no-op.
-    assertFalse(repo.removeContext(URI(context.toString())))
+    assertFalse(repo.dropContext(URI(context.toString())))
   }
 }

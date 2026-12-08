@@ -1,5 +1,6 @@
 package org.sempods.api.pod.system.meta
 
+import org.sempods.pods.seedResource
 import com.google.inject.Inject
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
@@ -113,8 +114,8 @@ class PodRequestVerifierHttpTest : SempodsIntegrationTest() {
     mintScopedToken(pod.name, listOf("$granted#read"), webId = webId)
     val resource = URI("${SempodsModule.config.apiBaseUrl}${pod.name}/notes/${randomId()}")
     val name = Values.iri("https://schema.org/name")
-    podFacade.putResourceModel(
-      podName = pod.name,
+    podFacade.seedResource(
+      pod = sempodsTestFactory.ref(pod),
       resourceUri = resource,
       model = LinkedHashModel().apply {
         add(Values.iri(resource.toString()), name, Values.literal("In granted"), Values.iri(granted.toString()))
