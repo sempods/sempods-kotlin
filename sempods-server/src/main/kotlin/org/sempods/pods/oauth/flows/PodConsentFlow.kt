@@ -13,6 +13,7 @@ import org.sempods.pods.HostedPod
 import org.sempods.pods.PodFacade
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
+import org.sempods.pods.grants.PodGrantHolders
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.oauth.DynamicClientStore
@@ -46,6 +47,7 @@ class PodConsentFlow @Inject internal constructor(
   private val consentTransactionStore: ConsentTransactionStore,
   private val podSignOut: PodSignOut,
   private val appHoldings: PodAppHoldings,
+  private val holders: PodGrantHolders,
   private val consentSelection: ConsentSelection,
   private val disconnection: PodAppDisconnection,
 ) {
@@ -137,8 +139,11 @@ class PodConsentFlow @Inject internal constructor(
     // for things that remove nothing — a privileged consent, a forced review — and an ordinary page open
     // beside one of those has lost nothing and must still submit.
     val standingDecision = consentDecisionStore.find(pod.id, normalizedClientId, listOf(identity.webId))
-    // Read once: the disconnect below asks the same question, and two reads could disagree.
-    val holdsAnything = appHoldings.holdsAnything(pod.id, normalizedClientId, identity.allUris)
+    // Read once: the disconnect below asks the same question, and two reads could disagree. Over
+    // every URI that names the person, as the grants listing groups them: an authority approved
+    // under a WebID linked to this sign-in's is theirs too, and the disconnect ends it.
+    val personUris = holders.personUris(pod, identity.allUris)
+    val holdsAnything = appHoldings.holdsAnything(pod.id, normalizedClientId, personUris)
     if (transaction.disconnects != (standingDecision?.disconnects ?: 0L)) {
       logger.info {
         "[oauth/consent] rejected: page rendered before the app was disconnected (pod='${pod.name}', " +
@@ -162,7 +167,7 @@ class PodConsentFlow @Inject internal constructor(
           "a privileged screen does not end an app's access", clientState,
         )
       }
-      return endAuthorization(pod, normalizedClientId, identity, redirectTarget, clientState, holdsAnything)
+      return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
     }
 
     val isOwner = podGrantsFacade.isPodOwner(pod, identity.allUris)
@@ -225,7 +230,7 @@ class PodConsentFlow @Inject internal constructor(
     val selection = when (val parsed = consentSelection.parse(pod, submission, offer)) {
       // Nothing ticked anywhere is the other way to ask for the way out.
       ConsentSelection.Parsed.Empty ->
-        return endAuthorization(pod, normalizedClientId, identity, redirectTarget, clientState, holdsAnything)
+        return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
       is ConsentSelection.Parsed.Refused -> return failed(redirectTarget, parsed.error, parsed.description, clientState)
       is ConsentSelection.Parsed.Selection -> parsed
     }
@@ -400,12 +405,13 @@ class PodConsentFlow @Inject internal constructor(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
+    personUris: Set<String>,
     target: Redirectable,
     state: String?,
     holdsAnything: Boolean,
   ): PodConsentResult =
     if (holdsAnything) {
-      disconnectApp(pod, clientId, identity, target, state)
+      disconnectApp(pod, clientId, identity, personUris, target, state)
     } else {
       failed(target, OAuthErrorCode.ACCESS_DENIED, "no scopes selected", state)
     }
@@ -452,17 +458,18 @@ class PodConsentFlow @Inject internal constructor(
 
   /**
    * End what this app holds for this person ([PodAppDisconnection]), under every URI that names
-   * them: `holdsAnything` counted an authorization made under an alias too. The client receives
-   * `access_denied`.
+   * them, [personUris]: `holdsAnything` counted an authorization made under any of them too. The
+   * client receives `access_denied`.
    */
   private fun disconnectApp(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
+    personUris: Set<String>,
     target: Redirectable,
     state: String?,
   ): PodConsentResult {
-    val ended = disconnection.disconnect(pod, clientId, identity.webId, identity.allUris)
+    val ended = disconnection.disconnect(pod, clientId, identity.webId, personUris)
     logger.info {
       "[oauth/consent] App disconnected: pod='${pod.name}', clientId='$clientId', " +
           "webId='${identity.webId}', revokedRows=${ended.revokedRows}, generation=${ended.generation}"

@@ -320,7 +320,10 @@ app a refresh token for that person. A request with a token already held does no
 member is absent where the pod records nothing, such as an app that never held a refresh token.
 
 A person known by several WebIDs is one entry: the WebIDs one sign-in recognised together, which
-their delegations record. Withdrawing them by any of those WebIDs withdraws the grants under all.
+their delegations record. A management authority approved on its own records them too, until its
+record expires an hour after approval. An owner who approved one under a WebID linked to theirs is
+known by that WebID: its delegations are listed among `apps`, and the routes under `people` answer
+for it as for the owner's WebID. Withdrawing a person by any of their WebIDs withdraws the grants under all.
 
 A withdrawal holds on the holder's next request. Withdrawing a person's grants on a context also
 narrows their delegations on that context and every context below it to what they still hold: an

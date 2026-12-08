@@ -98,7 +98,7 @@ client, callback, PKCE parameters and the grants its rows offered. For ordinary 
 | Submission | Result |
 |---|---|
 | Selected contexts | Replace the app's explicit grants for the signed-in WebID with that selection; redirect with `code`. |
-| Nothing selected, or "Remove access" | Disconnect the app and remove its grants and refresh tokens; `access_denied`. |
+| Nothing selected, or "Remove access" | Disconnect the app and remove its grants and refresh tokens, under every WebID that names the person as [Managing grants](service-clients.md#managing-grants) groups them; `access_denied`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
 | A row, a permission on a row or a privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
 | A context to create that is refused | `invalid_request`; nothing is written. |

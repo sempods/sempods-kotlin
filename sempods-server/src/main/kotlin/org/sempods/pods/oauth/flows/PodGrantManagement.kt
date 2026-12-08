@@ -279,8 +279,7 @@ class PodGrantManagement @Inject internal constructor(
     caller: SempodsCredentials,
     clientId: String,
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
-    val snapshot = holders.snapshot(pod)
-    revokeApp(pod, manager, clientId, webId = pod.owner, uris = holderUris(pod, snapshot, clientId, snapshot.ownerUris))
+    revokeApp(pod, manager, clientId, webId = pod.owner, uris = holders.snapshot(pod).ownerUris)
   }
 
   /**
@@ -297,31 +296,10 @@ class PodGrantManagement @Inject internal constructor(
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
     val snapshot = holders.snapshot(pod)
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
-    val ownerUris = holderUris(pod, snapshot, clientId, snapshot.ownerUris)
-    if (spellings.any(ownerUris::contains)) {
+    if (spellings.any(snapshot.ownerUris::contains)) {
       return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.OWNERS_APP)
     }
-    revokeApp(pod, manager, clientId, webId = webId, uris = holderUris(pod, snapshot, clientId, spellings))
-  }
-
-  /**
-   * Every URI that names the holder [known] starts from, to [clientId]: their twins, the people the
-   * grant rows link to them, and the WebIDs a management authority of [clientId] recognised them
-   * by. An authority approved on its own writes no grant, so only its row links a WebID it was
-   * approved under; a delegation that WebID made before it was linked belongs to the holder too.
-   *
-   * [revokeApp] reads, checks, records and disconnects over this one set, so what it checks is what
-   * it removes.
-   */
-  private fun holderUris(pod: HostedPod, snapshot: GrantHoldersSnapshot, clientId: String, known: Set<String>): Set<String> {
-    var uris = known
-    while (true) {
-      val linked = appHoldings.personUris(pod.id, clientId, uris)
-        .flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
-      val grown = linked + snapshot.urisOfPeopleKnownBy(linked)
-      if (grown == uris) return uris
-      uris = grown
-    }
+    revokeApp(pod, manager, clientId, webId = webId, uris = snapshot.personKnownBy(spellings).orEmpty() + spellings)
   }
 
   /**
@@ -334,6 +312,8 @@ class PodGrantManagement @Inject internal constructor(
    * | some anchors, not all | [PodGrantManagementDenial.NOT_EVERY_GRANT] |
    * | no anchor, or the app holds nothing | [PodGrantManagementRefusal.APP_NOT_HELD] |
    *
+   * [uris] are the holder's as [PodGrantHolders] groups people, a management authority's row
+   * included, so a WebID only that row links to the holder is checked and disconnected with them.
    * The holding is read over [uris], the URIs the disconnect covers. `before` is every grant in it.
    */
   private fun revokeApp(

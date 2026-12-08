@@ -8,6 +8,7 @@ import org.sempods.pods.grants.persist.PodGrantDbo
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
 import org.sempods.pods.mongo.persist.objectId
+import org.sempods.pods.oauth.PodManagementAuthorityStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import java.time.Instant
@@ -19,19 +20,23 @@ import java.time.Instant
  * **The person is the unit.** A delegation is keyed by app and WebID and is bounded by that
  * person's grants at consent ([PodGrantsFacade]), so it is listed under the person and goes with
  * them. One person may hold grants under several WebIDs: those a sign-in recognised together, which
- * a delegation records in [PodGrantDbo.subjectUris], and the derivable spellings of each. They are
- * one person here. The owner holds no WebID grants — their authority is implicit — so their
- * delegations are a group of their own: every delegation whose person shares a URI with the owner,
- * including one given under a WebID a later sign-in linked to the owner. Grants such a WebID holds
- * are not listed, as the owner reaches everything anyway.
+ * a delegation records in [PodGrantDbo.subjectUris], and the derivable spellings of each. A
+ * management authority approved on its own writes no delegation, so while its row lives, an hour at
+ * most, the row records them ([PodManagementAuthorityStore.recognisedUris]). They are one person
+ * here, and [personUris] is the same answer for a caller that needs the person alone. The owner
+ * holds no WebID grants — their authority is implicit — so their delegations are a group of their
+ * own: every delegation whose person shares a URI with the owner, including one given under a WebID
+ * a later sign-in linked to the owner. Grants such a WebID holds are not listed, as the owner
+ * reaches everything anyway.
  *
  * Only explicit grants are listed. A public context is readable by anyone without one, and nothing
  * here changes that.
  *
- * Read in one pass: the registry, both grant levels, the registrations and the refresh rows, each
- * once, however many contexts the pod has. [snapshot] answers every context from that pass. Only
- * registered contexts are answered, and the context namespace, where a `manage` reaching every
- * context is anchored; the context-deletion sweep removes grants naming others.
+ * Read in one pass: the registry, both grant levels, the management authorities, the registrations
+ * and the refresh rows, each once, however many contexts the pod has. [snapshot] answers every
+ * context from that pass. Only registered contexts are answered, and the context namespace, where
+ * a `manage` reaching every context is anchored; the context-deletion sweep removes grants naming
+ * others.
  */
 class PodGrantHolders @Inject internal constructor(
   private val podContextsDao: PodContextsDao,
@@ -39,6 +44,7 @@ class PodGrantHolders @Inject internal constructor(
   private val podGrantsDao: PodGrantsDao,
   private val podServiceClientStore: PodServiceClientStore,
   private val refreshTokenStore: PodRefreshTokenStore,
+  private val managementAuthorities: PodManagementAuthorityStore,
   private val podContextPermissionResolver: PodContextPermissionResolver,
   private val podGrantsFacade: PodGrantsFacade,
   private val webIdUriDeriver: WebIdUriDeriver,
@@ -63,7 +69,6 @@ class PodGrantHolders @Inject internal constructor(
     val lastIssued = refreshTokenStore.lastIssuedPerConnection(pod.id)
 
     val people = people(pod)
-    podGrantsDao.fetchGrantsByPod(storedPodId).forEach { row -> people.attach(row, rowUris(row)) }
     // Only once every alias set is joined: a WebID's earlier delegation is the owner's as soon as a
     // later one records it beside the owner's WebID.
     val owner = people.separate(podGrantsFacade.ownerUris(pod))
@@ -109,10 +114,27 @@ class PodGrantHolders @Inject internal constructor(
     )
   }
 
-  /** The people holding WebID grants on [pod] under a WebID other than its owner's, before their delegations are attached. */
+  /**
+   * Every URI that names the person [known] names on [pod], grouped as [snapshot] groups people:
+   * the owner's, where one of them is the owner's. [known] are URIs one sign-in recognised together,
+   * so the people they name are one. Unknown URIs answer themselves and their twins.
+   */
+  internal fun personUris(pod: HostedPod, known: Collection<String>): Set<String> {
+    val people = people(pod)
+    val person = people.join(known.flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it })
+    val ownerUris = podGrantsFacade.ownerUris(pod)
+    return if (person.uris.any(ownerUris::contains)) people.join(ownerUris).uris else person.uris
+  }
+
+  /**
+   * The people known on [pod], the owner among them: those holding WebID grants under a WebID other
+   * than its owner's, the delegations attached to their person, and the URIs each management
+   * authority recognised its person by.
+   */
   private fun people(pod: HostedPod): People {
     val people = People()
-    podWebIdGrantsDao.fetchByPod(pod.id.objectId())
+    val storedPodId = pod.id.objectId()
+    podWebIdGrantsDao.fetchByPod(storedPodId)
       .filterNot { podGrantsFacade.isPodOwner(pod, it.webId) }
       .groupBy { it.webId }
       .forEach { (webId, grants) ->
@@ -121,6 +143,10 @@ class PodGrantHolders @Inject internal constructor(
           this.grants += grants.map { it.scope }
         }
       }
+    podGrantsDao.fetchGrantsByPod(storedPodId).forEach { row -> people.attach(row, rowUris(row)) }
+    managementAuthorities.recognisedUris(pod.id).forEach { uris ->
+      people.join(uris.flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it })
+    }
     return people
   }
 
@@ -177,13 +203,14 @@ class PodGrantHolders @Inject internal constructor(
 
     /**
      * The WebID the answer names: among the WebIDs holding grants and their [twins], or for someone
-     * holding none, among those their delegations are stored under and theirs, the first `http` one
-     * in string order, else the first in string order. Of `https://id.example/z` and
+     * holding none, among those their delegations are stored under and theirs, or for someone only a
+     * management authority names, among every URI they are known by: the first `http` one in string
+     * order, else the first in string order. Of `https://id.example/z` and
      * `https://id.example/a` it is the second, whichever was delegated first; of a grant stored
      * under `urn:sempods:e:<hash>` alone it is the `https` twin, which setting grants takes.
      */
     fun displayed(twins: (String) -> Set<String>): String =
-      grantWebIds.ifEmpty { rows.map { it.webId } }
+      grantWebIds.ifEmpty { rows.map { it.webId } }.ifEmpty { uris }
         .flatMap { twins(it) + it }
         .sortedWith(compareBy({ !it.startsWith("http") }, { it }))
         .first()
@@ -199,7 +226,10 @@ internal class GrantHoldersSnapshot(
   val contexts: List<String>,
   private val people: List<HeldPerson>,
   private val ownerApps: List<HeldApp>,
-  /** Every URI the owner's delegations name: the owner's WebID, its twins, and the WebIDs linked to it. */
+  /**
+   * Every URI that names the owner: the owner's WebID, its twins, and the WebIDs a delegation or a
+   * management authority links to it.
+   */
   val ownerUris: Set<String>,
   private val services: List<HeldService>,
   private val reach: GrantReach,
@@ -214,14 +244,11 @@ internal class GrantHoldersSnapshot(
 
   /**
    * Every URI of the person, other than the owner, known by one of [spellings] anywhere on the pod —
-   * holding grants or delegations, whether they reach a given context or not. `null` for nobody.
+   * holding grants, delegations or a management authority, whether they reach a given context or
+   * not. `null` for nobody.
    */
   fun personKnownBy(spellings: Set<String>): Set<String>? =
     people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
-
-  /** Every URI of the people, other than the owner, known by one of [uris]. Empty for nobody. */
-  fun urisOfPeopleKnownBy(uris: Set<String>): Set<String> =
-    people.filter { person -> person.uris.any(uris::contains) }.flatMapTo(mutableSetOf()) { it.uris }
 
   /** Whether the service [clientId] holds a grant anchored within the manager's reach, anywhere on the pod. */
   fun seesService(clientId: String): Boolean =

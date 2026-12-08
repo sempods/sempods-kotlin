@@ -15,8 +15,9 @@ import org.sempods.pods.oauth.PodRefreshTokenStore
  * what that is ([holding]).
  *
  * Its grants, and a management authority that still stands: one approved on its own writes no
- * grant, and a disconnect is what withdraws it before its hour is up. A caller that knows the
- * person only from grants asks [personUris] for the URIs such an authority adds.
+ * grant, and a disconnect is what withdraws it before its hour is up. Each question is asked over
+ * every URI that names the person, as [org.sempods.pods.grants.PodGrantHolders] groups people: an
+ * authority approved under a linked WebID is found under that WebID alone.
  */
 class PodAppHoldings @Inject internal constructor(
   private val podGrantsFacade: PodGrantsFacade,
@@ -29,13 +30,6 @@ class PodAppHoldings @Inject internal constructor(
   internal fun holdsAnything(pod: PodId, clientId: String, webIds: Collection<String>): Boolean =
     podGrantsFacade.appGrants(pod, clientId, webIds).isNotEmpty() ||
       managementAuthorities.standsFor(pod, clientId, webIds)
-
-  /**
-   * [webIds], and every other URI a management authority of [clientId] recognised that person by.
-   * A disconnect over them ends an authority approved under a linked WebID that no grant names.
-   */
-  internal fun personUris(pod: PodId, clientId: String, webIds: Set<String>): Set<String> =
-    webIds + managementAuthorities.recognisedUris(pod, clientId, webIds)
 
   /** What [clientId] holds on [pod] for the person [webIds] name, each part where it is anchored. */
   internal fun holding(pod: HostedPod, clientId: String, webIds: Collection<String>): AppHolding {

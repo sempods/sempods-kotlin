@@ -351,6 +351,48 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a WebID only an authority links to the owner is listed as the owner, and the person routes answer for it so`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val linked = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), linked, listOf("$notes#read"), grantedBy = owned.webId)
+    val tool = newApp(owned)
+    // Delegated before the WebID was linked to the owner's, so no grant row links the two.
+    consent(owned, linked, tool, setOf("$notes#read"))
+    val grants = ownerConsole(owned)
+    assertTrue(checkNotNull(grants.holders(notes).body).people.any { it.webId == linked }, "a person of its own before the link")
+    val linkedAsOwner = "sempods_pod_session=${podTokenIssuer.issueSession(owned.pod.name, linked, listOf(owned.webId))}"
+    consent(owned, linked, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE, cookie = linkedAsOwner)
+
+    val listed = checkNotNull(grants.holders(notes).body)
+
+    assertTrue(listed.people.none { it.webId == linked }, "the authority's row links it to the owner")
+    assertTrue(tool.clientId in listed.apps.map { it.clientId }, "and lists its delegation among the owner's apps")
+    assertFalse(grants.withdrawPerson(notes, linked), "no person of that WebID holds anything")
+    assertFalse(grants.revokeDelegation(linked, tool.clientId), "its apps are the owner's")
+    assertTrue(grants.withdrawApp(notes, tool.clientId), "and withdrawn as the owner's")
+    assertEquals(emptySet(), podGrantsFacade.appGrants(checkNotNull(owned.pod.id).toPodId(), tool.clientId, listOf(linked)))
+  }
+
+  @Test
+  fun `the owner signed in alone removes an authority approved under a linked WebID on the consent page`() {
+    val owned = ownedPod()
+    val linked = person()
+    val tool = newApp(owned)
+    // It writes no grant, so only the authority's row knows the linked WebID it was approved under.
+    val manager = consent(owned, linked, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), alsoKnownAs = listOf(owned.webId), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    assertEquals(200, serviceClients(owned, manager.accessToken).statusCode)
+
+    val page = ConsentPage.of(flow.authorize(owned.pod, tool, owned.cookie))
+    assertTrue(page.has("disconnectBtn"), "the page offers to remove what the app holds")
+    val removed = flow.submit(page, owned.cookie, scopes = emptySet(), action = "disconnect")
+
+    assertEquals(303, removed.statusCode, removed.responseBody)
+    assertEquals("app disconnected", flow.query(removed)["error_description"])
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode, "the authority ended")
+  }
+
+  @Test
   fun `a subtree console withdraws a delegation anchored within its reach, and is refused one inherited there or outside it`() {
     val owned = ownedPod()
     val family = owned.context("family")
