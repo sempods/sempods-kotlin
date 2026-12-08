@@ -1,7 +1,7 @@
 # Write-through Store + Change Dispatch (IST)
 
-Current pod write behavior. [Durable recovery design](https://github.com/sempods/sempods-kotlin/issues/143)
-and [store selection](https://github.com/sempods/sempods-kotlin/issues/139) have separate planning owners.
+Current pod write behavior. [#531](https://github.com/sempods/sempods-kotlin/issues/531) owns its redesign, with the durable change record as
+[#143](https://github.com/sempods/sempods-kotlin/issues/143); the design is the [graph store proposal](../../../../../../../docs/proposals/graph-store.md).
 
 ## Principle
 
@@ -113,7 +113,7 @@ a resource stored before the rule.
 Context (named graph) is first-class in sempods (it carries authorization). Change events keep it:
 the delta Models are quads (every statement keeps its graph), the backup serializes context-aware
 N-Quads, and `ResourceChange.contexts` surfaces the touched graphs explicitly for context-scoped
-consumers (vision V4.1 ChangeStreams are "scoped by context").
+consumers, such as the ChangeStreams of the [vision](../../../../../../../docs/vision.md#future-directions).
 
 This covers context as the **data dimension** of statements. Context as a **lifecycle entity** —
 creating a context, flipping its public flag, deleting a context (with the grant and
@@ -121,17 +121,15 @@ service-client revocations that go with it) — is **not** evented today: a cont
 side flows through the dispatch (stripped statements arrive as `removed` with their graph), but the
 registry/authorization side does not. The split is deliberate (data changes are delta-derived,
 lifecycle changes are intent-explicit); a `ContextChange` sibling event is planned for when audit
-(V2.3) or context-scoped ChangeStreams (V4.1) need it — see the note on `PodChangeSet`.
+or context-scoped ChangeStreams need it — see the note on `PodChangeSet`.
 
 ## Reads
 
-Resource-level reads are served from the **store**: `getResource`, `getResource(uri, context)`,
-`existsResource` and `findReferencingResources` run `getStatements`/`hasStatement` over a read
-connection (`withConnection`). They take **no** `writeLock` — the `MemoryStore` serves concurrent
-reads while a write holds the lock, and a reader sees a consistent snapshot (SNAPSHOT isolation).
-`existsResource` keeps the semantics the former MongoDB `$in` query had (resource exists ∧ optional
-matching `rdf:type` ∧ optional statement in one of the contexts); `findReferencingResources` returns
-the subjects of the non-`rdf:type` edges pointing at the object in a context.
+Reads are served from the **store**, through the reads of `PodGraphStore` that `PodRepository`
+extends: resource reads and SPARQL alike run over a read connection. They take **no** `writeLock` —
+the `MemoryStore` serves concurrent reads while a write holds the lock, and a reader sees a
+consistent snapshot (SNAPSHOT isolation). The store holds this pod alone, so a read of all contexts
+reads the whole store. What each read returns is on `PodGraphStore`.
 
 Domain listings such as `findEvents` are not a sempods concern: they live in the consuming
 application as SPARQL-native queries over the pod — sempods exposes only generic SPARQL.

@@ -16,6 +16,10 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # CodeQL cannot analyse Kotlin 2.4.30 or newer. Remove once its changelog says it can.
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: ["[2.4.30,)"]
 
   # The workflow and composite-action `uses:` pins. A pinned action is a supply-chain
   # dependency like any other and nothing else bumps it — checkout, setup-java, the

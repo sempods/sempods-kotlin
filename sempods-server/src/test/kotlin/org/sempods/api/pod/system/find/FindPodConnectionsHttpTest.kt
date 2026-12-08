@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package org.sempods.api.pod.system.find
 
 import com.google.inject.Inject
@@ -18,6 +20,9 @@ import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.tests.TestUtil
 import org.sempods.pods.authentication.spi.PodRequestAuthentication
 import org.sempods.pods.grants.SempodsCredentials
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.query.impls.connections.PodConnectionsGraphStores
 import org.sempods.query.spi.PodConnections
 import org.sempods.rdf.RdfWriterUtil
 import org.sempods.spec.PodRef
@@ -29,6 +34,9 @@ import kotlin.test.fail
 /**
  * `find` served from a store and a sign-in of a deployment's own: the pod is in no registry of this
  * server, its statements are in no store of this server, and the answer is still the sandboxed one.
+ *
+ * The store is reached through the deprecated [PodConnections], which a deployment still binding it
+ * reads through until it binds a [PodGraphStores] of its own.
  */
 class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
 
@@ -58,6 +66,12 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
     repository.shutDown()
   }
 
+  private val connections = PodConnectionsGraphStores(
+    object : PodConnections {
+      override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = repository.connection.use(block)
+    },
+  )
+
   private fun reading(vararg contexts: IRI) = PodRequestAuthentication.Authenticated(
     SempodsCredentials(pod = pod, restrictedContexts = contexts.mapTo(mutableSetOf()) { URI(it.stringValue()) }, identified = true),
   )
@@ -75,7 +89,7 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
   @Test
   fun `a hit and its expansion come from the contexts the caller reads in the deployment's store`() = withSetup {
     requestAuthenticator.answerWith { _, _ -> reading(public) }
-    podConnections.answerWith(repository)
+    graphStores.answerWith(connections)
 
     val model = find("text" to "harbour")
 
@@ -88,7 +102,7 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
   @Test
   fun `a context downscope narrows the search in the deployment's store`() = withSetup {
     requestAuthenticator.answerWith { _, _ -> reading(public, private) }
-    podConnections.answerWith(repository)
+    graphStores.answerWith(connections)
 
     val model = find("text" to "harbour", "context" to "private")
 
@@ -99,9 +113,8 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
   @Test
   fun `a caller who reads no context reaches no store`() = withSetup {
     requestAuthenticator.answerWith { _, _ -> reading() }
-    podConnections.answerWith(object : PodConnections {
-      override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T =
-        fail("an empty scope must not open a connection to ${pod.name}")
+    graphStores.answerWith(object : PodGraphStores {
+      override fun forPod(pod: PodRef): PodGraphStore = fail("an empty scope must not ask for ${pod.name}'s store")
     })
 
     assertEquals(0, find("text" to "harbour").size)

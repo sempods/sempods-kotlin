@@ -387,7 +387,7 @@ subprojects {
     "sempods-auth" to "what it promises a Java embedder is the Guice module `:consumer-probe:auth` " +
       "installs, and `suspend` runs through the service's own surface",
     "sempods-mcp" to "the same, through `:consumer-probe:mcp`",
-    "sempods-server" to "its seams hand out a Kotlin lambda — `PodRepository.withConnection`, the " +
+    "sempods-server" to "its seams take a Kotlin lambda — the graph store's SPARQL reads, the " +
       "media store's `iterate` — and every caller of them is Kotlin",
     "sempods-media-s3" to "it implements one of those seams",
     "sempods-commons" to "the helpers that scope work take a Kotlin lambda, `TraceContextHolder.with` " +

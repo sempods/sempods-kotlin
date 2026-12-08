@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.GraphScope
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.ontologies.Ontologies
@@ -18,8 +19,8 @@ import kotlin.test.assertTrue
  * On reload the MemoryStore is reconstructed from the per-context backup collection — the pod's
  * only durable persistence, with no legacy fallback left.
  *
- * The tests assert against the reconstructed store directly via [PodRepository.withConnection], the
- * most direct evidence that recovery repopulated the store.
+ * The tests assert against the reconstructed store directly through its reads, the most direct
+ * evidence that recovery repopulated the store.
  */
 class RecoverySwitchIntegrationTest : SempodsIntegrationTest() {
 
@@ -30,11 +31,7 @@ class RecoverySwitchIntegrationTest : SempodsIntegrationTest() {
   private val other = Values.iri("https://pods.test/recovery/contexts/other")
 
   private fun readResourceFromStore(repo: PodRepository, resourceIri: IRI): Model =
-    repo.withConnection { conn ->
-      val model = LinkedHashModel()
-      conn.getStatements(resourceIri, null, null, false).use { result -> result.forEach(model::add) }
-      model
-    }
+    repo.resource(resourceIri, GraphScope.AllContexts)
 
   @Test
   fun `recovery rebuilds the store from the backup collection`() {

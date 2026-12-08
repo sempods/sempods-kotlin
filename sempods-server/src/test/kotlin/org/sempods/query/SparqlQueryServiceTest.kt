@@ -1,11 +1,14 @@
 package org.sempods.query
 
+import org.sempods.commons.jaxrs.errors.ApiException
 import org.sempods.commons.json.JsonMappers
-import org.sempods.query.spi.PodConnections
+import org.sempods.pods.store.spi.GraphScope
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.spec.PodRef
 import java.net.URI
+import io.mockk.every
 import io.mockk.mockk
-import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.sempods.rdf.stream.write
 import org.eclipse.rdf4j.rio.RDFFormat
 import org.junit.jupiter.api.Test
@@ -17,7 +20,7 @@ import kotlin.test.assertTrue
 
 class SparqlQueryServiceTest {
 
-  private val service = SparqlQueryService(mockk<PodConnections>(relaxed = true))
+  private val service = SparqlQueryService(mockk<PodGraphStores>(relaxed = true))
   private val objectMapper = JsonMappers.default()
 
   @Test
@@ -54,19 +57,36 @@ class SparqlQueryServiceTest {
     assertEquals("<urn:s> <urn:p> \"o\" .", nQuads.trim())
   }
 
-  @Test
-  fun `a graph source reaches the pod only when it is written`() {
-    var reached = false
-    val connections = object : PodConnections {
-      override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T {
-        reached = true
-        throw IllegalStateException("no store for ${pod.name}")
-      }
-    }
-    val pod = PodRef(uri = URI("https://pods.example/missing"), name = "missing", owner = "owner")
-    val source = SparqlQueryService(connections).graphSource(pod = pod, query = "CONSTRUCT WHERE { ?s ?p ?o }", dataset = null)
+  private val pod = PodRef(uri = URI("https://pods.example/elsewhere"), name = "elsewhere", owner = "owner")
 
-    assertFalse(reached)
+  @Test
+  fun `a graph source picks the pod's store at once and reads it only when it is written`() {
+    var read = false
+    val store = mockk<PodGraphStore>()
+    every { store.construct<Any?>(any(), any(), any()) } answers {
+      read = true
+      throw IllegalStateException("the store is down")
+    }
+    val source = SparqlQueryService(stores { store }).graphSource(pod = pod, query = "CONSTRUCT WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts)
+
+    assertFalse(read)
     assertThrows<IllegalStateException> { source.write(RDFFormat.NQUADS, ByteArrayOutputStream()) }
+    assertTrue(read)
+  }
+
+  @Test
+  fun `a pod without a store is not found before any result is begun`() {
+    val service = SparqlQueryService(stores { null })
+
+    for (begin in listOf<() -> Any>(
+      { service.graphSource(pod = pod, query = "CONSTRUCT WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts) },
+      { service.tupleWriter(pod = pod, query = "SELECT * WHERE { ?s ?p ?o }", scope = GraphScope.AllContexts) },
+    )) {
+      assertEquals(404, assertThrows<ApiException> { begin() }.statusCode)
+    }
+  }
+
+  private fun stores(answer: (PodRef) -> PodGraphStore?) = object : PodGraphStores {
+    override fun forPod(pod: PodRef): PodGraphStore? = answer(pod)
   }
 }

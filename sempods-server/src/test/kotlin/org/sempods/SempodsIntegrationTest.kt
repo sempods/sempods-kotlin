@@ -12,7 +12,7 @@ import org.sempods.pods.oauth.PodTokenIssuer
 import org.sempods.pods.authentication.PodRequestAuthenticatorObserver
 import org.sempods.pods.oauth.PodRequestVerifierObserver
 import org.sempods.retrieval.FindAdapterObserver
-import org.sempods.query.PodConnectionsObserver
+import org.sempods.pods.store.PodGraphStoresObserver
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
@@ -118,7 +118,7 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
   private lateinit var findAdapterObserver: FindAdapterObserver
 
   @Inject
-  private lateinit var podConnectionsObserver: PodConnectionsObserver
+  private lateinit var graphStoresObserver: PodGraphStoresObserver
 
   /**
    * Runs [block] in a fresh [SempodsTestSetup]. Each seam's test implementation is observed for the
@@ -132,13 +132,13 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
       requestVerifierObserver.observeWithTestImpl { requestVerifier ->
         idServerObserver.observeWithTestImpl { idServer ->
           findAdapterObserver.observeWithTestImpl { findAdapter ->
-            podConnectionsObserver.observeWithTestImpl { podConnections ->
+            graphStoresObserver.observeWithTestImpl { graphStores ->
               SempodsTestSetup(
                 requestAuthenticator = requestAuthenticator,
                 requestVerifier = requestVerifier,
                 idServer = idServer,
                 findAdapter = findAdapter,
-                podConnections = podConnections,
+                graphStores = graphStores,
                 podAccess = podAccess,
               ).block()
             }

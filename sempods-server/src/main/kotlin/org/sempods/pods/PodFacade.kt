@@ -14,6 +14,7 @@ import org.sempods.pods.mongo.persist.objectId
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.mongo.persist.toRef
+import org.sempods.pods.store.spi.GraphScope
 import org.sempods.rdf.toIri
 import java.net.URI
 import java.time.Instant
@@ -51,12 +52,18 @@ class PodFacade @Inject constructor(
   // -- resource operations --
 
   internal fun getResource(podName: String, resourceUri: URI): Model? {
-    return getRepository(podName).getResource(resourceUri)
+    return getRepository(podName).resourceInAllContexts(resourceUri)
   }
 
   internal fun getResourceInContext(podName: String, resourceUri: URI, contextUri: URI): Model? {
-    return getRepository(podName).getResource(resourceUri, contextUri)
+    return getRepository(podName)
+      .resource(resourceUri.toIri(), GraphScope.Contexts(listOf(contextUri.toIri())))
+      .takeUnless { it.isEmpty() }
   }
+
+  /** The resource's statements in every context it has, or `null` when it has none. */
+  private fun PodRepository.resourceInAllContexts(resourceUri: URI): Model? =
+    resource(resourceUri.toIri(), GraphScope.AllContexts).takeUnless { it.isEmpty() }
 
   /** [PodRepository.exclusively] for [podName]'s store. */
   internal fun <T> exclusively(podName: String, block: () -> T): T = getRepository(podName).exclusively(block)
@@ -141,9 +148,9 @@ class PodFacade @Inject constructor(
     // TODO: the data side of this removal is evented via the change dispatch (stripped statements
     //   arrive as `removed` with their graph), but the context lifecycle itself is not: the registry
     //   delete above plus the grant/service-client revocations, and likewise
-    //   `createContext` / `setContextPublic`, emit no change event. When audit (vision V2.3) or a
-    //   context-scoped ChangeStream (V4.1) needs it, emit a `ContextChange` event from here — see the
-    //   note on `PodChangeSet`.
+    //   `createContext` / `setContextPublic`, emit no change event. When audit or a context-scoped
+    //   ChangeStream needs it, emit a `ContextChange` event from here — see the note on
+    //   `PodChangeSet`.
   }
 
   /**
@@ -308,19 +315,6 @@ class PodFacade @Inject constructor(
     }
   }
 
-  internal fun existsResource(
-    podName: String,
-    resourceUri: URI,
-    types: Collection<URI>?,
-    contexts: Collection<URI>?,
-  ): Boolean {
-    return getRepository(podName).existsResource(resourceUri, types, contexts)
-  }
-
-  internal fun findReferencingResources(podName: String, contextUri: URI, objectUri: URI): Set<URI> {
-    return getRepository(podName).findReferencingResources(contextUri, objectUri)
-  }
-
   // -- endpoint-facing operations --
 
   /**
@@ -339,7 +333,7 @@ class PodFacade @Inject constructor(
     val contextIri = contextUri.toIri()
 
     // Build merged model: existing (all contexts) minus target context, plus replacement
-    val mergedModel = repo.getResource(resourceUri) ?: LinkedHashModel()
+    val mergedModel = repo.resourceInAllContexts(resourceUri) ?: LinkedHashModel()
     mergedModel.remove(resourceIri, null, null, contextIri)
 
     replacementModel.asSequence()
@@ -389,7 +383,7 @@ class PodFacade @Inject constructor(
     contexts: Collection<URI>?,
   ): Model {
     val repo = getRepository(podName)
-    val resourceModel = repo.getResource(subjectUri) ?: return LinkedHashModel()
+    val resourceModel = repo.resourceInAllContexts(subjectUri) ?: return LinkedHashModel()
     val subjectIri = subjectUri.toIri()
     val predicateIri = predicateUri.toIri()
     val contextIris = contexts?.map { it.toIri() }?.toSet()
@@ -418,7 +412,7 @@ class PodFacade @Inject constructor(
     val predicateIri = predicateUri.toIri()
     val contextIri = contextUri.toIri()
 
-    val mergedModel = repo.getResource(subjectUri) ?: LinkedHashModel()
+    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: LinkedHashModel()
     mergedModel.remove(subjectIri, predicateIri, null, contextIri)
     newSlotStatements.forEach { value ->
       mergedModel.add(subjectIri, predicateIri, value, contextIri)
@@ -443,7 +437,7 @@ class PodFacade @Inject constructor(
     val predicateIri = predicateUri.toIri()
     val contextIri = contextUri.toIri()
 
-    val mergedModel = repo.getResource(subjectUri) ?: LinkedHashModel()
+    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: LinkedHashModel()
     if (mergedModel.contains(subjectIri, predicateIri, value, contextIri)) {
       return@exclusively SlotAddOutcome.ALREADY_PRESENT
     }
@@ -472,7 +466,7 @@ class PodFacade @Inject constructor(
     val predicateRdfIri = predicateUri.toIri()
     val contextRdfIri = contextUri.toIri()
 
-    val mergedModel = repo.getResource(subjectUri) ?: return@exclusively false
+    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: return@exclusively false
     if (!mergedModel.contains(subjectRdfIri, predicateRdfIri, targetIri, contextRdfIri)) {
       return@exclusively false
     }
@@ -497,7 +491,7 @@ class PodFacade @Inject constructor(
     val predicateIri = predicateUri.toIri()
     val contextIri = contextUri.toIri()
 
-    val mergedModel = repo.getResource(subjectUri) ?: return@exclusively false
+    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: return@exclusively false
     val existed = mergedModel.getStatements(subjectIri, predicateIri, null, contextIri).any()
     if (!existed) return@exclusively false
     mergedModel.remove(subjectIri, predicateIri, null, contextIri)

@@ -58,11 +58,12 @@ dependencies {
   api(libs.guice)   // `SempodsModule` hands out an `Injector`.
   implementation(libs.bundles.logging)
 
-  // RDF4J, split along what a consumer can see. `PodRepository` answers with a `Model`, hands out a
-  // `RepositoryConnection`, and takes a parsed query and a `Dataset`; those five artifacts carry
-  // the interfaces in its signatures. Below them is how a pod is built rather than how it is
-  // called — the implementations, the algebra the SPARQL context rewriter walks, the sail the store
-  // runs on — and the parsers and result writers, which `ServiceLoader` finds at runtime.
+  // RDF4J, split along what a consumer can see. The graph store answers with a `Model` and query
+  // results, `SparqlQueryService` hands out a parsed query, and the deprecated `PodConnections` a
+  // `RepositoryConnection`; those five artifacts carry the interfaces in its signatures. Below them
+  // is how a pod is built rather than how it is called — the implementations, the algebra the
+  // SPARQL checks walk, the sail the store runs on — and the parsers and result writers,
+  // which `ServiceLoader` finds at runtime.
   api(libs.rdf4jModelApi)
   api(libs.rdf4jQuery)
   api(libs.rdf4jQueryparserApi)
@@ -128,6 +129,9 @@ dependencies {
   testRuntimeOnly(libs.jerseyJettyHttp)
 
   testImplementation(libs.rdf4jQueryalgebraEvaluation)
+  // The test store holding many pods hands its view's statements to RDF4J's evaluation itself.
+  testImplementation(libs.rdf4jCommonIterator)
+  testImplementation(libs.rdf4jCommonOrder)
   testImplementation(libs.slf4jApi)
   // sempods-spec's find examples are YAML; `src/test/resources/spec/find/README.md` says where they come from.
   testImplementation(libs.jackson3Yaml)
