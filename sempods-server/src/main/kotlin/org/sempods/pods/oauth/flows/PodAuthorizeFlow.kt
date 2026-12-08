@@ -20,6 +20,7 @@ import org.sempods.pods.PodFacade
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.OFFLINE_ACCESS_SCOPE
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
+import org.sempods.pods.grants.PodGrantHolders
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.grants.ScopeValidationResult
@@ -56,6 +57,7 @@ class PodAuthorizeFlow @Inject internal constructor(
   private val signIn: PodSignIn,
   private val podScopeValidator: PodScopeValidator,
   private val appHoldings: PodAppHoldings,
+  private val holders: PodGrantHolders,
   private val consentSelection: ConsentSelection,
   private val served: ServedModules,
 ) {
@@ -696,9 +698,9 @@ class PodAuthorizeFlow @Inject internal constructor(
         // Removing an app's access is only on offer where there is something to remove. Saying it
         // happened on a first authorization would be the same lie as saying nothing happened on a
         // later one. Asked over the person rather than over this URI, because that is what the
-        // action itself clears.
+        // action itself clears: every URI that names them, as the grants listing groups them.
         disconnectAvailable = privilegedFeatures.isEmpty() &&
-            appHoldings.holdsAnything(pod.id, normalizedClientId, identity.allUris),
+            appHoldings.holdsAnything(pod.id, normalizedClientId, holders.personUris(pod, identity.allUris)),
         privilegedFeatures = privilegedFeatures,
         lifetimeAvailable = privilegedFeatures.isEmpty(),
         manageGivesAccess = served.podManagement,

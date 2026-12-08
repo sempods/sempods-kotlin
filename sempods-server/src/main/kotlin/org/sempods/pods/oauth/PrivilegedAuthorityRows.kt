@@ -24,7 +24,8 @@ abstract class PrivilegedAuthorityRows internal constructor(
   private val collection = db.getCollection(collectionName)
 
   init {
-    // For [standsFor], which the consent dialog asks on every render and submission.
+    // For [standsFor], which the consent dialog asks on every render and submission, and by its
+    // first field for [recognisedUris].
     collection.createIndex(Indexes.ascending("podId", "clientId", "webId"))
   }
 
@@ -95,27 +96,21 @@ abstract class PrivilegedAuthorityRows internal constructor(
   }
 
   /**
-   * Every URI the rows [clientId] holds on [pod] recognised a person by, where one of those URIs is
-   * among [webIds].
+   * The URIs each row on [pod] recognised its person by, one set per row with its WebID among them,
+   * in one read for the pod.
    *
    * An authority approved under a linked WebID is recorded under that WebID, which only its row
-   * knows when it writes no grant. A disconnect over [webIds] alone leaves it standing, since
-   * [standsOn] reads the count under the row's own URI. A disconnect over these URIs ends it.
+   * knows when it writes no grant. [org.sempods.pods.grants.PodGrantHolders] joins these sets into
+   * its people, so a disconnect over the person's URIs reaches that WebID, and moves the count
+   * [standsOn] reads under it.
    *
    * A row past its hour is read until the store reaps it. It names the same person, so its URIs
    * belong in the answer all the same; whether anything still stands is [standsFor]'s question.
    */
-  internal fun recognisedUris(pod: PodId, clientId: String, webIds: Collection<String>): Set<String> {
-    if (webIds.isEmpty()) return emptySet()
-    val named = webIds.distinct()
-    return collection.find(
-      Filters.and(
-        Filters.eq("podId", pod.value),
-        Filters.eq("clientId", clientId),
-        Filters.or(Filters.`in`("webId", named), Filters.`in`("subjectUris", named)),
-      ),
-    ).flatMapTo(mutableSetOf()) { row -> listOfNotNull(row.getString("webId")) + row.getStringSet("subjectUris") }
-  }
+  internal fun recognisedUris(pod: PodId): List<Set<String>> =
+    collection.find(Filters.eq("podId", pod.value)).mapNotNull { row ->
+      row.getString("webId")?.let { webId -> row.getStringSet("subjectUris") + webId }
+    }
 
   private fun disconnectsUnder(pod: PodId, clientId: String, webId: String): Long =
     consentDecisions.find(pod, clientId, listOf(webId))?.disconnects ?: 0L
