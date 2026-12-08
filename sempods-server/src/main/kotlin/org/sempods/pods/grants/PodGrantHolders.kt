@@ -216,14 +216,8 @@ internal class GrantHoldersSnapshot(
    * Every URI of the person, other than the owner, known by one of [spellings] anywhere on the pod —
    * holding grants or delegations, whether they reach a given context or not. `null` for nobody.
    */
-  fun personKnownBy(spellings: Set<String>): Set<String>? = heldPerson(spellings)?.uris
-
-  /**
-   * The person, other than the owner, known by one of [spellings], **whatever the manager's reach**:
-   * a revocation finds them first and then asks what that reach allows. `null` for nobody.
-   */
-  fun heldPerson(spellings: Set<String>): HeldPerson? =
-    people.firstOrNull { person -> person.uris.any(spellings::contains) }
+  fun personKnownBy(spellings: Set<String>): Set<String>? =
+    people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
 
   /** Every URI of the people, other than the owner, known by one of [uris]. Empty for nobody. */
   fun urisOfPeopleKnownBy(uris: Set<String>): Set<String> =

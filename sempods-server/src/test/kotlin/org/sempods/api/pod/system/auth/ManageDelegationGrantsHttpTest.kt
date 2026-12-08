@@ -135,7 +135,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     listOf(bob, carol).forEach { podGrantsFacade.addWebIdGrants(owned.hosted(), it, listOf("$notes#read"), grantedBy = owned.webId) }
     val bobsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = bob)
     val carolsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = carol)
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
     val app = checkNotNull(grants.holders(notes).body).people.single { it.webId == bob }.delegations.single().clientId
 
     assertTrue(grants.withdrawDelegation(notes, bob, app))
@@ -158,7 +158,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val reader = newApp(owned)
     val tokens = consent(owned, owned.webId, reader, setOf("$notes#read", "$todo#read"))
     val renderedBefore = ConsentPage.of(flow.authorize(owned.pod, reader, owned.cookie))
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
     assertEquals(200, read(note, tokens.accessToken).statusCode)
 
     assertTrue(grants.revokeApp(reader.clientId))
@@ -187,7 +187,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val app = newApp(owned)
     val bobs = consent(owned, bob, app, setOf("$notes#read", "$todo#read"))
     val carols = consent(owned, carol, app, setOf("$notes#read"))
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
 
     assertTrue(grants.revokeDelegation(bob, app.clientId))
 
@@ -255,7 +255,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val podId = checkNotNull(owned.pod.id).toPodId()
     refreshTokenStore.issueNewFamily(podId, owned.pod.name, "dyn:idle", owned.webId, emptySet(), PodRefreshTokenStore.Lifetime.SESSION)
     val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
-    val everything = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val everything = ownerConsole(owned)
 
     assertFalse(subtree.revokeApp("dyn:idle"), "a refresh token belongs to no context, so no subtree reaches it")
     assertTrue(refreshTokenStore.liveTokens(podId, "dyn:idle", listOf(owned.webId)).isNotEmpty())
@@ -279,7 +279,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val tokens = consent(owned, owned.webId, app, setOf("$notes#read"))
     // The rotation leaves the spent token standing beside its successor, for reuse detection.
     assertEquals(200, flow.refresh(owned.pod, app, tokens.refreshToken).statusCode)
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
     assertTrue(grants.withdrawApp(notes, app.clientId))
 
     assertFalse(grants.revokeApp(app.clientId), "withdrawing its last grant ended the family, its spent token included")
@@ -292,7 +292,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val tool = newApp(owned)
     // It writes no grant, so only the authority's row knows the linked WebID it was approved under.
     val manager = consent(owned, linked, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), alsoKnownAs = listOf(owned.webId), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
     assertEquals(200, serviceClients(owned, manager.accessToken).statusCode)
 
     assertTrue(grants.revokeApp(tool.clientId))
@@ -311,7 +311,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     consent(owned, owned.webId, tool, setOf("$family#read"))
     val manager = consent(owned, owned.webId, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
     val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
-    val everything = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val everything = ownerConsole(owned)
 
     val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(tool.clientId) }
 
@@ -338,7 +338,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val linkedAsOwner = "sempods_pod_session=${podTokenIssuer.issueSession(owned.pod.name, linked, listOf(owned.webId))}"
     val manager = consent(owned, linked, app, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE, cookie = linkedAsOwner)
     val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
-    val everything = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val everything = ownerConsole(owned)
 
     val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(app.clientId) }
 
@@ -431,7 +431,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
     val bob = person()
     podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read"), grantedBy = owned.webId)
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
 
     val set = checkNotNull(grants.setPerson(notes, bob, setOf(SempodsGrantPermission.WRITE)).body)
 
@@ -581,7 +581,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val bob = person()
     podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
     val bobsConsole = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
-    val ownersConsole = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val ownersConsole = ownerConsole(owned)
     assertEquals(200, bobsConsole.holders(family).status)
 
     assertTrue(ownersConsole.withdrawPerson(family, bob))
@@ -634,6 +634,10 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   private class Console(val clientId: String, val token: String)
+
+  /** The owner's console, with `manage` on every context. */
+  private fun ownerConsole(owned: Owned): SempodsPodGrants =
+    grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
 
   private fun grants(owned: Owned, token: String): SempodsPodGrants =
     podAccess.sessionFor(owned.pod.name, SempodsRequestAuth.bearer(token)).let { SempodsPodGrants(it.session, it.calls) }

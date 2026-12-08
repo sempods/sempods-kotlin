@@ -175,7 +175,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
     return answer(pod, requestContext, { p, caller ->
       app = decode(clientId, "client_id")
       management.revokeOwnerApp(p, caller, app)
-    }) { revoked(requestContext, app, it) }
+    }) { withdrawn(requestContext, app, contextUri = null, it) }
   }
 
   /** Revokes one person's app entirely, as [revokeApp] does the owner's, and keeps their own grants and other apps. */
@@ -190,7 +190,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
       val subject = decode(webId, "WebID")
       app = decode(clientId, "client_id")
       management.revokeDelegatedApp(p, caller, subject, app)
-    }) { revoked(requestContext, app, it) }
+    }) { withdrawn(requestContext, app, contextUri = null, it) }
   }
 
   /**
@@ -217,15 +217,12 @@ class PodGrantManagementRoutes @Inject internal constructor(
     return answer(podDbo, result) { withdrawn(requestContext, service, contextUri, it) }
   }
 
-  /** `204` for a withdrawal, with what it removed from [recipient] on [contextUri] in the audit row. */
-  private fun withdrawn(requestContext: ContainerRequestContext, recipient: String, contextUri: String, change: GrantChange<Unit>): Response {
+  /**
+   * `204` for a withdrawal, with what it removed from [recipient] on [contextUri] in the audit row. A
+   * revocation ends grants across the pod, so its row names no context (`null`).
+   */
+  private fun withdrawn(requestContext: ContainerRequestContext, recipient: String, contextUri: String?, change: GrantChange<Unit>): Response {
     ServiceRequestAudit.change(requestContext, AuditedGrantChange(recipient, contextUri, change.before, after = emptySet()))
-    return Response.noContent().build()
-  }
-
-  /** `204` for a revocation, with every grant it ended in the audit row; they span the pod, so the row names no context. */
-  private fun revoked(requestContext: ContainerRequestContext, app: String, change: GrantChange<Unit>): Response {
-    ServiceRequestAudit.change(requestContext, AuditedGrantChange(app, context = null, change.before, after = emptySet()))
     return Response.noContent().build()
   }
 

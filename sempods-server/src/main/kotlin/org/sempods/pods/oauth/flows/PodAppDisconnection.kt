@@ -37,7 +37,7 @@ internal class PodAppDisconnection @Inject constructor(
     webId: String,
     uris: Collection<String>,
   ): Disconnection {
-    val every = (listOf(webId) + uris).distinct()
+    val every = uris.distinct()
     podGrantsFacade.removeDelegations(pod, clientId, every)
     val decision = consentDecisionStore.recordDisconnect(pod.id, clientId, webId)
     every.filterNot { it == webId }.forEach { alias -> consentDecisionStore.recordDisconnect(pod.id, clientId, alias) }

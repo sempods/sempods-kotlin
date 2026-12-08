@@ -297,18 +297,11 @@ class PodGrantManagement @Inject internal constructor(
   ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
     val snapshot = holders.snapshot(pod)
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
-    if (spellings.any { it in holderUris(pod, snapshot, clientId, snapshot.ownerUris) }) {
+    val ownerUris = holderUris(pod, snapshot, clientId, snapshot.ownerUris)
+    if (spellings.any(ownerUris::contains)) {
       return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
     }
-    // A person holding no grant is not in the snapshot, and their app may still hold a family.
-    val person = snapshot.heldPerson(spellings)
-    revokeApp(
-      pod,
-      manager,
-      clientId,
-      webId = person?.webId ?: webId,
-      uris = holderUris(pod, snapshot, clientId, person?.uris ?: spellings),
-    )
+    revokeApp(pod, manager, clientId, webId = webId, uris = holderUris(pod, snapshot, clientId, spellings))
   }
 
   /**
@@ -332,22 +325,16 @@ class PodGrantManagement @Inject internal constructor(
   }
 
   /**
-   * Disconnects [clientId] from the holder [uris] name, where [manager] reaches everything the app
-   * holds for them ([AppHolding]): each grant at its context, and a management authority at the
-   * context namespace, since it manages the whole pod. A refresh-token family or a feature scope is
-   * anchored at no context, so it goes with the rest, or alone by a reach over the namespace:
+   * Disconnects [clientId] from the holder [uris] name, [webId] among them, where [manager] reaches
+   * every anchor of what the app holds for them ([AppHolding.anchors]):
    *
-   * | What the app holds | The manager reaches | Answer |
-   * |---|---|---|
-   * | anchored parts | every anchor | revoked |
-   * | anchored parts | some anchors, not all | [PodGrantManagementDenial.NOT_EVERY_GRANT] |
-   * | anchored parts | no anchor | [PodGrantManagementRefusal.NOT_HELD] |
-   * | only parts anchored at no context | the namespace | revoked |
-   * | only parts anchored at no context | less | [PodGrantManagementRefusal.NOT_HELD] |
-   * | nothing | anything | [PodGrantManagementRefusal.NOT_HELD] |
+   * | The manager reaches | Answer |
+   * |---|---|
+   * | every anchor | revoked |
+   * | some anchors, not all | [PodGrantManagementDenial.NOT_EVERY_GRANT] |
+   * | no anchor, or the app holds nothing | [PodGrantManagementRefusal.NOT_HELD] |
    *
-   * The holding is read over [uris] and [webId], the URIs the disconnect covers. `before` is every
-   * grant in it.
+   * The holding is read over [uris], the URIs the disconnect covers. `before` is every grant in it.
    */
   private fun revokeApp(
     pod: HostedPod,
@@ -356,11 +343,9 @@ class PodGrantManagement @Inject internal constructor(
     webId: String,
     uris: Set<String>,
   ): PodGrantManagementResult<GrantChange<Unit>> {
-    val holding = appHoldings.holding(pod, clientId, uris + webId)
+    val holding = appHoldings.holding(pod, clientId, uris)
     val reached = holding.anchors.filter(manager::covers)
-    if (reached.isEmpty() && !(holding.unanchored && manager.covers(GrantReach(pod.baseUrl).namespace))) {
-      return PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
-    }
+    if (reached.isEmpty()) return PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
     if (reached.size < holding.anchors.size) {
       return PodGrantManagementResult.Denied(PodGrantManagementDenial.NOT_EVERY_GRANT)
     }

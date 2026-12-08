@@ -125,12 +125,8 @@ class SempodsPodGrants(
    * delegation in place: [holders] still lists it.
    */
   @Throws(IOException::class)
-  fun withdrawDelegation(contextIri: String, webId: String, clientId: String): Boolean {
-    val request = session.newRequest(
-      "DELETE", GRANTS, segment(contextIri, "context"), PEOPLE, segment(webId, "WebID"), APPS, segment(clientId, "client ID"),
-    ).header("Accept", APPLICATION_JSON).build()
-    return exchange.status(request, 204, 404) == 204
-  }
+  fun withdrawDelegation(contextIri: String, webId: String, clientId: String): Boolean =
+    deleted(segment(contextIri, "context"), PEOPLE, segment(webId, "WebID"), APPS, segment(clientId, "client ID"))
 
   /**
    * Withdraws what the owner delegated to [clientId] on [contextIri]. `true` for `204`, `false` for
@@ -156,10 +152,7 @@ class SempodsPodGrants(
    * [SempodsStatusException] carrying `403`, and [withdrawApp] on each context withdraws it instead.
    */
   @Throws(IOException::class)
-  fun revokeApp(clientId: String): Boolean {
-    val request = session.newRequest("DELETE", GRANTS, APPS, segment(clientId, "client ID")).header("Accept", APPLICATION_JSON).build()
-    return exchange.status(request, 204, 404) == 204
-  }
+  fun revokeApp(clientId: String): Boolean = deleted(APPS, segment(clientId, "client ID"))
 
   /**
    * Revokes the app [clientId] entirely for [webId], as [revokeApp] does for the owner's: every one
@@ -169,12 +162,8 @@ class SempodsPodGrants(
    * on each context with [withdrawDelegation].
    */
   @Throws(IOException::class)
-  fun revokeDelegation(webId: String, clientId: String): Boolean {
-    val request = session.newRequest("DELETE", GRANTS, PEOPLE, segment(webId, "WebID"), APPS, segment(clientId, "client ID"))
-      .header("Accept", APPLICATION_JSON)
-      .build()
-    return exchange.status(request, 204, 404) == 204
-  }
+  fun revokeDelegation(webId: String, clientId: String): Boolean =
+    deleted(PEOPLE, segment(webId, "WebID"), APPS, segment(clientId, "client ID"))
 
   /**
    * Withdraws [clientId]'s direct grants on [contextIri], keeping its others — only if its grants are
@@ -192,6 +181,13 @@ class SempodsPodGrants(
 
   private fun holdersRequest(contextIri: String): Request =
     session.newRequest("GET", GRANTS, segment(contextIri, "context")).header("Accept", APPLICATION_JSON).build()
+
+  /** `DELETE` on the grants below [segments]: `true` for `204`, `false` for `404`. */
+  private fun deleted(vararg segments: String): Boolean = exchange.status(
+    session.newRequest("DELETE", GRANTS, *segments).header("Accept", APPLICATION_JSON).build(),
+    204,
+    404,
+  ) == 204
 
   private fun withdrawal(contextIri: String, group: String, holder: String): Request.Builder =
     session.newRequest("DELETE", GRANTS, segment(contextIri, "context"), group, segment(holder, "holder"))

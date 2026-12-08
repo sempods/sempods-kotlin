@@ -41,14 +41,15 @@ class PodAppHoldings @Inject internal constructor(
   internal fun holding(pod: HostedPod, clientId: String, webIds: Collection<String>): AppHolding {
     val grants = podGrantsFacade.appGrants(pod.id, clientId, webIds)
     val contextGrants = podContextPermissionResolver.parse(grants, pod.baseUrl)
-    val authority = managementAuthorities.standsFor(pod.id, clientId, webIds)
-    return AppHolding(
-      grants = grants,
-      anchors = contextGrants.mapTo(mutableSetOf()) { it.contextUri } +
-        listOfNotNull(GrantReach(pod.baseUrl).namespace.takeIf { authority }),
-      unanchored = grants.size > contextGrants.mapTo(mutableSetOf()) { it.raw }.size ||
-        refreshTokenStore.holdsStandingFamily(pod.id, clientId, webIds),
-    )
+    val namespace = GrantReach(pod.baseUrl).namespace
+    val anchors = contextGrants.mapTo(mutableSetOf()) { it.contextUri }
+    if (managementAuthorities.standsFor(pod.id, clientId, webIds)) anchors += namespace
+    if (anchors.isEmpty() &&
+      (contextGrants.size < grants.size || refreshTokenStore.holdsStandingFamily(pod.id, clientId, webIds))
+    ) {
+      anchors += namespace
+    }
+    return AppHolding(grants = grants, anchors = anchors)
   }
 }
 
@@ -57,9 +58,9 @@ class PodAppHoldings @Inject internal constructor(
  *
  * @property grants every grant, as stored: what a revocation records it removed.
  * @property anchors the context each context grant is anchored at, and the context namespace for a
- *   management authority that stands: it manages the whole pod.
- * @property unanchored whether a part is anchored at no context: a feature scope such as
- *   `public-read`, or a refresh-token family that still stands. It ends with the anchored parts,
- *   or, where there are none, by a reach over the context namespace.
+ *   management authority that stands, since it manages the whole pod. A feature scope such as
+ *   `public-read` and a refresh-token family that still stands belong to no context: they end with
+ *   the rest, and where nothing else is anchored, they are anchored at the namespace. Empty for an
+ *   app that holds nothing.
  */
-internal data class AppHolding(val grants: Set<String>, val anchors: Set<String>, val unanchored: Boolean)
+internal data class AppHolding(val grants: Set<String>, val anchors: Set<String>)
