@@ -10,6 +10,8 @@ import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.auth.core.Pkce
 import org.sempods.auth.core.Redirectable
 import org.sempods.pods.HostedPod
+import org.sempods.pods.grants.PodScopeValidator
+import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodSignOut
 import org.sempods.pods.oauth.SessionPrincipal
 
@@ -17,11 +19,13 @@ import org.sempods.pods.oauth.SessionPrincipal
  * Minting the authorization code both browser routes end at.
  *
  * `/authorize` gets here when standing grants make a dialog unnecessary. The consent submission
- * gets here once the person's answer is written.
+ * gets here once the person's answer is written. A revocation asks here whether a privileged code
+ * still waits for its exchange ([holdsUnexchangedAuthority]).
  */
 class PodAuthorizationCodes @Inject internal constructor(
   private val authorizationCodeStore: AuthorizationCodeStore,
   private val podSignOut: PodSignOut,
+  private val consentDecisionStore: PodConsentDecisionStore,
 ) {
 
   /**
@@ -97,6 +101,24 @@ class PodAuthorizationCodes @Inject internal constructor(
           "via='${via.tag}'"
     }
     return PodCodeResult.Minted(code = code, target = target, state = state)
+  }
+
+  /**
+   * Whether the person [webIds] name approved a privileged authority for [clientId] whose code is
+   * not yet exchanged, and would still be: live, issued to one of [webIds], and under the consent
+   * generation that stands for it now.
+   *
+   * Such a consent writes no grant, and the authority's row is written at the exchange, so for the
+   * code's five minutes this is the only trace of it. A disconnect under the code's subject moves
+   * that generation, and the exchange refuses the code.
+   */
+  internal fun holdsUnexchangedAuthority(pod: HostedPod, clientId: String, webIds: Collection<String>): Boolean {
+    val generations = webIds.distinct().mapNotNull { webId ->
+      consentDecisionStore.find(pod.id, clientId, listOf(webId))?.let { webId to it.generation }
+    }.toMap()
+    return PodScopeValidator.requestablePrivilegedScopes.any { scope ->
+      authorizationCodeStore.holdsLive(realm = pod.name, clientId = clientId, scope = scope, generations = generations)
+    }
   }
 
   private fun refused(
