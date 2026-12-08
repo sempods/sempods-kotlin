@@ -1,0 +1,9 @@
+# The Fuseki the spike runs against: `docker compose -f spikes/fuseki/compose.yaml up -d --build`.
+# The databases live in the container, so `down` starts the next run from empty stores.
+services:
+  fuseki:
+    build: docker
+    container_name: sempods-spike-fuseki
+    mem_limit: 1600m
+    ports:
+      - "3330:3030"

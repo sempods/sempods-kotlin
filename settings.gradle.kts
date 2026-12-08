@@ -156,5 +156,6 @@ include(
   "sempods-pod-management",
   "sempods-pod-management-client",
   "sempods-server",
+  "spikes:fuseki",
   "test-support:mock-pod",
 )

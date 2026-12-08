@@ -1,0 +1,76 @@
+PREFIX :       <#>
+PREFIX fuseki: <http://jena.apache.org/fuseki#>
+PREFIX rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX ja:     <http://jena.hpl.hp.com/2005/11/Assembler#>
+PREFIX tdb2:   <http://jena.apache.org/2016/tdb#>
+
+# Datasets of the spike:
+#
+#   /shared   TDB2, several pods in one dataset, each pod's contexts as named graphs
+#   /pod-a    TDB2, one dataset per pod
+#   /pod-b    TDB2, one dataset per pod
+#   /replica  TDB2, a store that applies the same records later (lagging reader)
+#   /mem      in-memory, transactional (TIM), to tell Fuseki from TDB2
+#
+# Every dataset answers query and update on its own URL and the Graph Store Protocol under /data.
+# `/sparql-union` reads the union of the named graphs as the default graph; `/timed` stops a query
+# after one second.
+
+[] rdf:type fuseki:Server .
+
+:shared rdf:type fuseki:Service ;
+  fuseki:name "shared" ;
+  fuseki:endpoint [ fuseki:operation fuseki:query ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:update ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:gsp_rw ; fuseki:name "data" ] ;
+  fuseki:endpoint [
+    fuseki:operation fuseki:query ; fuseki:name "sparql-union" ;
+    ja:context [ ja:cxtName "tdb:unionDefaultGraph" ; ja:cxtValue true ]
+  ] ;
+  fuseki:endpoint [
+    fuseki:operation fuseki:query ; fuseki:name "timed" ;
+    ja:context [ ja:cxtName "arq:queryTimeout" ; ja:cxtValue "1000" ]
+  ] ;
+  fuseki:dataset :sharedData .
+
+:sharedData rdf:type tdb2:DatasetTDB2 ; tdb2:location "/fuseki/databases/shared" .
+
+:podA rdf:type fuseki:Service ;
+  fuseki:name "pod-a" ;
+  fuseki:endpoint [ fuseki:operation fuseki:query ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:update ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:gsp_rw ; fuseki:name "data" ] ;
+  fuseki:endpoint [
+    fuseki:operation fuseki:query ; fuseki:name "sparql-union" ;
+    ja:context [ ja:cxtName "tdb:unionDefaultGraph" ; ja:cxtValue true ]
+  ] ;
+  fuseki:dataset :podAData .
+
+:podAData rdf:type tdb2:DatasetTDB2 ; tdb2:location "/fuseki/databases/pod-a" .
+
+:podB rdf:type fuseki:Service ;
+  fuseki:name "pod-b" ;
+  fuseki:endpoint [ fuseki:operation fuseki:query ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:update ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:gsp_rw ; fuseki:name "data" ] ;
+  fuseki:dataset :podBData .
+
+:podBData rdf:type tdb2:DatasetTDB2 ; tdb2:location "/fuseki/databases/pod-b" .
+
+:replica rdf:type fuseki:Service ;
+  fuseki:name "replica" ;
+  fuseki:endpoint [ fuseki:operation fuseki:query ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:update ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:gsp_rw ; fuseki:name "data" ] ;
+  fuseki:dataset :replicaData .
+
+:replicaData rdf:type tdb2:DatasetTDB2 ; tdb2:location "/fuseki/databases/replica" .
+
+:mem rdf:type fuseki:Service ;
+  fuseki:name "mem" ;
+  fuseki:endpoint [ fuseki:operation fuseki:query ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:update ] ;
+  fuseki:endpoint [ fuseki:operation fuseki:gsp_rw ; fuseki:name "data" ] ;
+  fuseki:dataset :memData .
+
+:memData rdf:type ja:DatasetTxnMem .
