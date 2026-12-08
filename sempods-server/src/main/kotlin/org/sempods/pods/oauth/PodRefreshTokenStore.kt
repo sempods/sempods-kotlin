@@ -290,6 +290,14 @@ class PodRefreshTokenStore internal constructor(
   internal fun liveFamilies(pod: PodId, clientId: String, webIds: Collection<String>): Set<String> =
     ownerFilter(pod, clientId, webIds)?.let(store::familiesWhere) ?: emptySet()
 
+  /**
+   * Whether this app holds a family for this person that still stands, by the rule the connection
+   * limit counts with ([standingFamilies]): the question a manager's revocation asks before it calls
+   * anything revoked. [liveFamilies] answers a different one, and sweeps wider on purpose.
+   */
+  internal fun holdsStandingFamily(pod: PodId, clientId: String, webIds: Collection<String>): Boolean =
+    ownerFilter(pod, clientId, webIds)?.let { standingFamilies(it).isNotEmpty() } ?: false
+
   /** Ends the named families, including successors inserted since the caller selected them. */
   internal fun revokeFamilies(familyIds: Collection<String>, reason: RevocationReason): Long =
     if (familyIds.isEmpty()) 0
@@ -297,14 +305,12 @@ class PodRefreshTokenStore internal constructor(
 
   /**
    * Retires excess live families after a code exchange has inserted its new family.
-   * [webIds] must include the person's derivable aliases. Expired and revoked rows do not count.
+   * [webIds] must include the person's derivable aliases. Only [standingFamilies] count.
    * Every sweep protects the live family with the highest [Owner.familyOrder]. Concurrent
    * exchanges therefore agree on one survivor; an older exchange may itself be retired and must
    * check its token before returning success. Among the others, last rotation (or issuance for an
    * unused family) orders victims, with the id breaking ties. If [newFamilyId] has already ended,
-   * this sweep does nothing. Rotated rows count while their successor is being inserted.
-   * A row revoked by a family-ending action excludes its family, including a tip revoked by the
-   * grant cascade while rotated predecessors remain. A superseded sibling is excluded individually.
+   * this sweep does nothing.
    */
   internal fun enforceConnectionLimit(
     pod: PodId,
@@ -323,25 +329,33 @@ class PodRefreshTokenStore internal constructor(
     newFamilyId: String,
   ): List<String> {
     val owner = ownerFilter(pod, clientId, webIds) ?: return emptyList()
-    val families = tokens.aggregate(listOf(
-      Aggregates.match(Filters.and(
-        owner,
-        Filters.ne(Field.SUPERSEDED_BY_GRACE, true),
-        Filters.gt(Field.EXPIRES_AT, clock()),
-      )),
-      Document("\$group", Document("_id", "\$${Field.FAMILY_ID}")
-        .append("lastUsed", Document("\$max", Document("\$ifNull", listOf("\$${Field.ROTATED_AT}", "\$${Field.ISSUED_AT}"))))
-        .append("revokedAt", Document("\$max", "\$${Field.REVOKED_AT}"))
-        .append(FIELD_FAMILY_ORDER, Document("\$max", "\$$FIELD_FAMILY_ORDER"))),
-      Aggregates.match(Filters.eq("revokedAt", null)),
-      Document("\$sort", Document("lastUsed", 1).append("_id", 1)),
-    )).map { Family(it.getString("_id"), it.getLong(FIELD_FAMILY_ORDER) ?: 0L) }.toList()
+    val families = standingFamilies(owner)
     if (families.none { it.id == newFamilyId }) return emptyList()
     val protected = families.maxWith(compareBy<Family> { it.order }.thenBy { it.id }).id
     return families.filterNot { it.id == protected }
       .take((families.size - maxFamilies).coerceAtLeast(0))
       .map { it.id }
   }
+
+  /**
+   * The families among [owner]'s rows that still stand, least recently used first. Expired rows do
+   * not count, and a superseded sibling is left out on its own. Rotated rows count while their
+   * successor is being inserted. A row revoked by a family-ending action ends its family, including
+   * a tip the grant cascade revoked while its rotated predecessors stay unrevoked for reuse detection.
+   */
+  private fun standingFamilies(owner: Bson): List<Family> = tokens.aggregate(listOf(
+    Aggregates.match(Filters.and(
+      owner,
+      Filters.ne(Field.SUPERSEDED_BY_GRACE, true),
+      Filters.gt(Field.EXPIRES_AT, clock()),
+    )),
+    Document("\$group", Document("_id", "\$${Field.FAMILY_ID}")
+      .append("lastUsed", Document("\$max", Document("\$ifNull", listOf("\$${Field.ROTATED_AT}", "\$${Field.ISSUED_AT}"))))
+      .append("revokedAt", Document("\$max", "\$${Field.REVOKED_AT}"))
+      .append(FIELD_FAMILY_ORDER, Document("\$max", "\$$FIELD_FAMILY_ORDER"))),
+    Aggregates.match(Filters.eq("revokedAt", null)),
+    Document("\$sort", Document("lastUsed", 1).append("_id", 1)),
+  )).map { Family(it.getString("_id"), it.getLong(FIELD_FAMILY_ORDER) ?: 0L) }.toList()
 
   private data class Family(val id: String, val order: Long)
 

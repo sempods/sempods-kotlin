@@ -161,6 +161,28 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
   }
 
   @Test
+  fun `revoking an app or one person's app sends a DELETE to the holder's route without a context`() {
+    answer("/alice/_system/auth/grants/apps/${b64("dyn:notes")}", 204)
+    answer("/alice/_system/auth/grants/people/${b64("https://id.example/bob")}/apps/${b64("dyn:notes")}", 404)
+    answer("/alice/_system/auth/grants/apps/${b64("dyn:wide")}", 403, """{"error":"insufficient_scope"}""")
+
+    assertTrue(grants.revokeApp("dyn:notes"))
+    assertFalse(grants.revokeDelegation("https://id.example/bob", "dyn:notes"), "404: nothing to revoke")
+    assertEquals(403, assertThrows<SempodsStatusException> { grants.revokeApp("dyn:wide") }.status, "a grant beyond the token's reach")
+
+    val sent = server.retrieveRecordedRequests(request())
+    assertEquals(listOf("DELETE", "DELETE", "DELETE"), sent.map { it.method.value })
+    assertEquals(
+      listOf(
+        "/alice/_system/auth/grants/apps/${b64("dyn:notes")}",
+        "/alice/_system/auth/grants/people/${b64("https://id.example/bob")}/apps/${b64("dyn:notes")}",
+        "/alice/_system/auth/grants/apps/${b64("dyn:wide")}",
+      ),
+      sent.map { it.path.value },
+    )
+  }
+
+  @Test
   fun `setting a person's grants sends the permissions as a PUT and reads their entry`() {
     val bob = "https://id.example/bob"
     answer(
