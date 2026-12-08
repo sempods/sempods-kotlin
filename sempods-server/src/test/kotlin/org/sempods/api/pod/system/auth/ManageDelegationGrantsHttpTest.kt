@@ -1,11 +1,16 @@
 package org.sempods.api.pod.system.auth
 
 import com.google.inject.Inject
+import com.mongodb.client.MongoDatabase
+import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Updates
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.sempods.SempodsCollections
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow.ConsentPage
+import org.sempods.auth.core.RefreshTokenStore
 import org.sempods.client.SempodsPermission
 import org.sempods.client.SempodsRequestAuth
 import org.sempods.client.SempodsStatusException
@@ -24,6 +29,8 @@ import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PodTokenIssuer
 import java.net.URI
+import java.time.Instant
+import java.util.Date
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -65,6 +72,9 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var podTokenIssuer: PodTokenIssuer
+
+  @Inject
+  private lateinit var db: MongoDatabase
 
   @Test
   fun `a console the owner delegated manage on every context to lists and withdraws grants`() {
@@ -233,6 +243,13 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     assertTrue(everything.revokeApp("dyn:idle"))
     assertTrue(refreshTokenStore.liveTokens(podId, "dyn:idle", listOf(owned.webId)).isEmpty())
     assertFalse(everything.revokeApp("dyn:idle"), "nothing left to revoke")
+
+    val expired = refreshTokenStore.issueNewFamily(podId, owned.pod.name, "dyn:expired", owned.webId, emptySet(), PodRefreshTokenStore.Lifetime.SESSION)
+    db.getCollection(SempodsCollections.OAUTH_REFRESH_TOKENS).updateOne(
+      Filters.eq(RefreshTokenStore.Field.TOKEN_HASH, expired.token.tokenHash),
+      Updates.set(RefreshTokenStore.Field.EXPIRES_AT, Date.from(Instant.now().minusSeconds(1))),
+    )
+    assertFalse(everything.revokeApp("dyn:expired"), "an expired refresh token holds nothing, before the reaper removes it too")
   }
 
   @Test

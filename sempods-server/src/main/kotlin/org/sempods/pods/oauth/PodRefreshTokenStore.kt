@@ -286,9 +286,15 @@ class PodRefreshTokenStore internal constructor(
   internal fun revokeLiveFamiliesFor(pod: PodId, clientId: String, webIds: Collection<String>): Long =
     revokeFamilies(liveFamilies(pod, clientId, webIds), reason = RevocationReason.REAUTHORIZATION)
 
-  /** Families selected for an explicit re-authorization, including rotated rows. */
+  /**
+   * Families with a row neither revoked nor expired, rotated rows included: what an explicit
+   * re-authorization ends, and whether an app still holds a refresh token at all. A row past its
+   * deadline counts for nothing although the TTL reaper has not removed it yet.
+   */
   internal fun liveFamilies(pod: PodId, clientId: String, webIds: Collection<String>): Set<String> =
-    ownerFilter(pod, clientId, webIds)?.let(store::familiesWhere) ?: emptySet()
+    ownerFilter(pod, clientId, webIds)
+      ?.let { owner -> store.familiesWhere(Filters.and(owner, Filters.gt(Field.EXPIRES_AT, clock()))) }
+      ?: emptySet()
 
   /** Ends the named families, including successors inserted since the caller selected them. */
   internal fun revokeFamilies(familyIds: Collection<String>, reason: RevocationReason): Long =

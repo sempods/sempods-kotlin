@@ -143,14 +143,17 @@ class SempodsPodGrants(
 
   /**
    * Revokes the owner's app [clientId] entirely: what the owner delegated to it on every context, its
-   * refresh tokens, and the consent that stood. The app's next request reaches nothing, its refresh
-   * token is answered `invalid_grant`, and it asks for consent again to come back. What another person
-   * delegated to the same app stays. `true` for `204`, `false` for `404`: nothing to revoke, or a pod
-   * without this route, which still lists the app in [holders].
+   * refresh tokens, and the consent that stood. The app's next request reaches none of those grants,
+   * though an access token carrying `public-read` still reads the public contexts until it expires.
+   * Its refresh token is answered `invalid_grant`, and it asks for consent again to come back. What
+   * another person delegated to the same app stays. `true` for `204`, `false` for `404`: nothing to
+   * revoke within the token's reach, or a pod without this route, which still lists the app in
+   * [holders].
    *
    * The token's `manage` must reach every grant the app holds, in practice `manage` on every context:
-   * the refresh tokens belong to no context. Otherwise the pod answers `403`, and [withdrawApp] on each
-   * context withdraws it instead.
+   * the refresh tokens belong to no context. A token reaching some of them but not all is refused
+   * with a [SempodsStatusException] carrying `403`, and [withdrawApp] on each context withdraws it
+   * instead.
    */
   @Throws(IOException::class)
   fun revokeApp(clientId: String): Boolean {
