@@ -151,7 +151,8 @@ Rows already older than that period become eligible for deletion by MongoDB's TT
 The [audit row contract](../../src/main/kotlin/org/sempods/pods/oauth/serviceclients/persist/PodServiceAuditLogDbo.kt)
 describes the stored fields: each row has the answer's status, and a grant change also the person or
 client, the context and the grants before and after. An app revoked on every context has no context:
-its grants each name their own. Rows written before the status was recorded have no status.
+its grants each name their own, and a feature scope it held, such as `public-read`, stands as it is.
+Rows written before the status was recorded have no status.
 
 ## Consent and grant updates
 

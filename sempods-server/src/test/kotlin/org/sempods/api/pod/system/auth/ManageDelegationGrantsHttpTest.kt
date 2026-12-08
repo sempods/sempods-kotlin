@@ -272,6 +272,20 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `an app whose family ended with its last grant holds nothing to revoke`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val app = newApp(owned)
+    val tokens = consent(owned, owned.webId, app, setOf("$notes#read"))
+    // The rotation leaves the spent token standing beside its successor, for reuse detection.
+    assertEquals(200, flow.refresh(owned.pod, app, tokens.refreshToken).statusCode)
+    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    assertTrue(grants.withdrawApp(notes, app.clientId))
+
+    assertFalse(grants.revokeApp(app.clientId), "withdrawing its last grant ended the family, its spent token included")
+  }
+
+  @Test
   fun `a console revokes a management authority the owner approved under a linked WebID`() {
     val owned = ownedPod()
     val linked = person()

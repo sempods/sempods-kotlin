@@ -62,7 +62,8 @@ internal data class PodServiceAuditLogDbo(
  * @param recipient the WebID or client identifier whose grants changed.
  * @param context the context they are anchored at; `null` for an app revoked entirely, whose grants
  *   span the pod and each name their own.
- * @param before the grants anchored there before, as `<context>#<permission>` strings.
+ * @param before the grants anchored there before, as `<context>#<permission>` strings. For an app
+ *   revoked entirely, every grant it held, a feature scope such as `public-read` as it is stored.
  * @param after the same after the change; empty for a withdrawal.
  */
 internal data class AuditedGrantChange(

@@ -47,7 +47,7 @@ class PodAppHoldings @Inject internal constructor(
       anchors = contextGrants.mapTo(mutableSetOf()) { it.contextUri } +
         listOfNotNull(GrantReach(pod.baseUrl).namespace.takeIf { authority }),
       unanchored = grants.size > contextGrants.mapTo(mutableSetOf()) { it.raw }.size ||
-        refreshTokenStore.liveFamilies(pod.id, clientId, webIds).isNotEmpty(),
+        refreshTokenStore.holdsStandingFamily(pod.id, clientId, webIds),
     )
   }
 }
@@ -59,7 +59,7 @@ class PodAppHoldings @Inject internal constructor(
  * @property anchors the context each context grant is anchored at, and the context namespace for a
  *   management authority that stands: it manages the whole pod.
  * @property unanchored whether a part is anchored at no context: a feature scope such as
- *   `public-read`, or a live refresh-token family. It ends with the anchored parts, or, where there
- *   are none, by a reach over the context namespace.
+ *   `public-read`, or a refresh-token family that still stands. It ends with the anchored parts,
+ *   or, where there are none, by a reach over the context namespace.
  */
 internal data class AppHolding(val grants: Set<String>, val anchors: Set<String>, val unanchored: Boolean)
