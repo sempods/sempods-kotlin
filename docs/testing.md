@@ -304,6 +304,11 @@ more is reporting something, and the something is almost never "the machine was 
   "once this task has run" is a guess dressed as an assertion. It cannot be right for every
   machine, only large enough for the one it was tuned on.
 
+**When it is the machine, the failures look different.** Requests time out in classes that share
+nothing, in the same run, and MongoDB's log shows simple operations taking seconds. A container VM
+short of memory does that: its memory pressure (`/proc/pressure/memory` inside the VM) stays high,
+and a second build on the same machine tips it over. Fix the machine; the test stays as it is.
+
 So `atMost(…)` with a bigger number is **not a fix and is not accepted as one**, whether it is
 written into a single assertion or into the shared default. It converts a red build into a slow
 green one and throws away the evidence. Diagnose it: what completed, what did not, and why. If the
