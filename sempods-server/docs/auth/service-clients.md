@@ -340,15 +340,16 @@ them, and the consent they gave, as the consent page's "Remove access" does. The
 reaches none of those grants, its refresh token is answered `invalid_grant`, a consent page rendered
 before cannot hand the access back, and the app asks for consent again to come back. An access token
 carrying `public-read` still reads the public contexts until it expires, as a request without a token
-does. Revoking Bob's app leaves Carol's delegation to it. A refresh token belongs to no context, and
-an authority to manage the pod reaches every context. So only a bearer whose `manage` reaches every
-grant the app holds, and every context if it holds such an authority, may revoke it; in practice that
-is `manage` on every context. That bearer also revokes an app holding no grant: one with refresh
-tokens alone, or one with an authority to manage the pod that the owner approved, under any WebID
-linked to theirs. What the app holds under such a WebID is the owner's too, and the reach is checked
-against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
-`family/kids#read` alone. It is answered `403` for an app that also holds `notes#read` or an
-authority to manage the pod, and withdraws that app on `family/kids` instead.
+does. Revoking Bob's app leaves Carol's delegation to it. A bearer revokes an app when its `manage`
+reaches every grant the app holds. Refresh tokens and a feature scope such as `public-read` belong to
+no context and end with those grants. An authority to manage the pod reaches every context, so an
+app holding one takes `manage` on every context, and so does an app holding nothing anchored at a
+context, such as one with refresh tokens alone. The owner may have approved such an authority under
+any WebID linked to theirs: what the app holds under that WebID is the owner's too, and the reach is
+checked against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
+`family/kids#read` alone, its refresh tokens included. It is answered `403` for an app that also
+holds `notes#read` or an authority to manage the pod, and withdraws that app's grants on
+`family/kids` instead; only `manage` on every context ends the authority.
 
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:

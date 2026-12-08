@@ -287,7 +287,7 @@ class PodGrantManagement @Inject internal constructor(
    * Revokes the app [clientId] entirely for the person [webId] names, as [revokeOwnerApp] does for
    * the owner. Their own grants stay, and so do their other apps and what another person delegated
    * to [clientId]. [webId] may be any URI the person is known by. The owner is no person here
-   * ([PodGrantManagementRefusal.NOT_HELD]): the owner's apps are [revokeOwnerApp]'s.
+   * ([PodGrantManagementRefusal.OWNERS_APP]): the owner's apps are [revokeOwnerApp]'s.
    */
   internal fun revokeDelegatedApp(
     pod: HostedPod,
@@ -299,7 +299,7 @@ class PodGrantManagement @Inject internal constructor(
     val spellings = webIdUriDeriver.derivableAliases(webId) + webId
     val ownerUris = holderUris(pod, snapshot, clientId, snapshot.ownerUris)
     if (spellings.any(ownerUris::contains)) {
-      return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+      return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.OWNERS_APP)
     }
     revokeApp(pod, manager, clientId, webId = webId, uris = holderUris(pod, snapshot, clientId, spellings))
   }
@@ -332,7 +332,7 @@ class PodGrantManagement @Inject internal constructor(
    * |---|---|
    * | every anchor | revoked |
    * | some anchors, not all | [PodGrantManagementDenial.NOT_EVERY_GRANT] |
-   * | no anchor, or the app holds nothing | [PodGrantManagementRefusal.NOT_HELD] |
+   * | no anchor, or the app holds nothing | [PodGrantManagementRefusal.APP_NOT_HELD] |
    *
    * The holding is read over [uris], the URIs the disconnect covers. `before` is every grant in it.
    */
@@ -345,7 +345,7 @@ class PodGrantManagement @Inject internal constructor(
   ): PodGrantManagementResult<GrantChange<Unit>> {
     val holding = appHoldings.holding(pod, clientId, uris)
     val reached = holding.anchors.filter(manager::covers)
-    if (reached.isEmpty()) return PodGrantManagementResult.Refused(PodGrantManagementRefusal.NOT_HELD)
+    if (reached.isEmpty()) return PodGrantManagementResult.Refused(PodGrantManagementRefusal.APP_NOT_HELD)
     if (reached.size < holding.anchors.size) {
       return PodGrantManagementResult.Denied(PodGrantManagementDenial.NOT_EVERY_GRANT)
     }
@@ -517,7 +517,8 @@ internal enum class PodGrantManagementDenial {
 
   /**
    * Revoking an app entirely where one of the grants it holds, or its authority to manage the pod,
-   * lies outside the caller's reach; the caller withdraws it per context.
+   * lies outside the caller's reach. The caller withdraws its grants per context; only `manage` on
+   * every context ends the authority.
    */
   NOT_EVERY_GRANT,
 
@@ -543,6 +544,12 @@ internal enum class PodGrantManagementRefusal {
 
   /** The holder named reaches nothing on that context, or is no holder of that kind. */
   NOT_HELD,
+
+  /** An app to revoke entirely holds nothing for the holder named within the caller's reach, on any context. */
+  APP_NOT_HELD,
+
+  /** A person's app to revoke under a WebID that names the owner, whose apps are revoked as the owner's. */
+  OWNERS_APP,
 
   /** The holder reaches the context only through an ancestor's subtree grant (`read**`, `write**`, `manage`). */
   INHERITED,

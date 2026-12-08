@@ -872,10 +872,14 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     mintScopedToken(owned.pod.name, listOf("$notes#write", "$other#read"), webId = owned.webId)
     val revoke = "${podBase(owned)}/_system/auth/grants"
 
-    assertEquals(404, delete("$revoke/people/${b64(owned.webId)}/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode, "the owner is no person")
+    val owner = delete("$revoke/people/${b64(owned.webId)}/apps/${b64(MINTED_CLIENT_ID)}", token)
+    assertEquals(404, owner.statusCode, "the owner is no person")
+    assertEquals("this WebID names the owner, whose apps are revoked under apps, not people", json(owner)["error_description"])
     assertEquals(400, delete("$revoke/apps/not*base64", token).statusCode)
     assertEquals(204, delete("$revoke/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode)
-    assertEquals(404, delete("$revoke/apps/${b64(MINTED_CLIENT_ID)}", token).statusCode, "nothing left")
+    val nothingLeft = delete("$revoke/apps/${b64(MINTED_CLIENT_ID)}", token)
+    assertEquals(404, nothingLeft.statusCode, "nothing left")
+    assertEquals("this app holds nothing for this holder within this caller's reach", json(nothingLeft)["error_description"])
 
     val podId = checkNotNull(owned.pod.id)
     assertEquals(emptySet(), podGrantsDao.fetchGrantStrings(podId, MINTED_CLIENT_ID, listOf(owned.webId)))

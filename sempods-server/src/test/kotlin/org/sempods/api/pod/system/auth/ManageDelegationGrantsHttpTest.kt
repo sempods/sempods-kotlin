@@ -316,6 +316,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(tool.clientId) }
 
     assertEquals(403, refused.status, "its family#read lies within family#manage, its authority manages the whole pod")
+    assertTrue("only manage on every context ends the authority" in refused.bodyExcerpt, refused.bodyExcerpt)
     assertEquals(200, serviceClients(owned, manager.accessToken).statusCode, "and stands")
     assertTrue(everything.revokeApp(tool.clientId))
     assertEquals(401, serviceClients(owned, manager.accessToken).statusCode)

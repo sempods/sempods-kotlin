@@ -146,10 +146,12 @@ class SempodsPodGrants(
    * revoke within the token's reach, or a pod without this route, which still lists the app in
    * [holders].
    *
-   * The token's `manage` must reach every grant the app holds, and every context if it holds an
-   * authority to manage the pod: in practice `manage` on every context, since the refresh tokens
-   * belong to no context. A token reaching some of that but not all is refused with a
-   * [SempodsStatusException] carrying `403`, and [withdrawApp] on each context withdraws it instead.
+   * The token's `manage` must reach every grant the app holds. Refresh tokens and a feature scope
+   * such as `public-read` belong to no context and end with those grants. An app holding an authority
+   * to manage the pod, or nothing anchored at a context, takes `manage` on every context. A token
+   * reaching some of that but not all is refused with a [SempodsStatusException] carrying `403`:
+   * [withdrawApp] on each context within its reach withdraws the grants there, and only `manage` on
+   * every context ends the authority.
    */
   @Throws(IOException::class)
   fun revokeApp(clientId: String): Boolean = deleted(APPS, segment(clientId, "client ID"))

@@ -256,7 +256,8 @@ class PodGrantManagementRoutes @Inject internal constructor(
       PodGrantManagementDenial.NO_MANAGE -> "this caller manages no context on this pod"
       PodGrantManagementDenial.OUT_OF_REACH -> "no manage grant of this caller reaches this context"
       PodGrantManagementDenial.NOT_EVERY_GRANT ->
-        "the manage grants of this caller do not reach every grant this app holds; withdraw it on each context instead"
+        "the manage grants of this caller do not reach every grant this app holds, or its authority to manage " +
+          "the pod; withdraw its grants on each context instead, and only manage on every context ends the authority"
       PodGrantManagementDenial.SERVICE_SETS_NONE ->
         "a service's manage grant lists and withdraws grants; it sets no person's"
     }
@@ -272,6 +273,8 @@ class PodGrantManagementRoutes @Inject internal constructor(
     PodGrantManagementRefusal.OWNER -> error(400, "this WebID owns the pod, which holds every permission on it already")
     PodGrantManagementRefusal.NAMESPACE -> error(400, "the context namespace takes manage alone: manage on every context")
     PodGrantManagementRefusal.NOT_HELD -> error(404, "this holder holds no grant reaching this context")
+    PodGrantManagementRefusal.APP_NOT_HELD -> error(404, "this app holds nothing for this holder within this caller's reach")
+    PodGrantManagementRefusal.OWNERS_APP -> error(404, "this WebID names the owner, whose apps are revoked under apps, not people")
     PodGrantManagementRefusal.INHERITED -> Response.status(409)
       .entity(linkedMapOf(
         "error_description" to "this grant reaches the context from an ancestor's subtree grant; withdraw it there",
