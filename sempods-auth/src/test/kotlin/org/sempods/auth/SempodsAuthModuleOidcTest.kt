@@ -16,12 +16,7 @@ import kotlin.test.assertTrue
  */
 class SempodsAuthModuleOidcTest {
 
-  private val baseConfig = SempodsAuthConfig(
-    port = 8091,
-    mongoUrl = "mongodb://localhost:27018",
-    mongoDbName = "sempods-auth-test",
-    idBaseUrl = "https://id.example.invalid",
-  )
+  private val baseConfig = SempodsAuthIntegrationTest.testConfig.copy(idBaseUrl = "https://id.example.invalid")
 
   private val googleCredentials = SempodsAuthConfig.GoogleCredentials(
     clientId = "test-client-id",

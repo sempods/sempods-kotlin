@@ -581,7 +581,7 @@ subprojects {
     // `docs/testing.md` §"Stubbing an external API".
     systemProperty("mockserver.localBoundIP", "127.0.0.1")
 
-    // Shared infrastructure, one namespace per module.
+    // Shared infrastructure, one namespace per module and per build.
     //
     // Every suite reaches the same MongoDB on 27018 and the same connector ports, because
     // `SempodsModule.config` and friends all fall back to the same development defaults. Serially
@@ -589,22 +589,30 @@ subprojects {
     // suite that walks a collection then spends its time reading other runs' leftovers.
     // Concurrently it would also be wrong — two module suites would race for database and port.
     //
+    // `-PtestPortBase=` is the build's slot on the machine: it names the databases and moves the
+    // ports, so two builds on different slots share neither. The rule, and why no build drops its
+    // databases: `docs/testing.md` §"Running in parallel".
+    val testPortBase = (findProperty("testPortBase") as String?)?.toInt() ?: 19000
+
+    // `test-19000-sempods-server`, `test-19000-sempods-server-testCore`. The slot comes first, so
+    // one build's databases sort together.
+    //
     // `environment(..)` rather than `systemProperty(..)`: `Env.get` resolves the environment
     // before system properties, so a suite that mutates properties (`EnvTest`,
     // `SempodsMediaModuleTest`) cannot shadow these.
     environment(
       "MONGODB_DB_NAME",
-      "test-" + project.path.removePrefix(":").replace(':', '-') + if (name == "test") "" else "-$name",
+      "test-$testPortBase-" + project.path.removePrefix(":").replace(':', '-') +
+        if (name == "test") "" else "-$name",
     )
 
     // Connector ports, one range per module. Fixed rather than picked from an ephemeral socket:
     // `SempodsModule.config` is a companion `by lazy` value read at class initialization, so the
     // port has to exist before any of our code runs. A deterministic value also keeps a failure
-    // reproducible. `-PtestPortBase=` moves the range when two builds share a machine.
+    // reproducible.
     //
     // 8090 — the development default — is deliberately not in the table: a locally running dev
     // server does not collide with a test run.
-    val testPortBase = (findProperty("testPortBase") as String?)?.toInt() ?: 19000
     when (project.path) {
       ":sempods-server" -> {
         // `testCore` is a JVM of its own beside `test`, so a port of its own.
