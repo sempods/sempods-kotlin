@@ -1,5 +1,5 @@
 [versions]
-awsSdk = "2.59.16"
+awsSdk = "2.60.0"
 coroutines = "1.11.0"
 jackson3 = "3.3.0"
 jersey = "4.0.3"
