@@ -16,7 +16,9 @@ import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
+import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.mongo.persist.podId
 import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.oauth.PodTokenIssuer
 import org.junit.jupiter.api.Test
@@ -49,6 +51,9 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var podGrantsFacade: PodGrantsFacade
+
+  @Inject
+  private lateinit var podDao: PodDao
 
   private val noteName = "Written through a delegated token"
 
@@ -308,6 +313,27 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a former owner's consent to one app leaves their delegation to another`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val (consented, other) = newApp(owned) to newApp(owned)
+    connect(owned, consented, setOf("$notes#read"))
+    val others = connect(owned, other, setOf("$notes#read"))
+    podDao.setOwner(checkNotNull(owned.pod.id), webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email))
+
+    // Nothing backs either delegation now. The consent re-checks the app it is given to alone.
+    val page = ConsentPage.of(flow.authorize(owned.pod, consented, owned.cookie))
+    val again = flow.submit(page, owned.cookie, scopes = setOf(PUBLIC_READ_SCOPE))
+    assertEquals(303, again.statusCode, again.responseBody)
+    assertEquals(200, flow.exchangeCode(owned.pod, consented, flow.codeFrom(again)).statusCode)
+
+    val podId = owned.pod.podId()
+    assertEquals(setOf(PUBLIC_READ_SCOPE), podGrantsFacade.appGrants(podId, consented.clientId, listOf(owned.webId)))
+    assertEquals(setOf("$notes#read"), podGrantsFacade.appGrants(podId, other.clientId, listOf(owned.webId)))
+    assertEquals(200, flow.refresh(owned.pod, other, others.refreshToken).statusCode, "the other app keeps its refresh tokens")
+  }
+
+  @Test
   fun `a did-web app is authorized silently after its consent, and a dyn app is not`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -445,6 +471,10 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   private fun podBase(pod: PodDbo) = "${SempodsModule.config.apiBaseUrl}${pod.name}"
 
   private fun rows(context: String) = listOf("read", "read**", "write", "write**", "manage").mapTo(mutableSetOf()) { "$context#$it" }
+
+  /** An app of its own: the pod answers a registration it holds already with the same client. */
+  private fun newApp(owned: Owned): DelegatedAccessFlow.App =
+    flow.register(owned.pod, redirectUri = "http://localhost:5173/callback/${randomId()}")
 
   /** Renders the dialog, ticks [scopes], submits and redeems the code. */
   private fun connect(owned: Owned, app: DelegatedAccessFlow.App, scopes: Set<String>, durable: Boolean = false): Tokens {

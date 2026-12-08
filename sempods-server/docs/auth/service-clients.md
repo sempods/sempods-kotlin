@@ -329,7 +329,9 @@ A withdrawal holds on the holder's next request. Withdrawing a person's grants o
 narrows their delegations on that context and every context below it to what they still hold: an
 app keeps no more than its person. A person who holds no grant reaching the context can still be
 listed with delegations there, such as a former owner. Withdrawing them narrows those delegations
-the same way; one reaching the context from an ancestor answers `409` like a grant.
+the same way; one reaching the context from an ancestor answers `409` like a grant. Their own
+consent to one app changes that app's delegations alone, so their delegations to other apps stay
+listed until they are withdrawn here.
 Sending a withdrawal again finishes one that was interrupted. An app left holding nothing loses its
 refresh tokens.
 

@@ -534,19 +534,24 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     // The race the post-write re-check exists for: a caller intersects against the user level,
     // an owner-level revocation completes before the app row is written — so the revocation's own
     // cascade finds nothing to sweep — and the caller then persists its now-stale intersection.
-    // This is that state: no owner-level grant, a caller still asking for one.
+    // The check keeps to the app consented to, and still ends it.
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()
     val ctx = contextUri(pod.name, "reports")
     createContext(pod, "reports")
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$ctx#read"), grantedBy = null)
+    val chosen = podGrantsFacade.delegatable(pod.hosted, podGrantsFacade.resolveUserGrants(pod.hosted, listOf(webId)), listOf("$ctx#read"))
 
+    val revoked = podGrantsFacade.revokeAllWebIdGrants(pod.hosted, webId)
     val persisted = podGrantsFacade.replaceGrants(
       pod = pod.hosted,
       recipient = GrantRecipient.Delegation(clientId = testClientId, webId = webId, aliases = listOf(webId)),
-      selection = setOf("$ctx#read"),
+      selection = chosen,
       grantedBy = webId,
     ).granted
 
+    assertEquals(setOf("$ctx#read"), chosen, "the consent read the grant before the revocation")
+    assertEquals(0L, revoked.deletedAppGrants, "the revocation's own cascade found nothing to sweep")
     assertEquals(emptySet(), persisted, "an unbacked grant must not survive the write")
     assertEquals(emptySet(), appGrants(pod, webId))
   }
