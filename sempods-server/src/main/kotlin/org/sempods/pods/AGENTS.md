@@ -32,7 +32,7 @@ Endpoint  (or, over HTTP, sempods-client)
 
 ## Method groups in PodFacade
 
-- **Resource operations** — `getResource`, `getResourceInContext`, `deleteFromContext`, `removeContext`
+- **Resource operations** — `getResource`, `deleteFromContext`, `removeContext`
 - **Endpoint-facing** — `patchResource` (context-scoped merge-patch), `loadResourceStatementsInContext`
 - **Slot operations** — the LOD-CRUD System layer (`getSlot`, `replaceSlot`, `addSlotValue`, …)
 

@@ -73,18 +73,31 @@ internal abstract class ConnectionGraphStore : PodGraphStore {
 
   override fun commit(change: GraphChange): CommitReceipt = withConnection { conn ->
     conn.begin(IsolationLevels.SNAPSHOT)
-    try {
+    val (receipt, afterCommit) = try {
       val receipt = apply(conn, change)
-      if (receipt.changed) conn.commit() else conn.rollback()
-      receipt
+      if (!receipt.changed) {
+        conn.rollback()
+        return@withConnection receipt
+      }
+      receipt to beforeCommit(conn, receipt)
     } catch (e: Exception) {
       if (conn.isActive) conn.rollback()
       throw e
     }
+    conn.commit()
+    afterCommit()
+    receipt
   }
 
+  /**
+   * Runs in the transaction of a [commit] that changed the store, before it commits, so a failure
+   * here rolls the change back. What it answers runs after the commit, on the same connection.
+   * Nothing, by default.
+   */
+  protected open fun beforeCommit(conn: RepositoryConnection, receipt: CommitReceipt): () -> Unit = {}
+
   /** Applies [change] inside [conn]'s open transaction and answers what it changed. */
-  protected fun apply(conn: RepositoryConnection, change: GraphChange): CommitReceipt = when (change) {
+  private fun apply(conn: RepositoryConnection, change: GraphChange): CommitReceipt = when (change) {
     is GraphChange.Delta -> {
       val removed = change.removed.filterTo(LinkedHashModel()) { conn.holds(it) }
       val added = change.added.filterNotTo(LinkedHashModel()) { conn.holds(it) }

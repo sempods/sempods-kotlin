@@ -18,8 +18,8 @@ import kotlin.test.assertTrue
 
 /**
  * What the store does with a resource's statements in one context: `patchResource` replaces them
- * while the resource's other contexts survive, `getResourceInContext` projects back onto one
- * context, and an empty replacement removes the resource from its context alone.
+ * while the resource's other contexts survive, `getResource` of one context projects back onto it,
+ * and an empty replacement removes the resource from its context alone.
  *
  * On [org.sempods.pods.PodFacade] rather than over HTTP, deliberately. These are assertions about
  * storage, and the transport is narrower than the store: it accepts only contexts registered inside
@@ -43,8 +43,8 @@ class PodFacadeResourceTest : SempodsIntegrationTest() {
 
     assertTrue(podFacade.patchResource(pod = pod, resourceUri = subject, contextUri = emptied, replacementModel = LinkedHashModel()))
 
-    assertNull(podFacade.getResourceInContext(pod, subject, emptied))
-    assertNotNull(podFacade.getResourceInContext(pod, subject, kept))
+    assertNull(podFacade.getResource(pod, subject, listOf(emptied)))
+    assertNotNull(podFacade.getResource(pod, subject, listOf(kept)))
 
     assertTrue(podFacade.patchResource(pod = pod, resourceUri = subject, contextUri = kept, replacementModel = LinkedHashModel()))
 
@@ -80,14 +80,14 @@ class PodFacadeResourceTest : SempodsIntegrationTest() {
       ),
     )
 
-    val inTarget = assertNotNull(podFacade.getResourceInContext(pod, subject, target))
+    val inTarget = assertNotNull(podFacade.getResource(pod, subject, listOf(target)))
     assertEquals(
       setOf(replacedName),
       inTarget.names(subject.toIri()),
       "the old value of the patched context is gone rather than doubled",
     )
 
-    val inUntouched = assertNotNull(podFacade.getResourceInContext(pod, subject, untouched))
+    val inUntouched = assertNotNull(podFacade.getResource(pod, subject, listOf(untouched)))
     assertEquals(
       setOf(nameInUntouched),
       inUntouched.names(subject.toIri()),

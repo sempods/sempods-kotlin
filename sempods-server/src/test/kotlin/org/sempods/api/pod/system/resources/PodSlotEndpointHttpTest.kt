@@ -468,7 +468,7 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(setOf(Values.iri(ctxA.toString())), commit.receipt.added.contexts() + commit.receipt.removed.contexts())
     assertEquals(
       setOf(Values.iri(carol)),
-      assertNotNull(podFacade.getResourceInContext(ref, URI(bob), ctxB)).objects(),
+      assertNotNull(podFacade.getResource(ref, URI(bob), listOf(ctxB))).objects(),
       "context B holds what it held",
     )
   }

@@ -87,7 +87,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
 
     val requestedContexts = resolveReadContexts(pod, contextParams)
     val slotModel = podSlotWriteService.getSlot(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       requestedContexts = requestedContexts,
@@ -129,7 +128,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val tag = podSlotWriteService.replaceSlot(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -161,7 +159,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val result = podSlotWriteService.addSlotValue(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -221,7 +218,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val (cleared, clearedTag) = podSlotWriteService.clearSlot(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -271,7 +267,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val (removed, tag) = podSlotWriteService.removeSlotEdge(
-      pod = pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contextUri = contextUri,
@@ -440,7 +435,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     val outcome = podResourceWriteService.putResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       contentTypeHeader = contentTypeHeader,
@@ -482,7 +476,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     podResourceWriteService.mergePatchResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       body = body,
@@ -507,7 +500,6 @@ class PodSystemResourcesEndpoint @Inject constructor(
     val contextUri = resolveSingleWriteContext(pod, contextParams)
 
     podResourceWriteService.deleteResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       credentials = credentials,

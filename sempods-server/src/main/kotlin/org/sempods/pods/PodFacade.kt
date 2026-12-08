@@ -76,14 +76,14 @@ class PodFacade @Inject constructor(
    * not, so a statement stored before a rule can always be removed.
    */
   private fun write(pod: PodRef, subject: IRI, context: IRI, current: Model, target: Model): Boolean {
-    val delta = GraphChange.Delta(
-      context = context,
-      added = target.filterNot { current.contains(it.subject, it.predicate, it.`object`, context) },
-      removed = current.filterNot { target.contains(it.subject, it.predicate, it.`object`, context) },
-    )
+    val delta = netDelta(context, current = current, target = target)
     ResourceBoundary.requireWithinBoundary(subject, delta.added)
-    if (delta.isEmpty()) return false
-    val changed = store(pod).commit(delta).changed
+    return !delta.isEmpty() && commit(pod, delta)
+  }
+
+  /** Commits [change] to [pod]'s store and moves the pod's `lastModifiedAt` when the store changed. */
+  private fun commit(pod: PodRef, change: GraphChange): Boolean {
+    val changed = store(pod).commit(change).changed
     if (changed) {
       podDao.updateLastModifiedAt(pod.name)
     }
@@ -107,9 +107,6 @@ class PodFacade @Inject constructor(
     contexts.isEmpty() -> null
     else -> GraphScope.Contexts(contexts.map { it.toIri() })
   }
-
-  internal fun getResourceInContext(pod: PodRef, resourceUri: URI, contextUri: URI): Model? =
-    resourceIn(pod, resourceUri.toIri(), contextUri.toIri()).takeUnless { it.isEmpty() }
 
   /** [subject]'s statements in [context]; empty when it has none there. */
   private fun resourceIn(pod: PodRef, subject: IRI, context: IRI): Model =
@@ -171,15 +168,12 @@ class PodFacade @Inject constructor(
     if (mediaUnassigned > 0) {
       logger.info { "Removed context $context from $mediaUnassigned media assignment(s) of pod $podName" }
     }
-    val resourcesChanged = writeBlock(pod) { store(pod).commit(GraphChange.DropContext(context.toIri())).changed }
+    writeBlock(pod) { commit(pod, GraphChange.DropContext(context.toIri())) }
     podContextsDao.delete(podId = podId, contextUri = contextUri)
     // Again once the registry row is gone: a grant write writes, then asks the registry
     // (`PodGrantsFacade.replaceGrants`), so one of the two sees the other.
     podGrantsFacade.revokeAnchoredAfterRemoval(podDbo.toHostedPod(sempodsUriBuilder), contextUri)
 
-    if (resourcesChanged) {
-      podDao.updateLastModifiedAt(podName)
-    }
     // TODO: the data side of this removal is evented via the change dispatch (stripped statements
     //   arrive as `removed` with their graph), but the context lifecycle itself is not: the registry
     //   delete above plus the grant/service-client revocations, and likewise
@@ -449,9 +443,6 @@ class PodFacade @Inject constructor(
     val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
     val current = slotIn(pod, subject, predicate, context)
-    if (current.contains(subject, predicate, value, context)) {
-      return@writeBlock SlotAddOutcome.ALREADY_PRESENT
-    }
     val target = LinkedHashModel(current).apply { add(subject, predicate, value, context) }
     if (write(pod, subject, context, current = current, target = target)) SlotAddOutcome.CREATED else SlotAddOutcome.ALREADY_PRESENT
   }
@@ -475,9 +466,6 @@ class PodFacade @Inject constructor(
     val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
     val current = slotIn(pod, subject, predicate, context)
-    if (!current.contains(subject, predicate, targetIri, context)) {
-      return@writeBlock false
-    }
     val target = LinkedHashModel(current).apply { remove(subject, predicate, targetIri, context) }
     write(pod, subject, context, current = current, target = target)
   }
@@ -505,3 +493,14 @@ class PodFacade @Inject constructor(
     private val values = SimpleValueFactory.getInstance()
   }
 }
+
+/**
+ * The net [GraphChange.Delta] that turns [current] into [target], both statements of [context]: what
+ * [target] holds and [current] does not is added, what [current] holds and [target] does not is
+ * removed.
+ */
+internal fun netDelta(context: IRI, current: Model, target: Model): GraphChange.Delta = GraphChange.Delta(
+  context = context,
+  added = target.filterNot { current.contains(it.subject, it.predicate, it.`object`, context) },
+  removed = current.filterNot { target.contains(it.subject, it.predicate, it.`object`, context) },
+)

@@ -849,7 +849,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
 
     assertEquals(204, patch(pod.name, token, eventUri, writeContextUri, """{"@type":null,"https://schema.org/name":null}""").status)
 
-    assertNull(podFacade.getResourceInContext(sempodsTestFactory.ref(pod), eventUri, writeContextUri))
+    assertNull(podFacade.getResource(sempodsTestFactory.ref(pod), eventUri, listOf(writeContextUri)))
   }
 
   @Test

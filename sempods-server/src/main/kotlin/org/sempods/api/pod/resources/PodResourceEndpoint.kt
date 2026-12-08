@@ -61,7 +61,6 @@ class PodResourceEndpoint @Inject constructor(
     val contextUri = podContextWriteAuthorizer.resolveSingleWriteContextOrThrow(pod, contextParams)
 
     val outcome = podResourceWriteService.putResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       contentTypeHeader = contentTypeHeader,
@@ -100,7 +99,6 @@ class PodResourceEndpoint @Inject constructor(
     val contextUri = podContextWriteAuthorizer.resolveSingleWriteContextOrThrow(pod, contextParams)
 
     podResourceWriteService.mergePatchResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       body = body,
@@ -126,7 +124,6 @@ class PodResourceEndpoint @Inject constructor(
     val contextUri = podContextWriteAuthorizer.resolveSingleWriteContextOrThrow(pod, contextParams)
 
     podResourceWriteService.deleteResource(
-      pod = pod,
       resourceUri = resourceUri,
       contextUri = contextUri,
       credentials = credentials,

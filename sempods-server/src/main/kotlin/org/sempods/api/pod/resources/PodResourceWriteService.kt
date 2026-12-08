@@ -8,7 +8,6 @@ import org.sempods.api.pod.errors.PodResourceErrors
 import org.sempods.pods.IriSyntax
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
-import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.rdf.RdfWriterUtil
 import org.sempods.rdf.toIri
 import jakarta.ws.rs.WebApplicationException
@@ -66,7 +65,6 @@ class PodResourceWriteService @Inject constructor(
    * the body that is not an absolute RFC 3987 IRI ([IriSyntax]); the endpoints check [resourceUri].
    */
   fun putResource(
-    pod: String,
     resourceUri: URI,
     contextUri: URI,
     contentTypeHeader: String?,
@@ -121,7 +119,6 @@ class PodResourceWriteService @Inject constructor(
    * in the body [IriSyntax] rejects is `400` as for [putResource].
    */
   fun mergePatchResource(
-    pod: String,
     resourceUri: URI,
     contextUri: URI,
     body: String,
@@ -189,7 +186,6 @@ class PodResourceWriteService @Inject constructor(
    * the resource does not exist in that context, whatever [conditions] say.
    */
   fun deleteResource(
-    pod: String,
     resourceUri: URI,
     contextUri: URI,
     credentials: SempodsCredentials,

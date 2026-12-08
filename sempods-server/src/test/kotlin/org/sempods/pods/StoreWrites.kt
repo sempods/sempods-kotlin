@@ -25,15 +25,12 @@ internal fun PodGraphStore.writeResource(uri: URI, model: Model): Boolean {
   val current = resource(subject, GraphScope.AllContexts)
   val contexts = (current.contexts() + model.contexts()).filterIsInstance<IRI>().toSet()
   return contexts.map { context ->
-    val now = current.filter(subject, null, null, context)
-    val target = model.filter(subject, null, null, context)
-    commit(
-      GraphChange.Delta(
-        context = context,
-        added = target.filterNot { now.contains(it.subject, it.predicate, it.`object`, context) },
-        removed = now.filterNot { target.contains(it.subject, it.predicate, it.`object`, context) },
-      ),
-    ).changed
+    val delta = netDelta(
+      context,
+      current = current.filter(subject, null, null, context),
+      target = model.filter(subject, null, null, context),
+    )
+    commit(delta).changed
   }.any { it }
 }
 

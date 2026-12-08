@@ -58,9 +58,10 @@ lock:
 1. **Apply net.** A `Delta` removes the statements of `removed` the store holds and adds those of
    `added` it does not hold yet. A `DropContext` reads the context's statements, then clears it. What
    actually changed is the `CommitReceipt`. An empty receipt rolls back and dispatches nothing.
-2. **Build the `PodChangeSet`** from the receipt (post-commit): blank nodes are forbidden, so every
+2. **Build the `PodChangeSet`** from the receipt, in the transaction before it commits, so a failure
+   here rolls the change back: blank nodes are forbidden, so every
    statement's subject IS the owning resource IRI — affected resources and per-resource partitioning
-   are a direct group-by subject. Per resource the post-image is read from the store and the
+   are a direct group-by subject. Per resource the post-image is read in the transaction and the
    operation (`CREATED` / `UPDATED` / `DELETED`) is derived from post-image and receipt (pre-image =
    `after − added + removed`). The full post-image is carried in the event so a sink can persist it
    without a store connection.

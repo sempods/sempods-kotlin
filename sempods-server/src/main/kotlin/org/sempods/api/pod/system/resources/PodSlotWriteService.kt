@@ -8,7 +8,6 @@ import org.sempods.api.pod.resources.RepresentationTags
 import org.sempods.api.pod.resources.WriteConditions
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
-import org.sempods.pods.mongo.persist.PodDbo
 import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
@@ -66,7 +65,6 @@ class PodSlotWriteService @Inject constructor(
    * visible — the endpoint translates an empty result to `404 Not Found`.
    */
   fun getSlot(
-    pod: String,
     subjectUri: URI,
     predicateUri: URI,
     requestedContexts: Collection<URI>?,
@@ -77,9 +75,6 @@ class PodSlotWriteService @Inject constructor(
       requestedContexts == null -> readable
       readable == null -> requestedContexts
       else -> requestedContexts.intersect(readable)
-    }
-    if (effectiveContexts != null && effectiveContexts.isEmpty()) {
-      return org.eclipse.rdf4j.model.impl.LinkedHashModel()
     }
     return podFacade.getSlot(
       pod = credentials.pod,
@@ -98,7 +93,6 @@ class PodSlotWriteService @Inject constructor(
     RepresentationTags.slot(slotInContext(pod, subjectUri, predicateUri, contextUri), subjectUri, predicateUri, contextUri, false)
 
   fun replaceSlot(
-    pod: String,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
@@ -122,7 +116,6 @@ class PodSlotWriteService @Inject constructor(
   }
 
   fun addSlotValue(
-    pod: String,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
@@ -158,7 +151,6 @@ class PodSlotWriteService @Inject constructor(
    * `already_absent` when they hold and `412` when they do not.
    */
   fun removeSlotEdge(
-    pod: String,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
@@ -188,7 +180,6 @@ class PodSlotWriteService @Inject constructor(
    * for audit / MCP outcome reporting, not success/failure.
    */
   fun clearSlot(
-    pod: String,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,

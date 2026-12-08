@@ -52,32 +52,21 @@ internal class InMemoryPodRepository(
   override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
     rdfRepository.connection.use(block)
 
-  /**
-   * Applies [change] in a SNAPSHOT transaction and — if anything actually changed — builds a
-   * [PodChangeSet] from the receipt in it, commits, and dispatches the change set. Whatever fails
-   * before the commit rolls the transaction back. A failure of the critical listener undoes the
-   * store change with the receipt as an undo log and fails the commit.
-   */
-  override fun commit(change: GraphChange): CommitReceipt = writeLock.withLock {
-    rdfRepository.connection.use { conn ->
-      conn.begin(IsolationLevels.SNAPSHOT)
-      val (receipt, changeSet) = try {
-        val receipt = apply(conn, change)
-        if (!receipt.changed) {
-          conn.rollback()
-          return@withLock receipt
-        }
-        receipt to buildChangeSet(conn, receipt.added, receipt.removed)
-      } catch (e: Exception) {
-        if (conn.isActive) conn.rollback()
-        throw e
-      }
-      conn.commit()
+  /** The base class's commit, one at a time ([writeLock]) so a compensation undoes its own commit alone. */
+  override fun commit(change: GraphChange): CommitReceipt = writeLock.withLock { super.commit(change) }
 
-      // Listeners run synchronously post-commit. The compensating rollback below only undoes
-      // the store, so it is sound exactly because the dispatcher enforces at most one CRITICAL
-      // listener (whose failure propagates here) and swallows BEST_EFFORT failures. A second
-      // critical sink would reintroduce a multi-sink saga — see PodChangeDispatcher.
+  /**
+   * Builds the [PodChangeSet] from the receipt in the open transaction, and dispatches it once the
+   * transaction committed. A failure of the critical listener undoes the store change with the
+   * receipt as an undo log and fails the commit.
+   */
+  override fun beforeCommit(conn: RepositoryConnection, receipt: CommitReceipt): () -> Unit {
+    val changeSet = buildChangeSet(conn, receipt.added, receipt.removed)
+    // Listeners run synchronously post-commit. The compensating rollback below only undoes
+    // the store, so it is sound exactly because the dispatcher enforces at most one CRITICAL
+    // listener (whose failure propagates here) and swallows BEST_EFFORT failures. A second
+    // critical sink would reintroduce a multi-sink saga — see PodChangeDispatcher.
+    return {
       try {
         podChangeDispatcher.dispatch(changeSet)
       } catch (e: Exception) {
@@ -86,7 +75,6 @@ internal class InMemoryPodRepository(
           "Pod change listener failed for pod '$podName'; store change rolled back", e,
         )
       }
-      receipt
     }
   }
 

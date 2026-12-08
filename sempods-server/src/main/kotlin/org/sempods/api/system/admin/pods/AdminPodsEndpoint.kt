@@ -190,20 +190,18 @@ class AdminPodsEndpoint @Inject internal constructor(
       // Unique index on the pod name — a concurrent create won the race. The post-condition the
       // caller asked for holds either way, so this stays idempotent rather than surfacing a 500.
       // Only for that case: another write failure reported as `alreadyExists` would tell the
-      // caller a pod is there when none is.
-      val lostRace = e is MongoWriteException && e.isDuplicateKey()
+      // caller a pod is there when none is. The store is the winner's.
+      if (e is MongoWriteException && e.isDuplicateKey()) {
+        if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
+        return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
+      }
       // Any other failure may have come after the row was written, a lost acknowledgement say.
       // Where that cannot be ruled out, nothing goes.
-      val rowAbsent = lostRace || runCatching { podDao.fetchById(podId) == null }.getOrDefault(false)
-      if (rowAbsent) {
+      if (runCatching { podDao.fetchById(podId) == null }.getOrDefault(false)) {
         if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
-        if (!lostRace) podGraphStores.drop(hosted.ref)
+        podGraphStores.drop(hosted.ref)
       }
-      when {
-        lostRace -> return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
-        e is IllegalArgumentException -> throw badRequest(e.message ?: "invalid pod")
-        else -> throw e
-      }
+      throw if (e is IllegalArgumentException) badRequest(e.message ?: "invalid pod") else e
     }
 
     logger.info { "Admin '$adminClientId' created pod '$pod' for owner '$ownerWebId'" }

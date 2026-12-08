@@ -39,9 +39,7 @@ class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
    */
   fun answerWith(repository: Repository) {
     answerWith(object : PodGraphStores {
-      override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore() {
-        override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-      }
+      override fun forPod(pod: PodRef): PodGraphStore = storeOver(repository)
       override fun create(pod: PodRef) = Unit
       override fun drop(pod: PodRef) = Unit
     })
@@ -57,4 +55,12 @@ class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
   override fun create(pod: PodRef) = answer.create(pod)
 
   override fun drop(pod: PodRef) = answer.drop(pod)
+
+  companion object {
+
+    /** A store that reads and commits in [repository], which holds one pod. */
+    fun storeOver(repository: Repository): PodGraphStore = object : ConnectionGraphStore() {
+      override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
+    }
+  }
 }

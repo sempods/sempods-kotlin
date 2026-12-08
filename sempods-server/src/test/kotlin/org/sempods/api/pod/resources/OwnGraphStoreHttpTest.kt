@@ -6,7 +6,6 @@ import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.util.Values
-import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
@@ -20,7 +19,7 @@ import org.sempods.client.SempodsWriteOptions
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.mongo.persist.PodDbo
-import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.PodGraphStoresTestImpl
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
@@ -107,9 +106,7 @@ class OwnGraphStoreHttpTest : SempodsIntegrationTest() {
   }
 
   /** A store over [own], which holds one pod at a time here. */
-  private val ownStore: PodGraphStore = object : ConnectionGraphStore() {
-    override fun <T> withConnection(block: (RepositoryConnection) -> T): T = own.connection.use(block)
-  }
+  private val ownStore: PodGraphStore = PodGraphStoresTestImpl.storeOver(own)
 
   private fun writableContext(pod: PodDbo): Pair<URI, String> {
     val context = URI("${SempodsModule.config.apiBaseUrl}${pod.name}/notes")
