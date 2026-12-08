@@ -18,7 +18,7 @@ import kotlin.test.assertEquals
  * pod-immanent MCP sparql tools (`context_iri`) are two transports over the SAME downscope. They
  * are meant to resolve a requested context identically — both route through
  * [org.sempods.api.pod.resources.PodResourceReadService.resolveVisibleContexts] +
- * [org.sempods.query.SparqlSandbox.buildDataset]. `tools.md` states "the two surfaces resolve
+ * [org.sempods.query.SparqlSandbox.scope]. `tools.md` states "the two surfaces resolve
  * context_iri identically"; this test enforces that as code, so a future change to one path that
  * does not touch the shared resolver is caught.
  *

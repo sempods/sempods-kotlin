@@ -11,7 +11,7 @@ import java.net.URI
  *   sempods are decentralized Linked Open Data: a pod is itself a resource, identified by (and
  *   dereferenceable at) this URI, not by a server-local name. Adapters (including future
  *   standalone-pod libraries and external index engines) key on this. The SPARQL engines reach
- *   the pod's store through [org.sempods.query.spi.PodConnections] with [SempodsCredentials.pod].
+ *   the pod's store through [org.sempods.pods.store.spi.PodGraphStores] with [SempodsCredentials.pod].
  * @property credentials the authorized caller for this request — carries the pod
  *   ([SempodsCredentials.pod]) and the bearer's effective scopes, and is the source of
  *   [visibleContexts].
@@ -50,10 +50,10 @@ class FindSandbox(
   /**
    * `true` when [effectiveScope] is a present-but-empty set — the caller requested a downscope (or
    * carries a ceiling) that resolved to no readable context, so the find MUST yield nothing. Engines
-   * MUST honor this with a fail-closed short-circuit **before** building a query: an RDF4J `Dataset`
-   * with no graphs is treated as "no restriction" (the whole store), not "match nothing", so handing
-   * an empty scope to the store would leak every context. `null` (genuinely unrestricted) is
-   * distinct and is *not* match-nothing.
+   * MUST honor this with a fail-closed short-circuit **before** building a query: a store has no
+   * scope that reads nothing ([org.sempods.pods.store.spi.GraphScope]), and an RDF4J `Dataset` with
+   * no graphs reads the whole store. `null` (genuinely unrestricted) is distinct and is *not*
+   * match-nothing.
    */
   fun matchesNothing(): Boolean = SparqlSandbox.matchesNothing(effectiveScope())
 }

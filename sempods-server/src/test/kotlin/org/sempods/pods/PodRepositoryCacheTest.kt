@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.statements
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.commons.tests.TestUtil.randomId
@@ -54,10 +55,9 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
 
     podRepositoryCache.invalidate(pod.name)
 
-    podRepositoryCache.get(pod.name)!!.withConnection { connection ->
-      assertFalse(connection.isEmpty)
-      assertEquals(1, connection.getStatements(null, Values.iri("https://schema.org/name"), null).count())
-    }
+    val statements = podRepositoryCache.get(pod.name)!!.statements()
+    assertFalse(statements.isEmpty())
+    assertEquals(1, statements.filter(null, Values.iri("https://schema.org/name"), null).size)
   }
 
   @Test
@@ -87,12 +87,10 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
 
     podRepositoryCache.invalidate(pod.name)
 
-    podRepositoryCache.get(pod.name)!!.withConnection { connection ->
-      val names = connection.getStatements(null, Values.iri("https://schema.org/name"), null)
-        .map { it.`object`.stringValue() }
-        .toList()
-      assertEquals(listOf("Updated Name"), names, "the backup row must have been replaced, not appended to")
-    }
+    val names = podRepositoryCache.get(pod.name)!!.statements()
+      .filter(null, Values.iri("https://schema.org/name"), null)
+      .map { it.`object`.stringValue() }
+    assertEquals(listOf("Updated Name"), names, "the backup row must have been replaced, not appended to")
   }
 
   @Test
@@ -107,9 +105,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
 
     podRepositoryCache.invalidate(pod.name)
 
-    podRepositoryCache.get(pod.name)!!.withConnection { connection ->
-      assertTrue(connection.isEmpty, "the backup row must have been deleted along with the resource")
-    }
+    assertTrue(podRepositoryCache.get(pod.name)!!.statements().isEmpty(), "the backup row must have been deleted along with the resource")
   }
 
   @Test
@@ -124,9 +120,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     // all. Nothing is missing here, and the count is what says so.
     val pod = sempodsTestFactory.newPod()
 
-    podRepositoryCache.get(pod.name)!!.withConnection { connection ->
-      assertTrue(connection.isEmpty)
-    }
+    assertTrue(podRepositoryCache.get(pod.name)!!.statements().isEmpty())
 
     assertEquals(0L, resourceRowCountOf(pod.name), "a fresh pod is at its baseline, not below it")
   }
@@ -149,9 +143,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     assertEquals(2L, backupDao.deleteByPod(podId), "the rows go without a delete ever reaching the sink")
 
     podRepositoryCache.invalidate(pod.name)
-    podRepositoryCache.get(pod.name)!!.withConnection { connection ->
-      assertTrue(connection.isEmpty, "the store comes back as empty as the collection is")
-    }
+    assertTrue(podRepositoryCache.get(pod.name)!!.statements().isEmpty(), "the store comes back as empty as the collection is")
 
     // Re-baselined to what the recovery actually loaded: the shortfall is reported once, and a pod
     // whose rows are restored through the write path afterwards does not go on reporting it.
@@ -182,9 +174,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     assertTrue(podDao.setResourceRowCount(podId, expected = 1L, count = 0L))
 
     podRepositoryCache.invalidate(pod.name)
-    podRepositoryCache.get(pod.name)!!.withConnection { connection ->
-      assertFalse(connection.isEmpty, "the row is there and is loaded — nothing is missing")
-    }
+    assertFalse(podRepositoryCache.get(pod.name)!!.statements().isEmpty(), "the row is there and is loaded — nothing is missing")
 
     assertEquals(0L, resourceRowCountOf(pod.name), "the recovery states the gap and writes nothing")
 

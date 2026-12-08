@@ -5,6 +5,7 @@ import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.changes.PodChangeSet
 import org.sempods.pods.changes.ResourceChange
 import org.sempods.pods.changes.SailChangeCapture
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.rdf.toIri
 import org.eclipse.rdf4j.common.transaction.IsolationLevels
 import org.eclipse.rdf4j.model.IRI
@@ -12,7 +13,6 @@ import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.util.Models
-import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepositoryConnection
@@ -34,86 +34,24 @@ import kotlin.concurrent.withLock
  * runs synchronously in the request, after the store commit; a failure of the *critical* listener
  * rolls the store change back and fails the request.
  *
- * Reads come from the **store**: `getResource`, `existsResource` and
- * `findReferencingResources` are served by `getStatements`/`hasStatement` over a read connection. Reads take no [writeLock] — the MemoryStore serves concurrent reads while
- * a write holds the lock (SNAPSHOT isolation), and a read sees a consistent snapshot.
+ * Reads come from the **store**, through [ConnectionGraphStore] over a read connection: the store holds
+ * this pod alone. Reads take no [writeLock] — the MemoryStore serves concurrent reads while a write
+ * holds the lock (SNAPSHOT isolation), and a read sees a consistent snapshot.
  */
 internal class InMemoryPodRepository(
   val podId: PodId,
   private val podName: String,
   private val rdfRepository: Repository,
   private val podChangeDispatcher: PodChangeDispatcher,
-) : PodRepository {
+) : ConnectionGraphStore(), PodRepository {
 
   /** Serializes writes (store mutation + sink + verification) per pod, and [exclusively]'s blocks. */
   private val writeLock = ReentrantLock()
 
   override fun <T> exclusively(block: () -> T): T = writeLock.withLock(block)
 
-  // -- reads (from the store) --
-
-  override fun getResource(uri: URI): Model? {
-    return withConnection { conn ->
-      val model = readResource(conn, uri.toIri())
-      if (model.isEmpty()) null else model
-    }
-  }
-
-  override fun getResource(uri: URI, context: URI): Model? {
-    return withConnection { conn ->
-      val model = LinkedHashModel()
-      conn.getStatements(uri.toIri(), null, null, false, context.toIri()).use { result -> result.forEach(model::add) }
-      if (model.isEmpty()) null else model
-    }
-  }
-
-  /**
-   * Existence, evaluated over the store with the semantics the MongoDB query had: the resource has at least
-   * one own-subject statement, AND (if [types] given) at least one matching `rdf:type`, AND (if
-   * [contexts] given) at least one statement in one of those contexts. An empty (non-null) [types]
-   * or [contexts] matches nothing, mirroring an empty `$in`.
-   */
-  override fun existsResource(uri: URI, types: Collection<URI>?, contexts: Collection<URI>?): Boolean {
-    val resourceIri = uri.toIri()
-    return withConnection { conn ->
-      if (!conn.hasStatement(resourceIri, null, null, false)) return@withConnection false
-      if (types != null && types.none { conn.hasStatement(resourceIri, RDF.TYPE, it.toIri(), false) }) {
-        return@withConnection false
-      }
-      if (contexts != null) {
-        if (contexts.isEmpty()) return@withConnection false
-        val contextIris = contexts.map { it.toIri() }.toTypedArray()
-        if (!conn.hasStatement(resourceIri, null, null, false, *contextIris)) return@withConnection false
-      }
-      true
-    }
-  }
-
-  /**
-   * Subjects of the non-`rdf:type` statements that point at [objectUri] within [context] — the
-   * reverse-edge lookup the former MongoDB `references` index served (which also excluded `rdf:type`).
-   */
-  override fun findReferencingResources(context: URI, objectUri: URI): Set<URI> {
-    val objectIri = objectUri.toIri()
-    val contextIri = context.toIri()
-    return withConnection { conn ->
-      val result = mutableSetOf<URI>()
-      conn.getStatements(null, null, objectIri, false, contextIri).use { result_ ->
-        result_.forEach { stmt ->
-          if (stmt.predicate != RDF.TYPE) {
-            (stmt.subject as? IRI)?.let { result.add(URI(it.stringValue())) }
-          }
-        }
-      }
-      result
-    }
-  }
-
-  override fun <T> withConnection(block: (RepositoryConnection) -> T): T {
-    rdfRepository.connection.use { conn ->
-      return block(conn)
-    }
-  }
+  override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
+    rdfRepository.connection.use(block)
 
   // -- writes (store mutation in a doWork block; the captured delta drives the change dispatch) --
 
@@ -199,11 +137,10 @@ internal class InMemoryPodRepository(
     writeLock.withLock {
       rdfRepository.connection.use { conn ->
         // Hang a change listener off the store connection for the duration of the transaction.
-        // TODO: this only captures writes that go through doWork. Once non-doWork write paths open
-        //   up (SPARQL UPDATE via withConnection, bulk loads), drive the change dispatch from this
-        //   capture for those too — they currently bypass it entirely, which also means neither the
-        //   backup rows nor the pod's `resourceRowCount` see them: the store diverges from both
-        //   while the two stay consistent with each other, so the recovery check cannot report it.
+        // TODO: this only captures writes that go through doWork. A write path outside it, such as
+        //   a bulk load, would have to drive the change dispatch from this capture too — otherwise
+        //   neither the backup rows nor the pod's `resourceRowCount` see it: the store diverges from
+        //   both while the two stay consistent with each other, so the recovery check cannot report it.
         val capture = SailChangeCapture()
         val sailConn = (conn as SailRepositoryConnection).sailConnection as NotifyingSailConnection
         sailConn.addConnectionListener(capture)

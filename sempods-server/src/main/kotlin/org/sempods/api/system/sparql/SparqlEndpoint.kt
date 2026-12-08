@@ -72,7 +72,7 @@ class SparqlEndpoint @Inject constructor(
       else podResourceReadService.resolveVisibleContexts(pod, credentials, nonBlank)
     }
     val matchesNothing = SparqlSandbox.matchesNothing(effectiveContexts)
-    val dataset = if (matchesNothing) null else SparqlSandbox.buildDataset(effectiveContexts)
+    val scope = if (matchesNothing) null else SparqlSandbox.scope(effectiveContexts)
 
     return when (validated.type) {
       SparqlQueryService.ReadQueryType.TUPLE -> {
@@ -87,9 +87,8 @@ class SparqlEndpoint @Inject constructor(
             .type("application/sparql-results+json")
             .build()
         }
-        val entity = StreamingOutput { out ->
-          sparqlQueryService.executeTuple(pod = credentials.pod, query = sparqlQuery, dataset = dataset, out = out)
-        }
+        val write = sparqlQueryService.tupleWriter(pod = credentials.pod, query = sparqlQuery, scope = checkNotNull(scope))
+        val entity = StreamingOutput { out -> write(out) }
         Response.ok(entity).type("application/sparql-results+json").build()
       }
 
@@ -105,7 +104,7 @@ class SparqlEndpoint @Inject constructor(
             .type("application/sparql-results+json")
             .build()
         }
-        val json = sparqlQueryService.executeBooleanAsJson(pod = credentials.pod, query = sparqlQuery, dataset = dataset)
+        val json = sparqlQueryService.executeBooleanAsJson(pod = credentials.pod, query = sparqlQuery, scope = checkNotNull(scope))
         val entity = StreamingOutput { out ->
           out.write(json.toByteArray(Charsets.UTF_8))
         }
@@ -123,7 +122,7 @@ class SparqlEndpoint @Inject constructor(
             .type(graphResult.contentType)
             .build()
         }
-        val entity = sparqlQueryService.graphSource(pod = credentials.pod, query = sparqlQuery, dataset = dataset)
+        val entity = sparqlQueryService.graphSource(pod = credentials.pod, query = sparqlQuery, scope = checkNotNull(scope))
           .toStreamingOutput(graphResult.rdfFormat)
         Response.ok(entity).type(graphResult.contentType).build()
       }

@@ -100,6 +100,8 @@ import org.sempods.mcp.core.ToolCatalog
 import org.sempods.mcp.core.ToolVariant
 import org.sempods.pods.PodFacade
 import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
+import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.changes.BackupSinkPodChangeListener
 import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.changes.PodChangeListener
@@ -122,8 +124,7 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDao
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceClientDao
 import org.sempods.query.SparqlQueryService
-import org.sempods.query.impls.mongo.MongoPodConnections
-import org.sempods.query.spi.PodConnections
+import org.sempods.query.impls.connections.PodConnectionsBindingCheck
 import org.sempods.retrieval.FindAdapter
 import org.sempods.retrieval.FindService
 import org.sempods.retrieval.impls.virtualthreads.VirtualThreadFindExecutor
@@ -190,8 +191,10 @@ class SempodsModule : BaseModule() {
     bind<RdfResourceBackupDao>().asSingleton()
     bind<SempodsFacade>().asSingleton()
     bind<SparqlQueryService>().asSingleton()
-    bind<MongoPodConnections>().asSingleton()
-    bind<PodConnections>().to(MongoPodConnections::class.java)
+    bind<InMemoryPodGraphStores>().asSingleton()
+    bind<PodGraphStores>().to(InMemoryPodGraphStores::class.java)
+    // Eager, so a deployment that still binds PodConnections over this store fails the boot.
+    bind<PodConnectionsBindingCheck>().asEagerSingleton()
     bind<PodRepositoryCache>().asSingleton()
     bind<PodFacade>().asSingleton()
 

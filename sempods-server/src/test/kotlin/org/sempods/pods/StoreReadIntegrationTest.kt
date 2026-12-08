@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.GraphScope
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.ontologies.Ontologies
@@ -17,8 +18,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Resource reads (`getResource`, `existsResource`, `findReferencingResources`) are served from the
- * in-memory store, not MongoDB.
+ * Resource reads (`resource`, `exists`, `referencing`) are served from the in-memory store, not
+ * MongoDB.
  */
 class StoreReadIntegrationTest : SempodsIntegrationTest() {
 
@@ -30,7 +31,7 @@ class StoreReadIntegrationTest : SempodsIntegrationTest() {
   private val knows = Values.iri("https://schema.org/knows")
 
   @Test
-  fun `getResource is served from the store`() {
+  fun `a resource read is served from the store`() {
     val pod = sempodsTestFactory.newPod()
     val resourceUri = URI("https://example.org/sr-${System.nanoTime()}")
     val resourceIri = resourceUri.toIri()
@@ -42,13 +43,12 @@ class StoreReadIntegrationTest : SempodsIntegrationTest() {
     }
     assertTrue(repo.putResource(resourceUri, model))
 
-    val read = repo.getResource(resourceUri)
-    assertNotNull(read, "getResource must read from the store")
-    assertTrue(Models.isomorphic(model, read))
+    val read = repo.resource(resourceIri, GraphScope.AllContexts)
+    assertTrue(Models.isomorphic(model, read), "the resource read must come from the store")
   }
 
   @Test
-  fun `getResource by context, existsResource and findReferencingResources query the store`() {
+  fun `a resource read in a context, exists and referencing query the store`() {
     val pod = sempodsTestFactory.newPod()
     val repo = podRepositoryCache.get(pod.name)!!
     val a = URI("https://example.org/a-${System.nanoTime()}")
@@ -65,32 +65,34 @@ class StoreReadIntegrationTest : SempodsIntegrationTest() {
     }
     assertTrue(repo.putResource(a, aModel))
 
-    // getResource(uri, context) returns only that context's statements.
-    val inContext = repo.getResource(a, URI(context.stringValue()))!!
+    // A read scoped to a context returns only that context's statements.
+    val inContext = repo.resource(aIri, GraphScope.Contexts(listOf(context)))
     assertTrue(inContext.all { it.context == context }, "must be scoped to the requested context")
     assertTrue(inContext.contains(aIri, knows, bIri, context))
-    val inOther = repo.getResource(a, URI(other.stringValue()))!!
+    val inOther = repo.resource(aIri, GraphScope.Contexts(listOf(other)))
     assertEquals(1, inOther.size)
 
-    // existsResource: base, type filter, context filter.
-    assertTrue(repo.existsResource(a))
-    assertTrue(repo.existsResource(a, types = listOf(URI(Ontologies.SCHEMA_ORG.Types.Event.stringValue()))))
-    assertFalse(repo.existsResource(a, types = listOf(URI("https://schema.org/Person"))))
-    assertTrue(repo.existsResource(a, contexts = listOf(URI(context.stringValue()))))
-    assertFalse(repo.existsResource(a, contexts = listOf(URI("https://pods.test/storeread/contexts/absent"))))
-    assertFalse(repo.existsResource(URI("https://example.org/missing-${System.nanoTime()}")))
+    // exists: base, type filter, context filter, and a type matched within the scope only.
+    val all = GraphScope.AllContexts
+    assertTrue(repo.exists(aIri, types = null, scope = all))
+    assertTrue(repo.exists(aIri, types = setOf(Ontologies.SCHEMA_ORG.Types.Event), scope = all))
+    assertFalse(repo.exists(aIri, types = setOf(Values.iri("https://schema.org/Person")), scope = all))
+    assertTrue(repo.exists(aIri, types = null, scope = GraphScope.Contexts(listOf(context))))
+    assertFalse(repo.exists(aIri, types = null, scope = GraphScope.Contexts(listOf(Values.iri("https://pods.test/storeread/contexts/absent")))))
+    assertFalse(repo.exists(aIri, types = setOf(Ontologies.SCHEMA_ORG.Types.Event), scope = GraphScope.Contexts(listOf(other))))
+    assertFalse(repo.exists(Values.iri("https://example.org/missing-${System.nanoTime()}"), types = null, scope = all))
 
-    // findReferencingResources: A references B via a non-type edge in `context`.
-    assertEquals(setOf(a), repo.findReferencingResources(URI(context.stringValue()), b))
+    // referencing: A references B via a non-type edge in `context`.
+    assertEquals(setOf(aIri), repo.referencing(bIri, context))
     // No references in `other`.
-    assertTrue(repo.findReferencingResources(URI(other.stringValue()), b).isEmpty())
+    assertTrue(repo.referencing(bIri, other).isEmpty())
 
     // rdf:type edges are excluded: E typed as B does not count as referencing B.
     val e = URI("https://example.org/e-${System.nanoTime()}")
     val eModel = LinkedHashModel().apply { add(e.toIri(), RDF.TYPE, bIri, context) }
     assertTrue(repo.putResource(e, eModel))
-    assertEquals(setOf(a), repo.findReferencingResources(URI(context.stringValue()), b), "rdf:type edges must be excluded")
+    assertEquals(setOf(aIri), repo.referencing(bIri, context), "rdf:type edges must be excluded")
 
-    assertNull(repo.getResource(URI("https://example.org/never-${System.nanoTime()}")))
+    assertTrue(repo.resource(Values.iri("https://example.org/never-${System.nanoTime()}"), GraphScope.AllContexts).isEmpty())
   }
 }

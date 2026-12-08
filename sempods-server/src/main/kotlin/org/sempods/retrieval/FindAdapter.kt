@@ -20,8 +20,8 @@ import org.eclipse.rdf4j.model.Model
  * A statement with no context that is neither kind claims a fact the pod does not hold, and
  * [FindService] drops it (`SPS-FIND-030`).
  *
- * The adapter scopes to [FindSandbox.effectiveScope] as far as it can — SPARQL adapters build a
- * `Dataset` from it, external engines filter their own index by it. That set is the caller's
+ * The adapter scopes to [FindSandbox.effectiveScope] as far as it can — SPARQL adapters read it as
+ * the query's scope, external engines filter their own index by it. That set is the caller's
  * optional context downscope when present, else the readable ceiling; it is always pre-intersected
  * with the ceiling. What [FindService] does with the answer depends on [selfScoped].
  */

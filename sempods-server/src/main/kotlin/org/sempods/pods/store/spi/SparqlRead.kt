@@ -1,0 +1,19 @@
+package org.sempods.pods.store.spi
+
+import org.eclipse.rdf4j.model.Value
+import java.time.Duration
+
+/**
+ * A SPARQL read query as the pod layer hands it to a store.
+ *
+ * The pod layer has already refused updates and `SERVICE` in [text]
+ * ([`SPS-SPARQL-005`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-005)).
+ * The store binds [bindings] to the query's variables without splicing them into the text, and stops
+ * the query once [timeout] has passed
+ * ([`SPS-SPARQL-019`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-019)).
+ */
+data class SparqlRead @JvmOverloads constructor(
+  val text: String,
+  val timeout: Duration,
+  val bindings: Map<String, Value> = emptyMap(),
+)

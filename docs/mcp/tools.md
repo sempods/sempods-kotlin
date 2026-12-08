@@ -112,7 +112,7 @@ downscope; the REST `POST /_system/sparql/query` endpoint honors the SPARQL-1.1-
 `default-graph-uri` / `named-graph-uri` query parameters for the same purpose. Both surfaces
 resolve the requested contexts through the same registry-normalizing path
 (`PodResourceReadService.resolveVisibleContexts` → `{requested} ∩ readable`, unknown/unreadable
-contexts silently dropped) and pin the dataset with the same `SparqlSandbox.buildDataset`, so the
+contexts silently dropped) and pin the scope with the same `SparqlSandbox.scope`, so the
 in-process MCP tool and the REST endpoint resolve `context_iri` identically. When the params are
 present but nothing readable survives, the query fails closed to an empty result (never the whole
 pod). A REST caller may still also scope inside the query with `GRAPH` / `FROM` (or `FROM NAMED`);

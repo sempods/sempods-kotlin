@@ -1,6 +1,12 @@
 package org.sempods.query
 
 import com.google.inject.Inject
+import org.sempods.commons.jaxrs.errors.ApiErrors
+import org.sempods.pods.store.spi.GraphScope
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.pods.store.spi.SparqlRead
+import org.sempods.query.impls.connections.PodConnectionsGraphStores
 import org.sempods.query.spi.PodConnections
 import org.sempods.rdf.stream.RdfSource
 import org.sempods.rdf.stream.write
@@ -11,7 +17,6 @@ import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
-import org.eclipse.rdf4j.query.Dataset
 import org.eclipse.rdf4j.query.MalformedQueryException
 import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.algebra.Service
@@ -31,11 +36,12 @@ import org.eclipse.rdf4j.rio.RDFHandler
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.time.Duration
 
 /**
  * Single source of truth for SPARQL read-only execution against a pod. Owns parser-based
- * validation (Update- and SERVICE-rejection), query classification, and dispatch into the
- * pod's RDF4J repository.
+ * validation (Update- and SERVICE-rejection), query classification, and dispatch to the pod's
+ * store.
  *
  * Two consumers share this service:
  * - [org.sempods.api.system.sparql.SparqlEndpoint] — REST `_system/sparql/query`
@@ -45,12 +51,18 @@ import java.io.OutputStream
  * All read-only enforcement and execution flows through here so the two surfaces cannot
  * drift apart.
  *
- * The connection comes from [PodConnections]; the validation, the time limit and the `Dataset`
- * stay here, whichever store is behind it.
+ * The store comes from [PodGraphStores]; the validation, the time limit and the scope stay here,
+ * whichever store is behind it. A scope that reads nothing never reaches a store: a caller answers
+ * it with the `…OnEmptyStore` methods.
  */
 class SparqlQueryService @Inject constructor(
-  private val podConnections: PodConnections,
+  private val stores: PodGraphStores,
 ) {
+
+  /** Reads through a deployment's [PodConnections], as before [PodGraphStores] existed. */
+  @Suppress("DEPRECATION")
+  @Deprecated("Pass a PodGraphStores; see docs/migration/0.4.md.")
+  constructor(podConnections: PodConnections) : this(PodConnectionsGraphStores(podConnections))
 
   private val vf = SimpleValueFactory.getInstance()
 
@@ -95,41 +107,37 @@ class SparqlQueryService @Inject constructor(
     return ValidatedQuery(parsed = parsed, type = type)
   }
 
-  fun executeTuple(pod: PodRef, query: String, dataset: Dataset?, out: OutputStream) {
-    podConnections.withConnection(pod) { conn ->
-      val prepared = conn.prepareTupleQuery(QueryLanguage.SPARQL, query)
-      prepared.maxExecutionTime = MAX_EXECUTION_TIME_SECONDS
-      if (dataset != null) prepared.dataset = dataset
-      prepared.evaluate().use { res ->
-        QueryResultIO.writeTuple(res, TupleQueryResultFormat.JSON, out)
-      }
+  /**
+   * A SELECT as a writer of its SPARQL JSON results. The pod's store is picked now, so a pod
+   * without one fails before a response is begun; it is read only while the writer runs.
+   */
+  fun tupleWriter(pod: PodRef, query: String, scope: GraphScope): (OutputStream) -> Unit {
+    val store = storeOf(pod)
+    return { out ->
+      store.select(read(query), scope) { res -> QueryResultIO.writeTuple(res, TupleQueryResultFormat.JSON, out) }
     }
   }
 
-  fun executeBoolean(pod: PodRef, query: String, dataset: Dataset?): Boolean {
-    return podConnections.withConnection(pod) { conn ->
-      val prepared = conn.prepareBooleanQuery(QueryLanguage.SPARQL, query)
-      prepared.maxExecutionTime = MAX_EXECUTION_TIME_SECONDS
-      if (dataset != null) prepared.dataset = dataset
-      prepared.evaluate()
-    }
-  }
+  fun executeBoolean(pod: PodRef, query: String, scope: GraphScope): Boolean =
+    storeOf(pod).ask(read(query), scope)
 
   /**
-   * A CONSTRUCT/DESCRIBE as an [RdfSource]: nothing runs until the source is written, and the pod
-   * connection is open only while it is. The endpoint hands it to the response body unevaluated.
+   * A CONSTRUCT/DESCRIBE as an [RdfSource]. The pod's store is picked now, as for [tupleWriter];
+   * nothing runs until the source is written, and the store is read only while it is. The endpoint
+   * hands it to the response body unevaluated.
    */
-  fun graphSource(pod: PodRef, query: String, dataset: Dataset?): RdfSource =
-    RdfSource { handler ->
-      podConnections.withConnection(pod) { conn -> evaluateGraph(conn, query, dataset, handler) }
+  fun graphSource(pod: PodRef, query: String, scope: GraphScope): RdfSource {
+    val store = storeOf(pod)
+    return RdfSource { handler ->
+      store.construct(read(query), scope) { res -> res.forEach(handler::handleStatement) }
     }
+  }
 
-  // Statements only, not `prepared.evaluate(handler)`: that would start and end the document, and
-  // pass on the query's PREFIX declarations as namespaces.
-  private fun evaluateGraph(conn: RepositoryConnection, query: String, dataset: Dataset?, handler: RDFHandler) {
+  // Statements only, here and in [graphSource], not `prepared.evaluate(handler)`: that would start
+  // and end the document, and pass on the query's PREFIX declarations as namespaces.
+  private fun evaluateGraph(conn: RepositoryConnection, query: String, handler: RDFHandler) {
     val prepared = conn.prepareGraphQuery(QueryLanguage.SPARQL, query)
     prepared.maxExecutionTime = MAX_EXECUTION_TIME_SECONDS
-    if (dataset != null) prepared.dataset = dataset
     prepared.evaluate().use { res -> res.forEach(handler::handleStatement) }
   }
 
@@ -148,56 +156,43 @@ class SparqlQueryService @Inject constructor(
   fun executeGraphToModel(
     pod: PodRef,
     query: String,
-    dataset: Dataset?,
+    scope: GraphScope,
     bindings: Map<String, Value> = emptyMap(),
-  ): Model {
-    return podConnections.withConnection(pod) { conn ->
-      val prepared = conn.prepareGraphQuery(QueryLanguage.SPARQL, query)
-      prepared.maxExecutionTime = MAX_EXECUTION_TIME_SECONDS
-      if (dataset != null) prepared.dataset = dataset
-      bindings.forEach { (name, value) -> prepared.setBinding(name, value) }
-      val model = LinkedHashModel()
-      prepared.evaluate().use { res ->
-        while (res.hasNext()) model.add(res.next())
-      }
-      model
-    }
-  }
+  ): Model =
+    storeOf(pod).construct(read(query, bindings), scope) { res -> res.toCollection(LinkedHashModel()) }
 
   /**
    * Execute a `SELECT ?s ?p ?o ?g` and assemble the rows into a **quad** [Model] — each statement
    * carries its source named graph `?g` as the RDF4J context. This is how `find` keeps per-edge
    * context provenance (a CONSTRUCT/[executeGraphToModel] can only emit context-less triples).
    * Rows missing any of the four bindings, or with the wrong term kind for subject/predicate/graph,
-   * are skipped defensively. Same `dataset` sandbox + bound-variable handling as the graph path.
+   * are skipped defensively. Same scope and bound-variable handling as the graph path.
    */
   fun executeSelectToQuadModel(
     pod: PodRef,
     query: String,
-    dataset: Dataset?,
+    scope: GraphScope,
     bindings: Map<String, Value> = emptyMap(),
-  ): Model {
-    return podConnections.withConnection(pod) { conn ->
-      val prepared = conn.prepareTupleQuery(QueryLanguage.SPARQL, query)
-      prepared.maxExecutionTime = MAX_EXECUTION_TIME_SECONDS
-      if (dataset != null) prepared.dataset = dataset
-      bindings.forEach { (name, value) -> prepared.setBinding(name, value) }
+  ): Model =
+    storeOf(pod).select(read(query, bindings), scope) { res ->
       val model = LinkedHashModel()
-      prepared.evaluate().use { res ->
-        while (res.hasNext()) {
-          val row = res.next()
-          val s = row.getValue("s") as? Resource
-          val p = row.getValue("p") as? IRI
-          val o = row.getValue("o")
-          val g = row.getValue("g") as? Resource
-          if (s != null && p != null && o != null && g != null) {
-            model.add(vf.createStatement(s, p, o, g))
-          }
+      res.forEach { row ->
+        val s = row.getValue("s") as? Resource
+        val p = row.getValue("p") as? IRI
+        val o = row.getValue("o")
+        val g = row.getValue("g") as? Resource
+        if (s != null && p != null && o != null && g != null) {
+          model.add(vf.createStatement(s, p, o, g))
         }
       }
       model
     }
-  }
+
+  private fun storeOf(pod: PodRef): PodGraphStore =
+    stores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
+
+  private fun read(query: String, bindings: Map<String, Value> = emptyMap()) =
+    SparqlRead(text = query, timeout = MAX_EXECUTION_TIME, bindings = bindings)
 
   fun executeTupleAsJsonOnEmptyStore(query: String): String {
     val out = ByteArrayOutputStream()
@@ -215,8 +210,8 @@ class SparqlQueryService @Inject constructor(
    * Execute an ASK query and serialize as SPARQL-Results-JSON
    * (https://www.w3.org/TR/sparql11-results-json/#boolean-results).
    */
-  fun executeBooleanAsJson(pod: PodRef, query: String, dataset: Dataset?): String {
-    val value = executeBoolean(pod = pod, query = query, dataset = dataset)
+  fun executeBooleanAsJson(pod: PodRef, query: String, scope: GraphScope): String {
+    val value = executeBoolean(pod = pod, query = query, scope = scope)
     return """{"head":{},"boolean":$value}"""
   }
 
@@ -231,7 +226,7 @@ class SparqlQueryService @Inject constructor(
 
   fun executeGraphAsStringOnEmptyStore(query: String, rdfFormat: RDFFormat = RDFFormat.JSONLD): String {
     val out = ByteArrayOutputStream()
-    RdfSource { handler -> withEmptyConnection { conn -> evaluateGraph(conn, query, dataset = null, handler) } }
+    RdfSource { handler -> withEmptyConnection { conn -> evaluateGraph(conn, query, handler) } }
       .write(rdfFormat, out)
     return out.toString(Charsets.UTF_8)
   }
@@ -258,5 +253,6 @@ class SparqlQueryService @Inject constructor(
 
   companion object {
     private const val MAX_EXECUTION_TIME_SECONDS = 10
+    private val MAX_EXECUTION_TIME: Duration = Duration.ofSeconds(MAX_EXECUTION_TIME_SECONDS.toLong())
   }
 }

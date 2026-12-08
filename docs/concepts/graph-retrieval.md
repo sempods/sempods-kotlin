@@ -203,7 +203,7 @@ binds each type itself, because there is no module that bundles them:
 | `FindExecutor` | the thread each adapter runs on: `VirtualThreadFindExecutor`, or the deployment's pool as `FindExecutor(pool::execute)` |
 | `Set<FindAdapter>` | a Guice multibinder holding the deployment's adapters |
 | `ResourceExpander` | the deployment's own, or `SparqlResourceExpander` |
-| `SparqlQueryService`, `PodConnections` | with `SparqlResourceExpander` or `SparqlTextFindAdapter`: a read connection to the deployment's RDF4J store, holding that pod's statements alone |
+| `SparqlQueryService`, `PodGraphStores` | with `SparqlResourceExpander` or `SparqlTextFindAdapter`: the deployment's graph store, read per pod. A deployment that still binds the deprecated `PodConnections` binds `PodConnectionsGraphStores` over it ([migration](../migration/0.4.md)) |
 
 The endpoint asks no pod registry or context registry: whether the pod exists, and which contexts
 the caller reads, is the authenticator's answer. The pod's URI is `SempodsCredentials.pod.uri`,

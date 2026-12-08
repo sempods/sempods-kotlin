@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.GraphScope
 import org.sempods.ontologies.Ontologies
 import org.sempods.pods.changes.Durability
 import org.sempods.pods.changes.PodChangeDispatcher
@@ -54,12 +55,10 @@ class WriteCompensationTest {
 
     assertFailsWith<IllegalStateException> { repo.putResource(resourceUri, eventModel(resourceUri)) }
 
-    repo.withConnection { conn ->
-      assertFalse(
-        conn.hasStatement(resourceUri.toIri(), null, null, false),
-        "the store must be compensated — a write the backup did not record must not survive in memory",
-      )
-    }
+    assertTrue(
+      repo.resource(resourceUri.toIri(), GraphScope.AllContexts).isEmpty(),
+      "the store must be compensated — a write the backup did not record must not survive in memory",
+    )
   }
 
   @Test
@@ -86,10 +85,9 @@ class WriteCompensationTest {
     assertFailsWith<IllegalStateException> { repo.putResource(resourceUri, updated) }
 
     // The undo log replays the delta both ways: the failed update is gone, the prior state is back.
-    repo.withConnection { conn ->
-      assertTrue(conn.hasStatement(resourceUri.toIri(), Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Compensate me"), false, context))
-      assertFalse(conn.hasStatement(resourceUri.toIri(), Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Never persisted"), false, context))
-    }
+    val restored = repo.resource(resourceUri.toIri(), GraphScope.AllContexts)
+    assertTrue(restored.contains(resourceUri.toIri(), Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Compensate me"), context))
+    assertFalse(restored.contains(resourceUri.toIri(), Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Never persisted"), context))
   }
 
   @Test
@@ -99,11 +97,9 @@ class WriteCompensationTest {
 
     assertTrue(repo.putResource(resourceUri, eventModel(resourceUri)))
 
-    repo.withConnection { conn ->
-      assertTrue(
-        conn.hasStatement(resourceUri.toIri(), null, null, false),
-        "a lagging best-effort sink must never roll a user's write back",
-      )
-    }
+    assertFalse(
+      repo.resource(resourceUri.toIri(), GraphScope.AllContexts).isEmpty(),
+      "a lagging best-effort sink must never roll a user's write back",
+    )
   }
 }

@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.GraphScope
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.ontologies.Ontologies
@@ -78,7 +79,7 @@ class PodRepositoryBoundaryTest : SempodsIntegrationTest() {
     }
     assertTrue(repo.putResource(eventUri, model))
 
-    val stored = assertNotNull(repo.getResource(eventUri))
+    val stored = repo.resource(eventIri, GraphScope.AllContexts)
     assertEquals(3, stored.size)
     assertEquals(1, stored.getStatements(eventIri, Ontologies.SCHEMA_ORG.Properties.name, null, otherContext).count())
   }

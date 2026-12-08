@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.GraphScope
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.ontologies.Ontologies
@@ -63,9 +64,7 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
     assertSame(repo, podRepositoryCache.get(pod.name))
 
     // The store (SPARQL surface) reflects the write directly.
-    repo.withConnection { conn ->
-      assertTrue(conn.hasStatement(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, false, context))
-    }
+    assertTrue(repo.resource(resourceIri, GraphScope.AllContexts).contains(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context))
 
     // The backup sink persisted the post-image.
     val backedUp = backedUpModel(podId, resourceUri)
@@ -94,9 +93,7 @@ class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
 
     assertTrue(repo.deleteResource(resourceUri))
 
-    repo.withConnection { conn ->
-      assertFalse(conn.hasStatement(resourceIri, null, null, false))
-    }
+    assertTrue(repo.resource(resourceIri, GraphScope.AllContexts).isEmpty())
     assertTrue(backupDao.fetchByPodAndResource(podId, resourceUri).isEmpty())
 
     // Deleting an absent resource is a no-op.

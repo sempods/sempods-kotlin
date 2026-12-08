@@ -27,7 +27,7 @@ class SparqlResourceExpander @Inject constructor(
     // Same effective scope as the find: the optional context downscope applies to the whole find
     // pattern, expansion included (so an expansion can't pull a label from a context the caller
     // filtered out), and falls back to the readable ceiling when no downscope was requested.
-    // Fail-closed on an empty scope, like the find adapter (an empty Dataset means "no restriction").
+    // Fail-closed on an empty scope, like the find adapter: no store is asked for nothing.
     if (sandbox.matchesNothing()) return LinkedHashModel()
     return select(FindQueryBuilder.expansion(hits), sandbox)
   }
@@ -43,7 +43,7 @@ class SparqlResourceExpander @Inject constructor(
     sparqlQueryService.executeSelectToQuadModel(
       pod = sandbox.credentials.pod,
       query = query.sparql,
-      dataset = SparqlSandbox.buildDataset(sandbox.effectiveScope()),
+      scope = SparqlSandbox.scope(sandbox.effectiveScope()),
       bindings = query.bindings,
     )
 }
