@@ -224,10 +224,11 @@ class ServiceConsentExampleHttpTest : SempodsIntegrationTest() {
     val diary = owned.context("diary")
     val example = ServiceConsent(owned.base, client, null)
     val service = example.register("Notes Sync") { _, _ -> }
-    example.askInBrowser(
+    val access = example.askInBrowser(
       service.clientId, service.clientSecret, listOf(notes, diary),
       OwnerBrowser(owned, selection = setOf("$notes#read", "$diary#read")), Duration.ofSeconds(30),
     )
+    assertEquals(ServiceConsent.Access.REACHABLE, access, "the wait reached both contexts before its time limit")
 
     val managing = example.manage(OwnerBrowser(owned))
     val listed = managing.list().body!!.single()
