@@ -455,6 +455,15 @@ class PodGrantsFacade @Inject constructor(
   }
 
   /**
+   * Removes every delegation [clientId] holds on [pod] under [webIds], and nothing of another app's:
+   * what a disconnect ends. Unlike [replaceGrants] with nothing selected, it re-derives no
+   * delegation. Nothing of this app's is left to re-derive, and another app's delegations are not a
+   * disconnect's to narrow, even where nothing backs them any longer, as after a change of owner.
+   */
+  internal fun removeDelegations(pod: HostedPod, clientId: String, webIds: Collection<String>): Long =
+    podGrantsDao.deleteForApp(pod.id.objectId(), clientId, webIds)
+
+  /**
    * [PodGrantDbo.subjectUris] are the recipient's aliases, the consenting identity's full URI set;
    * they are what lets a later owner-level revocation find these rows when the owner-level grant was
    * written under an alias.

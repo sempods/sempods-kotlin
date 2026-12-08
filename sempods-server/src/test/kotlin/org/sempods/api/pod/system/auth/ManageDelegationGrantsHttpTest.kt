@@ -1,11 +1,16 @@
 package org.sempods.api.pod.system.auth
 
 import com.google.inject.Inject
+import com.mongodb.client.MongoDatabase
+import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Updates
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.sempods.SempodsCollections
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow.ConsentPage
+import org.sempods.auth.core.RefreshTokenStore
 import org.sempods.client.SempodsPermission
 import org.sempods.client.SempodsRequestAuth
 import org.sempods.client.SempodsStatusException
@@ -16,10 +21,16 @@ import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.management.SempodsGrantPermission
 import org.sempods.management.SempodsPodGrants
 import org.sempods.pods.grants.PodGrantsFacade
+import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.toHostedPod
+import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.oauth.PodRefreshTokenStore
+import org.sempods.pods.oauth.PodTokenIssuer
 import java.net.URI
+import java.time.Instant
+import java.util.Date
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -29,8 +40,9 @@ import kotlin.test.assertTrue
  * An owner console administering a pod through a delegation of `manage`, as an application: the
  * routes under `{pod}/_system/auth/grants`, called through [SempodsPodGrants] with the token the
  * owner's consent gave it. It lists, withdraws and sets the grants anchored within its `manage`,
- * widens no app's delegation, reaches no data, and administers nothing once the person behind the
- * delegation no longer holds that `manage`. A service holding `manage` sets nothing.
+ * revokes an app whose every grant lies there, widens no app's delegation, reaches no data, and
+ * administers nothing once the person behind the delegation no longer holds that `manage`. A
+ * service holding `manage` sets nothing.
  *
  * Every console token comes from the consent dialog. The people and services it administers are
  * set up through the store, as `PodGrantsEndpointHttpTest` sets them up.
@@ -54,6 +66,15 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var podDao: PodDao
+
+  @Inject
+  private lateinit var refreshTokenStore: PodRefreshTokenStore
+
+  @Inject
+  private lateinit var podTokenIssuer: PodTokenIssuer
+
+  @Inject
+  private lateinit var db: MongoDatabase
 
   @Test
   fun `a console the owner delegated manage on every context to lists and withdraws grants`() {
@@ -114,7 +135,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     listOf(bob, carol).forEach { podGrantsFacade.addWebIdGrants(owned.hosted(), it, listOf("$notes#read"), grantedBy = owned.webId) }
     val bobsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = bob)
     val carolsApp = mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = carol)
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
     val app = checkNotNull(grants.holders(notes).body).people.single { it.webId == bob }.delegations.single().clientId
 
     assertTrue(grants.withdrawDelegation(notes, bob, app))
@@ -126,6 +147,207 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     assertTrue(people.getValue(bob).delegations.isEmpty())
     assertEquals(listOf(app), people.getValue(carol).delegations.map { it.clientId })
     assertFalse(grants.withdrawDelegation(notes, bob, app), "nothing left to withdraw")
+  }
+
+  @Test
+  fun `a console revokes an app of the owner's on every context, its refresh token is refused, and it asks for consent again`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val todo = owned.context("todo")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val reader = newApp(owned)
+    val tokens = consent(owned, owned.webId, reader, setOf("$notes#read", "$todo#read"))
+    val renderedBefore = ConsentPage.of(flow.authorize(owned.pod, reader, owned.cookie))
+    val grants = ownerConsole(owned)
+    assertEquals(200, read(note, tokens.accessToken).statusCode)
+
+    assertTrue(grants.revokeApp(reader.clientId))
+
+    assertRefused(read(note, tokens.accessToken))
+    assertEquals("invalid_grant", json(flow.refresh(owned.pod, reader, tokens.refreshToken))["error"])
+    for (context in listOf(notes, todo)) {
+      assertTrue(checkNotNull(grants.holders(context).body).apps.none { it.clientId == reader.clientId }, "gone from $context")
+    }
+    val stale = flow.submit(renderedBefore, owned.cookie, scopes = setOf("$notes#read"))
+    assertEquals(403, stale.statusCode, "a page rendered before the revocation hands nothing back: ${stale.responseBody}")
+    val again = ConsentPage.of(flow.authorize(owned.pod, reader, owned.cookie))
+    assertTrue(again.ticked.none { it.startsWith(notes) || it.startsWith(todo) }, "the app asks again from nothing: ${again.ticked}")
+    assertFalse(grants.revokeApp(reader.clientId), "nothing left to revoke")
+  }
+
+  @Test
+  fun `a console revokes one person's app on every context, and another person's delegation to the same app stays`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val todo = owned.context("todo")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val (bob, carol) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read", "$todo#read"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), carol, listOf("$notes#read"), grantedBy = owned.webId)
+    val app = newApp(owned)
+    val bobs = consent(owned, bob, app, setOf("$notes#read", "$todo#read"))
+    val carols = consent(owned, carol, app, setOf("$notes#read"))
+    val grants = ownerConsole(owned)
+
+    assertTrue(grants.revokeDelegation(bob, app.clientId))
+
+    assertRefused(read(note, bobs.accessToken))
+    assertEquals("invalid_grant", json(flow.refresh(owned.pod, app, bobs.refreshToken))["error"])
+    assertEquals(200, read(note, carols.accessToken).statusCode, "Carol signed in to the same app")
+    assertEquals(200, flow.refresh(owned.pod, app, carols.refreshToken).statusCode, "and keeps her refresh token")
+    assertEquals(setOf("$notes#read", "$todo#read"), resolve(owned, bob), "Bob's own grants stay")
+    for (context in listOf(notes, todo)) {
+      assertTrue(checkNotNull(grants.holders(context).body).people.single { it.webId == bob }.delegations.isEmpty(), "gone from $context")
+    }
+    assertFalse(grants.revokeDelegation(bob, app.clientId), "nothing left to revoke")
+    assertFalse(grants.revokeDelegation(owned.webId, app.clientId), "the owner's apps are revokeApp's")
+  }
+
+  @Test
+  fun `revoking one app of a former owner leaves another app they delegated to`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val (revoked, kept) = newApp(owned) to newApp(owned)
+    consent(owned, owned.webId, revoked, setOf("$notes#read"))
+    consent(owned, owned.webId, kept, setOf("$notes#read"))
+    val newOwner = person()
+    podDao.setOwner(checkNotNull(owned.pod.id), newOwner)
+    val grants = grants(owned, connect(owned, newOwner, setOf(owned.everyContext)).token)
+
+    assertTrue(grants.revokeDelegation(owned.webId, revoked.clientId))
+
+    val podId = checkNotNull(owned.pod.id).toPodId()
+    // Nothing backs the former owner's delegations any more; ending them is not this revocation's.
+    assertEquals(setOf("$notes#read"), podGrantsFacade.appGrants(podId, kept.clientId, listOf(owned.webId)))
+    assertTrue(refreshTokenStore.liveFamilies(podId, kept.clientId, listOf(owned.webId)).isNotEmpty())
+  }
+
+  @Test
+  fun `a subtree console revokes an app whose every grant lies within its reach, and is refused one reaching beyond it`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val kids = owned.context("family/kids")
+    val notes = owned.context("notes")
+    val (bob, dan) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), dan, listOf("$kids#read", "$notes#read"), grantedBy = owned.webId)
+    val (within, beyond) = newApp(owned) to newApp(owned)
+    val dansWithin = consent(owned, dan, within, setOf("$kids#read"))
+    consent(owned, dan, beyond, setOf("$kids#read", "$notes#read"))
+    val ownersElsewhere = connect(owned, owned.webId, setOf("$notes#read"))
+    val grants = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+
+    val refused = assertThrows<SempodsStatusException> { grants.revokeDelegation(dan, beyond.clientId) }
+    assertEquals(403, refused.status, "its notes#read lies outside the console's reach")
+    assertFalse(grants.revokeApp(ownersElsewhere.clientId), "an app holding nothing within its reach")
+
+    assertTrue(grants.revokeDelegation(dan, within.clientId))
+    assertEquals("invalid_grant", json(flow.refresh(owned.pod, within, dansWithin.refreshToken))["error"])
+    assertTrue(grants.withdrawDelegation(kids, dan, beyond.clientId), "the other is withdrawn on each context within its reach")
+  }
+
+  @Test
+  fun `only manage on every context revokes an app that holds refresh tokens and no grant`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val podId = checkNotNull(owned.pod.id).toPodId()
+    refreshTokenStore.issueNewFamily(podId, owned.pod.name, "dyn:idle", owned.webId, emptySet(), PodRefreshTokenStore.Lifetime.SESSION)
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+    val everything = ownerConsole(owned)
+
+    assertFalse(subtree.revokeApp("dyn:idle"), "a refresh token belongs to no context, so no subtree reaches it")
+    assertTrue(refreshTokenStore.liveTokens(podId, "dyn:idle", listOf(owned.webId)).isNotEmpty())
+    assertTrue(everything.revokeApp("dyn:idle"))
+    assertTrue(refreshTokenStore.liveTokens(podId, "dyn:idle", listOf(owned.webId)).isEmpty())
+    assertFalse(everything.revokeApp("dyn:idle"), "nothing left to revoke")
+
+    val expired = refreshTokenStore.issueNewFamily(podId, owned.pod.name, "dyn:expired", owned.webId, emptySet(), PodRefreshTokenStore.Lifetime.SESSION)
+    db.getCollection(SempodsCollections.OAUTH_REFRESH_TOKENS).updateOne(
+      Filters.eq(RefreshTokenStore.Field.TOKEN_HASH, expired.token.tokenHash),
+      Updates.set(RefreshTokenStore.Field.EXPIRES_AT, Date.from(Instant.now().minusSeconds(1))),
+    )
+    assertFalse(everything.revokeApp("dyn:expired"), "an expired refresh token holds nothing, before the reaper removes it too")
+  }
+
+  @Test
+  fun `an app whose family ended with its last grant holds nothing to revoke`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val app = newApp(owned)
+    val tokens = consent(owned, owned.webId, app, setOf("$notes#read"))
+    // The rotation leaves the spent token standing beside its successor, for reuse detection.
+    assertEquals(200, flow.refresh(owned.pod, app, tokens.refreshToken).statusCode)
+    val grants = ownerConsole(owned)
+    assertTrue(grants.withdrawApp(notes, app.clientId))
+
+    assertFalse(grants.revokeApp(app.clientId), "withdrawing its last grant ended the family, its spent token included")
+  }
+
+  @Test
+  fun `a console revokes a management authority the owner approved under a linked WebID`() {
+    val owned = ownedPod()
+    val linked = person()
+    val tool = newApp(owned)
+    // It writes no grant, so only the authority's row knows the linked WebID it was approved under.
+    val manager = consent(owned, linked, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), alsoKnownAs = listOf(owned.webId), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    val grants = ownerConsole(owned)
+    assertEquals(200, serviceClients(owned, manager.accessToken).statusCode)
+
+    assertTrue(grants.revokeApp(tool.clientId))
+
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode, "the authority ended with the app")
+    assertFalse(grants.revokeApp(tool.clientId), "nothing left to revoke")
+  }
+
+  @Test
+  fun `only manage on every context revokes an app holding an authority to manage the pod`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val tool = newApp(owned)
+    consent(owned, owned.webId, tool, setOf("$family#read"))
+    val manager = consent(owned, owned.webId, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+    val everything = ownerConsole(owned)
+
+    val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(tool.clientId) }
+
+    assertEquals(403, refused.status, "its family#read lies within family#manage, its authority manages the whole pod")
+    assertTrue("only manage on every context ends the authority" in refused.bodyExcerpt, refused.bodyExcerpt)
+    assertEquals(200, serviceClients(owned, manager.accessToken).statusCode, "and stands")
+    assertTrue(everything.revokeApp(tool.clientId))
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode)
+  }
+
+  @Test
+  fun `a revocation checks what the app holds under a WebID only its authority links to the owner`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val notes = owned.context("notes")
+    val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
+    val (linked, bob) = person() to person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), linked, listOf("$notes#read"), grantedBy = owned.webId)
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val app = newApp(owned)
+    consent(owned, owned.webId, app, setOf("$family#read"))
+    // Delegated before the WebID was linked to the owner's, so no grant row links the two.
+    val linkedsOwn = consent(owned, linked, app, setOf("$notes#read"))
+    // A later sign-in that asserts the link is a browser of its own; `signIn` keeps the first.
+    val linkedAsOwner = "sempods_pod_session=${podTokenIssuer.issueSession(owned.pod.name, linked, listOf(owned.webId))}"
+    val manager = consent(owned, linked, app, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE, cookie = linkedAsOwner)
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+    val everything = ownerConsole(owned)
+
+    val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(app.clientId) }
+
+    assertEquals(403, refused.status, "notes#read under the linked WebID lies outside family#manage")
+    assertEquals(200, read(note, linkedsOwn.accessToken).statusCode, "and stays")
+    assertTrue(everything.revokeApp(app.clientId))
+    assertRefused(read(note, linkedsOwn.accessToken))
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode)
   }
 
   @Test
@@ -210,7 +432,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val note = sempodsTestFactory.seedEvent(pod = owned.pod.name, context = URI(notes))
     val bob = person()
     podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$notes#read"), grantedBy = owned.webId)
-    val grants = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val grants = ownerConsole(owned)
 
     val set = checkNotNull(grants.setPerson(notes, bob, setOf(SempodsGrantPermission.WRITE)).body)
 
@@ -360,7 +582,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val bob = person()
     podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
     val bobsConsole = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
-    val ownersConsole = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+    val ownersConsole = ownerConsole(owned)
     assertEquals(200, bobsConsole.holders(family).status)
 
     assertTrue(ownersConsole.withdrawPerson(family, bob))
@@ -380,26 +602,50 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     assertEquals(200, grants(owned, console.token).holders(notes).status)
   }
 
-  /**
-   * A token from the consent dialog for an app of its own, as [webId] signed in, with [scopes]
-   * ticked. Each app registers its own redirect URI: the pod answers a registration it holds already
-   * with the same client.
-   */
+  /** A token from the consent dialog for an app of its own ([newApp]), as [webId] signed in, with [scopes] ticked. */
   private fun connect(owned: Owned, webId: String, scopes: Set<String>, alsoKnownAs: List<String> = emptyList()): Console {
-    val app = flow.register(owned.pod, redirectUri = "http://localhost:5173/callback/${UUID.randomUUID()}")
-    val cookie = signIn(owned.pod.name, webId, alsoKnownAs).cookie
-    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie))
+    val app = newApp(owned)
+    return Console(app.clientId, consent(owned, webId, app, scopes, alsoKnownAs).accessToken)
+  }
+
+  /** An app of its own: the pod answers a registration it holds already with the same client. */
+  private fun newApp(owned: Owned): DelegatedAccessFlow.App =
+    flow.register(owned.pod, redirectUri = "http://localhost:5173/callback/${UUID.randomUUID()}")
+
+  /**
+   * [app] connected through the consent dialog as [webId] signed in, with [scopes] ticked: its
+   * access and refresh token. A [scope] the app asks for opens a screen of its own, such as a
+   * privileged one. [cookie] is the browser it runs in, the one [signIn] keeps for [webId] by default.
+   */
+  private fun consent(
+    owned: Owned,
+    webId: String,
+    app: DelegatedAccessFlow.App,
+    scopes: Set<String>,
+    alsoKnownAs: List<String> = emptyList(),
+    scope: String? = null,
+    cookie: String = signIn(owned.pod.name, webId, alsoKnownAs).cookie,
+  ): DelegatedAccessFlow.Tokens {
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)
     val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
     assertEquals(200, exchanged.statusCode, exchanged.responseBody)
-    return Console(app.clientId, DelegatedAccessFlow.Tokens.of(exchanged).accessToken)
+    return DelegatedAccessFlow.Tokens.of(exchanged)
   }
 
   private class Console(val clientId: String, val token: String)
 
+  /** The owner's console, with `manage` on every context. */
+  private fun ownerConsole(owned: Owned): SempodsPodGrants =
+    grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+
   private fun grants(owned: Owned, token: String): SempodsPodGrants =
     podAccess.sessionFor(owned.pod.name, SempodsRequestAuth.bearer(token)).let { SempodsPodGrants(it.session, it.calls) }
+
+  /** `GET {pod}/_system/auth/service-clients` with [token]: 200 while a `service-clients:manage` authority stands. */
+  private fun serviceClients(owned: Owned, token: String): TestHttpResponse =
+    http.prepareGet("${podBase(owned)}/_system/auth/service-clients").addHeader("Authorization", "Bearer $token").execute()
 
   private fun contextChange(owned: Owned, path: String, token: String, create: Boolean): TestHttpResponse {
     val url = "${podBase(owned)}/_system/contexts/$path"

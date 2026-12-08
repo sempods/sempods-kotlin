@@ -35,7 +35,7 @@ import java.time.temporal.ChronoUnit
 
 /**
  * [PodGrantManagement] as the answers of `{pod}/_system/auth/grants`: who holds grants on each
- * context, and the withdrawal of one direct grant. The routes are `:sempods-pod-management`'s; each
+ * context, the withdrawal of one direct grant, setting a person's, and revoking an app entirely. The routes are `:sempods-pod-management`'s; each
  * method here reads the pod and the bearer — one whose `manage` grants reach the context, or one
  * carrying [GRANTS_MANAGE_SCOPE] — runs the operation and words the answer, so a route cannot reach
  * the operation without its checks. What each answers is
@@ -165,6 +165,34 @@ class PodGrantManagementRoutes @Inject internal constructor(
     }) { withdrawn(requestContext, app, contextUri, it) }
   }
 
+  /** Revokes one of the owner's apps entirely: its delegation on every context, its refresh-token families and its consent. */
+  fun revokeApp(
+    pod: String,
+    clientId: String,
+    requestContext: ContainerRequestContext,
+  ): Response {
+    lateinit var app: String
+    return answer(pod, requestContext, { p, caller ->
+      app = decode(clientId, "client_id")
+      management.revokeOwnerApp(p, caller, app)
+    }) { withdrawn(requestContext, app, contextUri = null, it) }
+  }
+
+  /** Revokes one person's app entirely, as [revokeApp] does the owner's, and keeps their own grants and other apps. */
+  fun revokeDelegation(
+    pod: String,
+    webId: String,
+    clientId: String,
+    requestContext: ContainerRequestContext,
+  ): Response {
+    lateinit var app: String
+    return answer(pod, requestContext, { p, caller ->
+      val subject = decode(webId, "WebID")
+      app = decode(clientId, "client_id")
+      management.revokeDelegatedApp(p, caller, subject, app)
+    }) { withdrawn(requestContext, app, contextUri = null, it) }
+  }
+
   /**
    * Withdraws a service's direct grants on the context, at the grants version `If-Match` names —
    * the `grants_version` of the listing, or the `ETag` of `GET …/service-clients/{clientId}`.
@@ -189,8 +217,11 @@ class PodGrantManagementRoutes @Inject internal constructor(
     return answer(podDbo, result) { withdrawn(requestContext, service, contextUri, it) }
   }
 
-  /** `204` for a withdrawal, with what it removed from [recipient] on [contextUri] in the audit row. */
-  private fun withdrawn(requestContext: ContainerRequestContext, recipient: String, contextUri: String, change: GrantChange<Unit>): Response {
+  /**
+   * `204` for a withdrawal, with what it removed from [recipient] on [contextUri] in the audit row. A
+   * revocation ends grants across the pod, so its row names no context (`null`).
+   */
+  private fun withdrawn(requestContext: ContainerRequestContext, recipient: String, contextUri: String?, change: GrantChange<Unit>): Response {
     ServiceRequestAudit.change(requestContext, AuditedGrantChange(recipient, contextUri, change.before, after = emptySet()))
     return Response.noContent().build()
   }
@@ -224,6 +255,9 @@ class PodGrantManagementRoutes @Inject internal constructor(
     val description = when (reason) {
       PodGrantManagementDenial.NO_MANAGE -> "this caller manages no context on this pod"
       PodGrantManagementDenial.OUT_OF_REACH -> "no manage grant of this caller reaches this context"
+      PodGrantManagementDenial.NOT_EVERY_GRANT ->
+        "the manage grants of this caller do not reach every grant this app holds, or its authority to manage " +
+          "the pod; withdraw its grants on each context instead, and only manage on every context ends the authority"
       PodGrantManagementDenial.SERVICE_SETS_NONE ->
         "a service's manage grant lists and withdraws grants; it sets no person's"
     }
@@ -239,6 +273,8 @@ class PodGrantManagementRoutes @Inject internal constructor(
     PodGrantManagementRefusal.OWNER -> error(400, "this WebID owns the pod, which holds every permission on it already")
     PodGrantManagementRefusal.NAMESPACE -> error(400, "the context namespace takes manage alone: manage on every context")
     PodGrantManagementRefusal.NOT_HELD -> error(404, "this holder holds no grant reaching this context")
+    PodGrantManagementRefusal.APP_NOT_HELD -> error(404, "this app holds nothing for this holder within this caller's reach")
+    PodGrantManagementRefusal.OWNERS_APP -> error(404, "this WebID names the owner, whose apps are revoked under apps, not people")
     PodGrantManagementRefusal.INHERITED -> Response.status(409)
       .entity(linkedMapOf(
         "error_description" to "this grant reaches the context from an ancestor's subtree grant; withdraw it there",

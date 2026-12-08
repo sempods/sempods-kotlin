@@ -54,7 +54,8 @@ class PodConsentDecisionStore internal constructor(db: MongoDatabase, collection
    * @param durable whether new families use the durable lifetime, or
    *   `null` where this authorization has never been asked — see the note on this class.
    * @param generation how many times this authorization has been answered. Rises on every write.
-   * @param disconnects how many times the person has ended this app's access outright. A consent
+   * @param disconnects how many times this app's access was ended outright, by the person or by a
+   *   manager revoking it ([org.sempods.pods.oauth.flows.PodAppDisconnection]). A consent
    *   page carries the count it was rendered under, which is the only way to tell a page that
    *   would hand back removed access from one that is merely older than the current answer — the
    *   generation moves for things that remove nothing.

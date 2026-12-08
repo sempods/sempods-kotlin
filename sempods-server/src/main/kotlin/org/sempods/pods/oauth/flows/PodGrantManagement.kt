@@ -27,8 +27,8 @@ import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 
 /**
  * The grants on each context as a manager sees them, the withdrawal of one direct grant on one
- * context, and setting the grants a person holds on one. What each does on the wire is
- * `sempods-server/docs/auth/service-clients.md` §"Managing grants".
+ * context, setting the grants a person holds on one, and revoking an app entirely. What each does
+ * on the wire is `sempods-server/docs/auth/service-clients.md` §"Managing grants".
  *
  * Two managers are let in ([GrantManager]):
  * - **A `manage` grant** ([PodManageReach]): an application the owner, or another person, delegated
@@ -55,6 +55,8 @@ class PodGrantManagement @Inject internal constructor(
   private val serviceClients: PodServiceClientStore,
   private val dynamicClients: DynamicClientStore,
   private val webIdUriDeriver: WebIdUriDeriver,
+  private val appHoldings: PodAppHoldings,
+  private val disconnection: PodAppDisconnection,
 ) {
 
   /** How many people, owner's apps and services reach each registered context within the manager's reach. */
@@ -268,6 +270,94 @@ class PodGrantManagement @Inject internal constructor(
   }
 
   /**
+   * Revokes the owner's app [clientId] entirely ([PodAppDisconnection]): what the owner delegated to
+   * it on every context, its refresh-token families and the consent that stood, so it asks for
+   * consent again to come back. Who may is [revokeApp]'s.
+   */
+  internal fun revokeOwnerApp(
+    pod: HostedPod,
+    caller: SempodsCredentials,
+    clientId: String,
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
+    val snapshot = holders.snapshot(pod)
+    revokeApp(pod, manager, clientId, webId = pod.owner, uris = holderUris(pod, snapshot, clientId, snapshot.ownerUris))
+  }
+
+  /**
+   * Revokes the app [clientId] entirely for the person [webId] names, as [revokeOwnerApp] does for
+   * the owner. Their own grants stay, and so do their other apps and what another person delegated
+   * to [clientId]. [webId] may be any URI the person is known by. The owner is no person here
+   * ([PodGrantManagementRefusal.OWNERS_APP]): the owner's apps are [revokeOwnerApp]'s.
+   */
+  internal fun revokeDelegatedApp(
+    pod: HostedPod,
+    caller: SempodsCredentials,
+    webId: String,
+    clientId: String,
+  ): PodGrantManagementResult<GrantChange<Unit>> = authorized(pod, caller, target = null) { manager ->
+    val snapshot = holders.snapshot(pod)
+    val spellings = webIdUriDeriver.derivableAliases(webId) + webId
+    val ownerUris = holderUris(pod, snapshot, clientId, snapshot.ownerUris)
+    if (spellings.any(ownerUris::contains)) {
+      return@authorized PodGrantManagementResult.Refused(PodGrantManagementRefusal.OWNERS_APP)
+    }
+    revokeApp(pod, manager, clientId, webId = webId, uris = holderUris(pod, snapshot, clientId, spellings))
+  }
+
+  /**
+   * Every URI that names the holder [known] starts from, to [clientId]: their twins, the people the
+   * grant rows link to them, and the WebIDs a management authority of [clientId] recognised them
+   * by. An authority approved on its own writes no grant, so only its row links a WebID it was
+   * approved under; a delegation that WebID made before it was linked belongs to the holder too.
+   *
+   * [revokeApp] reads, checks, records and disconnects over this one set, so what it checks is what
+   * it removes.
+   */
+  private fun holderUris(pod: HostedPod, snapshot: GrantHoldersSnapshot, clientId: String, known: Set<String>): Set<String> {
+    var uris = known
+    while (true) {
+      val linked = appHoldings.personUris(pod.id, clientId, uris)
+        .flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it }
+      val grown = linked + snapshot.urisOfPeopleKnownBy(linked)
+      if (grown == uris) return uris
+      uris = grown
+    }
+  }
+
+  /**
+   * Disconnects [clientId] from the holder [uris] name, [webId] among them, where [manager] reaches
+   * every anchor of what the app holds for them ([AppHolding.anchors]):
+   *
+   * | The manager reaches | Answer |
+   * |---|---|
+   * | every anchor | revoked |
+   * | some anchors, not all | [PodGrantManagementDenial.NOT_EVERY_GRANT] |
+   * | no anchor, or the app holds nothing | [PodGrantManagementRefusal.APP_NOT_HELD] |
+   *
+   * The holding is read over [uris], the URIs the disconnect covers. `before` is every grant in it.
+   */
+  private fun revokeApp(
+    pod: HostedPod,
+    manager: GrantManager,
+    clientId: String,
+    webId: String,
+    uris: Set<String>,
+  ): PodGrantManagementResult<GrantChange<Unit>> {
+    val holding = appHoldings.holding(pod, clientId, uris)
+    val reached = holding.anchors.filter(manager::covers)
+    if (reached.isEmpty()) return PodGrantManagementResult.Refused(PodGrantManagementRefusal.APP_NOT_HELD)
+    if (reached.size < holding.anchors.size) {
+      return PodGrantManagementResult.Denied(PodGrantManagementDenial.NOT_EVERY_GRANT)
+    }
+    val ended = disconnection.disconnect(pod, clientId, webId, uris)
+    logger.info {
+      "[grants/revoke] An app revoked: pod='${pod.name}', clientId='${LogSafeText.of(clientId)}', " +
+          "webId='${LogSafeText.of(webId)}', revokedRows=${ended.revokedRows}, by='${LogSafeText.of(manager.actor)}'"
+    }
+    return PodGrantManagementResult.Done(GrantChange(before = holding.grants.toSortedSet(), value = Unit))
+  }
+
+  /**
    * Withdraws [clientId]'s direct grants on [contextUri], if its grants are still at
    * [expectedVersion]: the same conditional write as replacing them
    * ([PodServiceClientManagement.replaceGrants]), with the rest of its grants kept. A caller that
@@ -426,6 +516,13 @@ internal enum class PodGrantManagementDenial {
   OUT_OF_REACH,
 
   /**
+   * Revoking an app entirely where one of the grants it holds, or its authority to manage the pod,
+   * lies outside the caller's reach. The caller withdraws its grants per context; only `manage` on
+   * every context ends the authority.
+   */
+  NOT_EVERY_GRANT,
+
+  /**
    * Setting a person's grants as a service holding `manage`. Its `manage` came from provisioning or
    * the owner's grants, with no consent saying it may give others access, so the set is a change
    * that needs the owner's approval; a service, with no person behind it, is answered `403` for it.
@@ -447,6 +544,12 @@ internal enum class PodGrantManagementRefusal {
 
   /** The holder named reaches nothing on that context, or is no holder of that kind. */
   NOT_HELD,
+
+  /** An app to revoke entirely holds nothing for the holder named within the caller's reach, on any context. */
+  APP_NOT_HELD,
+
+  /** A person's app to revoke under a WebID that names the owner, whose apps are revoked as the owner's. */
+  OWNERS_APP,
 
   /** The holder reaches the context only through an ancestor's subtree grant (`read**`, `write**`, `manage`). */
   INHERITED,

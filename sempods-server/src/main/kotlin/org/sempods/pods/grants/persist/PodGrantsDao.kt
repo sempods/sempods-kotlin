@@ -153,13 +153,7 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
     appId: String,
     webIds: List<String>,
   ): Set<String> =
-    grantRows.find(
-      Filters.and(
-        Filters.eq(PodGrantDboFields.podId, podId),
-        Filters.eq(PodGrantDboFields.appId, appId),
-        Filters.`in`(PodGrantDboFields.webId, webIds),
-      ),
-    )
+    grantRows.find(appFilter(podId, appId, webIds))
       .map { it.getString(PodGrantDboFields.scope) }
       .toSet()
 
@@ -223,6 +217,15 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
         Filters.`in`(PodGrantDboFields.scope, grants.toList()),
       ),
     ).deletedCount
+  }
+
+  /**
+   * Removes every row [appId] holds on [podId] under any of [webIds], whatever it grants. Covered by
+   * the unique index's `(appId, podId, webId)` prefix.
+   */
+  internal fun deleteForApp(podId: ObjectId, appId: String, webIds: Collection<String>): Long {
+    if (webIds.isEmpty()) return 0L
+    return grantRows.deleteMany(appFilter(podId, appId, webIds.distinct())).deletedCount
   }
 
   /**
@@ -295,6 +298,14 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
       Filters.and(
         Filters.eq(PodGrantDboFields.podId, podId),
         Filters.`in`(PodGrantDboFields.scope, anchoredScopes(contextUri)),
+      )
+
+    /** The rows [appId] holds on [podId] under any of [webIds]: the unique index's `(appId, podId, webId)` prefix. */
+    private fun appFilter(podId: ObjectId, appId: String, webIds: Collection<String>): Bson =
+      Filters.and(
+        Filters.eq(PodGrantDboFields.podId, podId),
+        Filters.eq(PodGrantDboFields.appId, appId),
+        Filters.`in`(PodGrantDboFields.webId, webIds),
       )
 
     /**

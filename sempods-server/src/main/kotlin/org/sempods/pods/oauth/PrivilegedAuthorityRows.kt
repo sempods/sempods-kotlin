@@ -21,9 +21,11 @@ abstract class PrivilegedAuthorityRows internal constructor(
   private val consentDecisions: PodConsentDecisionStore,
 ) {
 
+  private val collection = db.getCollection(collectionName)
+
   init {
     // For [standsFor], which the consent dialog asks on every render and submission.
-    db.getCollection(collectionName).createIndex(Indexes.ascending("podId", "clientId", "webId"))
+    collection.createIndex(Indexes.ascending("podId", "clientId", "webId"))
   }
 
   internal val rows = OneTimeStore<PrivilegedAuthority>(
@@ -90,6 +92,29 @@ abstract class PrivilegedAuthorityRows internal constructor(
     return rows.findLive(
       Filters.and(Filters.eq("podId", pod.value), Filters.eq("clientId", clientId), Filters.or(standingUnder)),
     ) != null
+  }
+
+  /**
+   * Every URI the rows [clientId] holds on [pod] recognised a person by, where one of those URIs is
+   * among [webIds].
+   *
+   * An authority approved under a linked WebID is recorded under that WebID, which only its row
+   * knows when it writes no grant. A disconnect over [webIds] alone leaves it standing, since
+   * [standsOn] reads the count under the row's own URI. A disconnect over these URIs ends it.
+   *
+   * A row past its hour is read until the store reaps it. It names the same person, so its URIs
+   * belong in the answer all the same; whether anything still stands is [standsFor]'s question.
+   */
+  internal fun recognisedUris(pod: PodId, clientId: String, webIds: Collection<String>): Set<String> {
+    if (webIds.isEmpty()) return emptySet()
+    val named = webIds.distinct()
+    return collection.find(
+      Filters.and(
+        Filters.eq("podId", pod.value),
+        Filters.eq("clientId", clientId),
+        Filters.or(Filters.`in`("webId", named), Filters.`in`("subjectUris", named)),
+      ),
+    ).flatMapTo(mutableSetOf()) { row -> listOfNotNull(row.getString("webId")) + row.getStringSet("subjectUris") }
   }
 
   private fun disconnectsUnder(pod: PodId, clientId: String, webId: String): Long =
