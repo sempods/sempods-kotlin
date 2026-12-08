@@ -9,23 +9,28 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.sempods.SempodsIntegrationTest
 import org.sempods.ontologies.Ontologies
+import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.store.spi.GraphScope
 import java.net.URI
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * The resource boundary on the in-process write path: [PodFacade] holds what a write adds to
  * [ResourceBoundary], and only that. The HTTP layer rejects the same with 400; these writes never
- * pass it. Blank nodes and statements of another context are the delta's own refusal
+ * pass it. A blank node added and a statement of another context are the delta's own refusal
  * (`GraphChangeTest`).
  */
 class PodFacadeBoundaryTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var podRepositoryCache: PodRepositoryCache
+
+  @Inject
+  private lateinit var rdfResourceBackupDao: RdfResourceBackupDao
 
   private val vf = SimpleValueFactory.getInstance()
   private val name = Ontologies.SCHEMA_ORG.Properties.name
@@ -76,6 +81,22 @@ class PodFacadeBoundaryTest : SempodsIntegrationTest() {
       setOf(Values.iri(other.toString())),
       podFacade.getResource(ref, resource)!!.contexts(),
     )
+  }
+
+  @Test
+  fun `a blank-node value stored before the rule can be removed`() {
+    val pod = sempodsTestFactory.newPod()
+    val ref = sempodsTestFactory.ref(pod)
+    val (resource, context) = resourceIn(pod.name)
+    val podId = checkNotNull(pod.id)
+    // A backup row from before blank nodes were refused, loaded the way a restart loads it.
+    rdfResourceBackupDao.upsert(podId, resource, context, "<$resource> <${location.stringValue()}> _:place <$context> .\n")
+    podRepositoryCache.invalidate(pod.name)
+    assertNotNull(podFacade.getResource(ref, resource, listOf(context)), "the store loaded the old statement")
+
+    assertTrue(podFacade.deleteFromContext(ref, resource, context), "the old statement goes")
+    assertNull(podFacade.getResource(ref, resource))
+    assertNull(rdfResourceBackupDao.fetch(podId, resource, context), "and its backup row with it")
   }
 
   @Test

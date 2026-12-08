@@ -1,10 +1,14 @@
 package org.sempods.api.system.admin.pods
 
+import com.mongodb.MongoWriteException
+import com.mongodb.ServerAddress
+import com.mongodb.WriteError
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.mockk.verifyOrder
 import jakarta.ws.rs.WebApplicationException
+import org.bson.BsonDocument
 import org.bson.types.ObjectId
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsFacade
@@ -12,6 +16,7 @@ import org.sempods.SempodsUriBuilder
 import org.sempods.admin.AdminAuthorization
 import org.sempods.admin.AdminAuthorizer
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.ServedModules
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
@@ -24,7 +29,7 @@ import kotlin.test.assertFailsWith
  * The owner-checked delete when another delete of the same pod removes its row first — the
  * interleaving an HTTP test cannot place: both read the row, and only one removes it. And what the
  * create stages around the row: the pod's store and its management client, set up before the row
- * and gone again when neither the store nor the row could be written.
+ * and gone again when neither the store nor the row could be written, all in the pod's write block.
  */
 class AdminPodsEndpointTest {
 
@@ -40,6 +45,8 @@ class AdminPodsEndpointTest {
     every { acceptsManagementClient(any()) } returns true
   }
 
+  private val writeBlocks = PodWriteBlocks()
+
   private val endpoint = AdminPodsEndpoint(
     sempodsFacade = sempodsFacade,
     podDao = podDao,
@@ -49,6 +56,7 @@ class AdminPodsEndpointTest {
     sempodsUriBuilder = SempodsUriBuilder("https://pods.example"),
     served = ServedModules(contextLifecycle = true, podManagement = true),
     podGraphStores = podGraphStores,
+    writeBlocks = writeBlocks,
     adminAuthorizer = object : AdminAuthorizer {
       override fun authorize(authorizationHeader: String?) = AdminAuthorization.Authorized("admin")
     },
@@ -110,6 +118,30 @@ class AdminPodsEndpointTest {
       podGraphStores.create(match { it.name == "alice" })
       podDao.insert(name = "alice", owner = owner, id = any(), serviceClientEpoch = null)
     }
+    verify(exactly = 0) { podGraphStores.drop(any()) }
+  }
+
+  @Test
+  fun `a create runs in the pod's write block from its existence check on`() {
+    val inBlock = mutableListOf<Boolean>()
+    every { sempodsFacade.existsPod("alice") } answers { inBlock += writeBlocks.runs("alice"); false }
+    every { podGraphStores.create(any()) } answers { inBlock += writeBlocks.runs("alice") }
+    every { podDao.insert(name = "alice", owner = owner, id = any(), serviceClientEpoch = null) } returns checked
+
+    assertEquals(201, create())
+
+    assertEquals(listOf(true, true), inBlock)
+  }
+
+  @Test
+  fun `a create that loses the race on the row answers that the pod exists, and keeps the store`() {
+    every { sempodsFacade.existsPod("alice") } returns false
+    every { podDao.insert(name = "alice", owner = owner, id = any(), serviceClientEpoch = any()) } throws
+      MongoWriteException(WriteError(11000, "duplicate key", BsonDocument()), ServerAddress(), emptySet())
+
+    assertEquals(200, create(managementClient = "did:web:manager.example"))
+
+    verify { provisioning.discardManagement(match { it.ref.name == "alice" }) }
     verify(exactly = 0) { podGraphStores.drop(any()) }
   }
 

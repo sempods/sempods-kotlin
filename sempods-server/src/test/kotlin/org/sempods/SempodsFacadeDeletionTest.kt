@@ -8,6 +8,7 @@ import org.bson.types.ObjectId
 import org.junit.jupiter.api.Test
 import org.sempods.pods.InMemoryPodRepository
 import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
@@ -17,8 +18,13 @@ import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.spec.PodRef
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * [SempodsFacade.deletePod] against reads that run while it deletes — the interleavings an
@@ -47,6 +53,8 @@ class SempodsFacadeDeletionTest {
   /** The deployment's binding: the in-memory one until a test binds another. */
   private var stores: () -> PodGraphStores = { InMemoryPodGraphStores(cache) }
 
+  private val writeBlocks = PodWriteBlocks()
+
   private val facade = SempodsFacade(
     podDao = podDao,
     backupDao = backupDao,
@@ -63,6 +71,7 @@ class SempodsFacadeDeletionTest {
     podRepositoryCacheProvider = Provider { cache },
     podGraphStoresProvider = Provider { stores() },
     sempodsUriBuilder = SempodsUriBuilder("https://pods.example"),
+    writeBlocks = writeBlocks,
   ).also {
     cache = PodRepositoryCache(
       sempodsFacade = it,
@@ -98,6 +107,43 @@ class SempodsFacadeDeletionTest {
 
     assertEquals(listOf("alice"), dropped.map { it.name })
     verify { backupDao.deleteByPod(checkedId) }
+  }
+
+  @Test
+  fun `the store is dropped in the pod's write block, so a store that resolves the pod by name finds this one`() {
+    val inBlock = mutableListOf<Boolean>()
+    stores = {
+      object : PodGraphStores {
+        override fun forPod(pod: PodRef): PodGraphStore? = null
+        override fun create(pod: PodRef) = Unit
+        override fun drop(pod: PodRef) {
+          inBlock += writeBlocks.runs(pod.name)
+        }
+      }
+    }
+
+    facade.deletePod(checkedId)
+
+    assertEquals(listOf(true), inBlock)
+  }
+
+  @Test
+  fun `the delete waits for a write running in the pod's write block`() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val write = thread { writeBlocks.run("alice") { entered.countDown(); release.await() } }
+    entered.await()
+
+    val delete = thread { facade.deletePod(checkedId) }
+    delete.join(200)
+    assertTrue(delete.isAlive, "the delete started while the write ran")
+    assertNotNull(row, "the row is still there")
+
+    release.countDown()
+    delete.join(10_000)
+    write.join(10_000)
+    assertFalse(delete.isAlive)
+    assertNull(row, "the delete ran once the write was done")
   }
 
   @Test

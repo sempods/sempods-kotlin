@@ -41,13 +41,21 @@ class GraphChangeTest {
   }
 
   @Test
-  fun `a blank node is refused, as subject and as object`() {
+  fun `a delta adds no blank node, and may remove a blank-node value stored before that rule`() {
     assertFailsWith<IllegalArgumentException> {
       GraphChange.Delta(context, added = listOf(values.createStatement(Values.bnode(), name, Values.literal("x"))), removed = emptyList())
     }
     assertFailsWith<IllegalArgumentException> {
-      GraphChange.Delta(context, added = emptyList(), removed = listOf(values.createStatement(subject, name, Values.bnode())))
+      GraphChange.Delta(context, added = listOf(values.createStatement(subject, name, Values.bnode())), removed = emptyList())
     }
+    assertFailsWith<IllegalArgumentException> {
+      GraphChange.Delta(context, added = emptyList(), removed = listOf(values.createStatement(Values.bnode(), name, Values.literal("x"))))
+    }
+
+    val legacy = values.createStatement(subject, name, Values.bnode())
+    val delta = GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))
+
+    assertEquals(setOf(values.createStatement(subject, name, legacy.`object`, context)), delta.removed.toSet())
   }
 
   @Test

@@ -29,8 +29,9 @@ A write passes two layers: the pod layer decides what changes, the store applies
 
 ### The write block
 
-A write runs in its pod's **write block** (`PodWriteBlocks`, held by `PodFacade`): a pod's blocks run
-one at a time in this process, blocks of different pods side by side. Inside it `PodFacade`:
+A write runs in its pod's **write block** (`PodWriteBlocks`, one per process): a pod's blocks run
+one at a time in this process, blocks of different pods side by side. The pod's create and delete
+run in it too (see "Pod deletion" below). Inside it `PodFacade`:
 
 1. reads the subject's statements in the one context the write names;
 2. checks the write's preconditions against that read;
@@ -115,7 +116,8 @@ A resource is exactly its **own-subject** statements, and **blank nodes are forb
 `ResourceBoundary`): pod data is fully IRI/literal-valued, a nested value must be its own IRI-named
 resource. The HTTP layer rejects a violation with 400; the in-process write path has two backstops:
 
-- `GraphChange.Delta` refuses a blank node, and a statement of another context, when it is built.
+- `GraphChange.Delta` refuses a blank-node subject, a blank node it adds, and a statement of another
+  context, when it is built. A blank-node value it removes passes, so one stored before the rule can go.
 - `PodFacade` holds what a write **adds** to `ResourceBoundary`: the resource's own subject, and
   every IRI — subject, predicate, object, a literal's datatype, the context — an absolute RFC 3987
   IRI (`IriSyntax`). What a write removes is not judged, so a statement stored before a rule can
@@ -286,6 +288,11 @@ loads empty.
 is still there: here the backup rows and the cached `MemoryStore`. It removes the backup rows by the
 pod's id as well, whatever the binding, since a deployment that moved to a store of its own can
 still hold rows from before. The rest of the cascade, and its order, are the facade's.
+
+Both run in the pod's write block, the create from its existence check on. A write that holds the
+block finishes before the delete starts; one that waits for it finds no pod afterwards and answers
+`404`. And no create or delete of the name runs meanwhile, so `create` and `drop` reach the pod
+they were called for even in a store that resolves pods by name.
 
 The pod's own media are the one thing it does **not** drop: after the contexts are gone, it stamps
 the pod's rows `unreferencedSince` through `PodMediaDao.markPodUnreferenced` and leaves the bytes to

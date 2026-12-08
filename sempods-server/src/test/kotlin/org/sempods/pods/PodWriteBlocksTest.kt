@@ -1,8 +1,6 @@
 package org.sempods.pods
 
 import org.junit.jupiter.api.Test
-import org.sempods.spec.PodRef
-import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
@@ -12,8 +10,8 @@ import kotlin.test.assertFailsWith
 class PodWriteBlocksTest {
 
   private val blocks = PodWriteBlocks()
-  private val alice = PodRef(uri = URI("https://pods.example/alice/"), name = "alice", owner = "https://id.example/e/alice")
-  private val bob = PodRef(uri = URI("https://pods.example/bob/"), name = "bob", owner = "https://id.example/e/bob")
+  private val alice = "alice"
+  private val bob = "bob"
 
   @Test
   fun `blocks of one pod run one at a time, and the pod's entry goes with the last of them`() {

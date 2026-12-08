@@ -42,7 +42,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
  *
  * See docs/architecture/module-layering.md.
  */
-class PodFacade @Inject constructor(
+class PodFacade @Inject internal constructor(
   private val sempodsFacade: SempodsFacade,
   private val podGraphStores: PodGraphStores,
   private val podDao: PodDao,
@@ -50,9 +50,8 @@ class PodFacade @Inject constructor(
   private val podGrantsFacade: PodGrantsFacade,
   private val podMediaDao: PodMediaDao,
   private val sempodsUriBuilder: SempodsUriBuilder,
+  private val writeBlocks: PodWriteBlocks,
 ) {
-
-  private val writeBlocks = PodWriteBlocks()
 
   // -- store access --
 
@@ -65,7 +64,7 @@ class PodFacade @Inject constructor(
    * ([PodWriteBlocks]). Read the state a write decides on, check its preconditions and write it in
    * the same block; a tag the response echoes is read in it too, after the write.
    */
-  internal fun <T> writeBlock(pod: PodRef, block: () -> T): T = writeBlocks.run(pod, block)
+  internal fun <T> writeBlock(pod: PodRef, block: () -> T): T = writeBlocks.run(pod.name, block)
 
   /**
    * Commits the delta that turns [current] into [target], both [subject]'s statements in [context],

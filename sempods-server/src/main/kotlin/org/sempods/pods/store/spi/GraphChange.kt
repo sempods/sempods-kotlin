@@ -24,9 +24,9 @@ sealed interface GraphChange {
    * everything in [removed] is, and no statement is in both.
    *
    * Both hold statements of [context] alone: each statement passed in has [context] or no context,
-   * and is held here in [context]. A subject is an IRI and no object is a blank node
-   * (`write-through.md` §"Resource boundary"). Both are read-only, so what was checked here holds in
-   * every backend.
+   * and is held here in [context]. Every subject is an IRI. No object [added] is a blank node
+   * (`write-through.md` §"Resource boundary"); one [removed] may be, so a value stored before that
+   * rule can still go. Both are read-only, so what was checked here holds in every backend.
    */
   class Delta(
     override val context: IRI,
@@ -34,7 +34,9 @@ sealed interface GraphChange {
     removed: Collection<Statement>,
   ) : GraphChange {
 
-    val added: Model = inContext(added).unmodifiable()
+    val added: Model = inContext(added).also { model ->
+      require(model.none { it.`object` is BNode }) { "a delta adds a blank node; pod data is IRI- and literal-valued" }
+    }.unmodifiable()
 
     val removed: Model = inContext(removed).unmodifiable()
 
@@ -49,9 +51,7 @@ sealed interface GraphChange {
       require(st.context == null || st.context == context) {
         "a delta of $context carries a statement of ${st.context}"
       }
-      require(st.subject is IRI && st.`object` !is BNode) {
-        "a delta carries a blank node; pod data is IRI- and literal-valued"
-      }
+      require(st.subject is IRI) { "a delta carries a statement about a blank node; a resource is named by an IRI" }
       values.createStatement(st.subject, st.predicate, st.`object`, context)
     }
 

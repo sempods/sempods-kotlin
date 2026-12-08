@@ -22,6 +22,10 @@ interface PodGraphStores {
   /**
    * Sets up [pod]'s store, empty. The pod server calls it before it writes the pod's registry row,
    * so a pod is never served without a store. A store that is there already stays as it is.
+   *
+   * The pod server calls this and [drop] in the pod's write block: no write to the pod and no other
+   * create or drop of its name runs in this process meanwhile, so a store that addresses pods by
+   * [PodRef.name] reaches the pod it was called for.
    */
   fun create(pod: PodRef)
 

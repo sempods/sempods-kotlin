@@ -7,6 +7,8 @@ import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PodSignOutStore
 import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.PodWriteBlocks
+import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
@@ -25,7 +27,7 @@ import org.bson.types.ObjectId
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.commons.logging.LogSafeText
 
-class SempodsFacade @Inject constructor(
+class SempodsFacade @Inject internal constructor(
   private val podDao: PodDao,
   private val backupDao: RdfResourceBackupDao,
   private val podMediaDao: PodMediaDao,
@@ -43,6 +45,7 @@ class SempodsFacade @Inject constructor(
   private val podRepositoryCacheProvider: Provider<PodRepositoryCache>,
   private val podGraphStoresProvider: Provider<PodGraphStores>,
   private val sempodsUriBuilder: SempodsUriBuilder,
+  private val writeBlocks: PodWriteBlocks,
 ) {
 
   private val podIdCache = ConcurrentHashMap<String, ObjectId>()
@@ -104,9 +107,18 @@ class SempodsFacade @Inject constructor(
    * The pod's store goes through [PodGraphStores.drop] while the registry row is still there. The
    * backup rows this server wrote go by [podId] whatever the binding: a deployment that binds a store
    * of its own can still hold rows from writes before it did.
+   *
+   * It runs in the pod's write block ([PodWriteBlocks]), and reads the row again in it: no write to
+   * the pod and no create of its name runs meanwhile, so a store that resolves the pod by its name
+   * in [PodGraphStores.drop] finds this pod and no other.
    */
   internal fun deletePod(podId: ObjectId): Boolean {
-    val row = podDao.fetchById(podId)
+    val name = podDao.fetchById(podId)?.name ?: return removePod(podId, row = null)
+    return writeBlocks.run(name) { removePod(podId, row = podDao.fetchById(podId)) }
+  }
+
+  /** [deletePod]'s cascade, for [row] as read in the pod's write block, or `null` where it is gone. */
+  private fun removePod(podId: ObjectId, row: PodDbo?): Boolean {
     val name = row?.name
     val repositories = podRepositoryCacheProvider.get()
     name?.let { repositories.invalidate(it, podId) }
