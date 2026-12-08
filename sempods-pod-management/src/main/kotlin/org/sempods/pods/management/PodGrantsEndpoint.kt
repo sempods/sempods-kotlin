@@ -26,6 +26,8 @@ import org.sempods.api.pod.system.auth.PodGrantManagementRoutes
  * - `DELETE {pod}/_system/auth/grants/{context}/people/{webId}/apps/{clientId}` — withdraw one of their delegations.
  * - `DELETE {pod}/_system/auth/grants/{context}/apps/{clientId}` — withdraw an owner's delegation.
  * - `DELETE {pod}/_system/auth/grants/{context}/services/{clientId}` — withdraw a service's, at `If-Match`.
+ * - `DELETE {pod}/_system/auth/grants/apps/{clientId}` — revoke an owner's app on every context.
+ * - `DELETE {pod}/_system/auth/grants/people/{webId}/apps/{clientId}` — revoke one of a person's apps on every context.
  *
  * Who may and what each answers are the server's, run as one checked operation per route
  * ([PodGrantManagementRoutes]): they are its grant model. What is here is the wire surface.
@@ -86,6 +88,23 @@ class PodGrantsEndpoint @Inject constructor(
     @PathParam("clientId") clientId: String,
     @Context requestContext: ContainerRequestContext,
   ): Response = routes.withdrawApp(pod, context, clientId, requestContext)
+
+  @DELETE
+  @Path("apps/{clientId}")
+  fun revokeApp(
+    @PathParam("pod") pod: String,
+    @PathParam("clientId") clientId: String,
+    @Context requestContext: ContainerRequestContext,
+  ): Response = routes.revokeApp(pod, clientId, requestContext)
+
+  @DELETE
+  @Path("people/{webId}/apps/{clientId}")
+  fun revokeDelegation(
+    @PathParam("pod") pod: String,
+    @PathParam("webId") webId: String,
+    @PathParam("clientId") clientId: String,
+    @Context requestContext: ContainerRequestContext,
+  ): Response = routes.revokeDelegation(pod, webId, clientId, requestContext)
 
   @DELETE
   @Path("{context}/services/{clientId}")

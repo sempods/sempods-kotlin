@@ -218,8 +218,8 @@ cannot remove that one either.
 
 ## Managing grants
 
-An owner console shows the grants on each context, withdraws them, and sets what a person holds.
-The routes take one of two bearers:
+An owner console shows the grants on each context, withdraws them, sets what a person holds, and
+revokes an app entirely. The routes take one of two bearers:
 
 | Bearer | What it manages |
 |---|---|
@@ -242,6 +242,8 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 | `DELETE /_system/auth/grants/{context}/people/{webId}/apps/{clientId}` | Withdraw what the person delegated to the app there, and keep their own grants and other apps |
 | `DELETE /_system/auth/grants/{context}/apps/{clientId}` | Withdraw what the owner delegated to the app there |
 | `DELETE /_system/auth/grants/{context}/services/{clientId}` | Withdraw the service's direct grants there and keep its others; send `If-Match` with its `grants_version` |
+| `DELETE /_system/auth/grants/apps/{clientId}` | Revoke the owner's app on every context, with its refresh tokens |
+| `DELETE /_system/auth/grants/people/{webId}/apps/{clientId}` | Revoke the person's app on every context, with its refresh tokens; keep their own grants and other apps |
 
 `{context}` may also be the context namespace `{pod}/_system/contexts`, where a `manage` reaching
 every context is anchored. It answers like a context: its holders are those managing every
@@ -333,6 +335,22 @@ their own grants stay, and so do their other apps. Bob and Carol who signed in t
 two delegations, one under each of them, and withdrawing Bob's leaves Carol's. A delegation reaching
 the context from an ancestor answers `409`. The owner's apps are withdrawn under `apps`.
 
+Revoking an app ends what one holder gave it on every context, the refresh tokens it holds for
+them, and the consent they gave, as the consent page's "Remove access" does. The app's next request
+reaches none of those grants, its refresh token is answered `invalid_grant`, a consent page rendered
+before cannot hand the access back, and the app asks for consent again to come back. An access token
+carrying `public-read` still reads the public contexts until it expires, as a request without a token
+does. Revoking Bob's app leaves Carol's delegation to it. A bearer revokes an app when its `manage`
+reaches every grant the app holds. Refresh tokens and a feature scope such as `public-read` belong to
+no context and end with those grants. An authority to manage the pod reaches every context, so an
+app holding one takes `manage` on every context, and so does an app holding nothing anchored at a
+context, such as one with refresh tokens alone. The owner may have approved such an authority under
+any WebID linked to theirs: what the app holds under that WebID is the owner's too, and the reach is
+checked against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
+`family/kids#read` alone, its refresh tokens included. It is answered `403` for an app that also
+holds `notes#read` or an authority to manage the pod, and withdraws that app's grants on
+`family/kids` instead; only `manage` on every context ends the authority.
+
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:
 
@@ -369,17 +387,18 @@ same consent URL then offers "Allow again".
 | Answer | When |
 |---|---|
 | `200` | Set; the person's entry |
-| `204` | Withdrawn |
+| `204` | Withdrawn or revoked |
 | `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
-| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a set by a service holding `manage`; the authority after a change of owner, or a set under an authority approved before it could share |
-| `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names |
+| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a revocation where one of the app's grants, or its authority to manage the pod, lies outside that `manage`; a set by a service holding `manage`; the authority after a change of owner, or a set under an authority approved before it could share |
+| `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names. A revocation of an app holding nothing within that reach, or of an app of the owner's under `people` |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |
 | `428` | Withdrawing a service without `If-Match` |
 
 Every call a service makes is in the [service audit log](operations.md#service-audit-retention)
 with its answer, and a set or a withdrawal with the person or client, the context and the grants
-before and after. An application's calls are not.
+before and after. A revocation records the app and every grant it held, and no context. An
+application's calls are not.
 
 Setting the grants of an app or a service is not offered. The
 [pod management client](../../../sempods-pod-management-client/README.md) wraps these routes for

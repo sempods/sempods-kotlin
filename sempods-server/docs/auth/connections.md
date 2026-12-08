@@ -6,7 +6,8 @@
 
 A user can let an app stay connected after the browser closes. For example, Alice approves Notes
 for a durable connection. Notes renews its tokens without another login until the connection
-expires, is disconnected, or is ended by sign-out.
+expires, is disconnected in the consent dialog or [revoked by a manager](service-clients.md#managing-grants),
+or is ended by sign-out.
 
 ## `offline_access`
 

@@ -18,7 +18,6 @@ import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.oauth.DynamicClientStore
 import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
-import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PodSignOut
 import org.sempods.pods.oauth.SessionPrincipal
 
@@ -45,10 +44,10 @@ class PodConsentFlow @Inject internal constructor(
   private val podGrantsFacade: PodGrantsFacade,
   private val consentDecisionStore: PodConsentDecisionStore,
   private val consentTransactionStore: ConsentTransactionStore,
-  private val refreshTokenStore: PodRefreshTokenStore,
   private val podSignOut: PodSignOut,
   private val appHoldings: PodAppHoldings,
   private val consentSelection: ConsentSelection,
+  private val disconnection: PodAppDisconnection,
 ) {
 
   internal fun submit(
@@ -435,22 +434,6 @@ class PodConsentFlow @Inject internal constructor(
   }
 
   /**
-   * [recordDecision] for the one write that ends what this app holds, which is what a stale page is
-   * compared against.
-   */
-  private fun recordDisconnect(
-    pod: HostedPod,
-    clientId: String,
-    identity: PersonIdentity,
-  ): PodConsentDecisionStore.Decision {
-    val forSubject = consentDecisionStore.recordDisconnect(pod.id, clientId, identity.webId)
-    identity.allUris.filterNot { it == identity.webId }.forEach { alias ->
-      consentDecisionStore.recordDisconnect(pod.id, clientId, alias)
-    }
-    return forSubject
-  }
-
-  /**
    * [recordDecision] for a dialog that put no lifetime question to the person.
    *
    * Written under every URI that names them for the same reason the other one is.
@@ -468,10 +451,8 @@ class PodConsentFlow @Inject internal constructor(
   }
 
   /**
-   * End what this app holds for this person.
-   *
-   * Removes grants, records the disconnect and revokes the refresh families. Moving the decision's
-   * generation also ends outstanding codes and management authorities. The client receives
+   * End what this app holds for this person ([PodAppDisconnection]), under every URI that names
+   * them: `holdsAnything` counted an authorization made under an alias too. The client receives
    * `access_denied`.
    */
   private fun disconnectApp(
@@ -481,23 +462,10 @@ class PodConsentFlow @Inject internal constructor(
     target: Redirectable,
     state: String?,
   ): PodConsentResult {
-    // Once per URI that names the person, because that is how the rows are keyed: an authorization
-    // made under an alias is one this person can end, and `holdsAnything` already counted it.
-    identity.allUris.forEach { uri ->
-      podGrantsFacade.replaceGrants(
-        pod = pod,
-        recipient = GrantRecipient.Delegation(clientId = clientId, webId = uri, aliases = identity.allUris),
-        selection = emptySet(),
-        grantedBy = identity.webId,
-      )
-    }
-    val decision = recordDisconnect(pod, clientId, identity)
-    val revoked = refreshTokenStore.revokeForUser(
-      pod.id, clientId, identity.allUris, reason = PodRefreshTokenStore.RevocationReason.DISCONNECT,
-    )
+    val ended = disconnection.disconnect(pod, clientId, identity.webId, identity.allUris)
     logger.info {
       "[oauth/consent] App disconnected: pod='${pod.name}', clientId='$clientId', " +
-          "webId='${identity.webId}', revokedRows=$revoked, generation=${decision.generation}"
+          "webId='${identity.webId}', revokedRows=${ended.revokedRows}, generation=${ended.generation}"
     }
     return failed(target, OAuthErrorCode.ACCESS_DENIED, "app disconnected", state)
   }

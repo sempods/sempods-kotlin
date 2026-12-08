@@ -219,6 +219,10 @@ internal class GrantHoldersSnapshot(
   fun personKnownBy(spellings: Set<String>): Set<String>? =
     people.firstOrNull { person -> person.uris.any(spellings::contains) }?.uris
 
+  /** Every URI of the people, other than the owner, known by one of [uris]. Empty for nobody. */
+  fun urisOfPeopleKnownBy(uris: Set<String>): Set<String> =
+    people.filter { person -> person.uris.any(uris::contains) }.flatMapTo(mutableSetOf()) { it.uris }
+
   /** Whether the service [clientId] holds a grant anchored within the manager's reach, anywhere on the pod. */
   fun seesService(clientId: String): Boolean =
     services.any { service -> service.clientId == clientId && service.grants.any { within(it.contextUri) } }
