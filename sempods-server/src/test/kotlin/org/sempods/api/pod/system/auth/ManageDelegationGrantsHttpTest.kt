@@ -393,6 +393,44 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `only manage on every context revokes an authority approved and not yet exchanged, and its code is refused`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val tool = newApp(owned)
+    consent(owned, owned.webId, tool, setOf("$family#read"))
+    // A management consent writes no grant, and the authority's row is written at the exchange.
+    val code = consentCode(owned, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+    val everything = ownerConsole(owned)
+
+    val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(tool.clientId) }
+
+    assertEquals(403, refused.status, "the approved authority manages the whole pod before its code is exchanged")
+    assertTrue(everything.revokeApp(tool.clientId))
+    assertFalse(everything.revokeApp(tool.clientId), "the code the revocation refused holds nothing")
+    val exchanged = flow.exchangeCode(owned.pod, tool, code)
+    assertEquals(400, exchanged.statusCode, exchanged.responseBody)
+    assertTrue("invalid_grant" in exchanged.responseBody, exchanged.responseBody)
+  }
+
+  @Test
+  fun `an approved authority a later consent superseded is not counted in a revocation`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val tool = newApp(owned)
+    val superseded = consentCode(owned, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    consent(owned, owned.webId, tool, setOf("$family#read"))
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+
+    assertTrue(subtree.revokeApp(tool.clientId), "family#read lies within family#manage, and the earlier code no longer redeems")
+    assertEquals(400, flow.exchangeCode(owned.pod, tool, superseded).statusCode)
+  }
+
+  @Test
   fun `a subtree console withdraws a delegation anchored within its reach, and is refused one inherited there or outside it`() {
     val owned = ownedPod()
     val family = owned.context("family")
@@ -668,12 +706,23 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     scope: String? = null,
     cookie: String = signIn(owned.pod.name, webId, alsoKnownAs).cookie,
   ): DelegatedAccessFlow.Tokens {
+    val exchanged = flow.exchangeCode(owned.pod, app, consentCode(owned, app, scopes, scope, cookie))
+    assertEquals(200, exchanged.statusCode, exchanged.responseBody)
+    return DelegatedAccessFlow.Tokens.of(exchanged)
+  }
+
+  /** The code [consent] exchanges, left unexchanged. Signed in as the owner unless [cookie] says otherwise. */
+  private fun consentCode(
+    owned: Owned,
+    app: DelegatedAccessFlow.App,
+    scopes: Set<String>,
+    scope: String? = null,
+    cookie: String = owned.cookie,
+  ): String {
     val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)
-    val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
-    assertEquals(200, exchanged.statusCode, exchanged.responseBody)
-    return DelegatedAccessFlow.Tokens.of(exchanged)
+    return flow.codeFrom(submitted)
   }
 
   private class Console(val clientId: String, val token: String)

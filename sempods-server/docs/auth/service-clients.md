@@ -349,9 +349,10 @@ does. Revoking Bob's app leaves Carol's delegation to it. A bearer revokes an ap
 reaches every grant the app holds. Refresh tokens and a feature scope such as `public-read` belong to
 no context and end with those grants. An authority to manage the pod reaches every context, so an
 app holding one takes `manage` on every context, and so does an app holding nothing anchored at a
-context, such as one with refresh tokens alone. The owner may have approved such an authority under
-any WebID linked to theirs: what the app holds under that WebID is the owner's too, and the reach is
-checked against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
+context, such as one with refresh tokens alone. An authority counts from its approval: revoking the
+app before it exchanges the code ends the authority, and the exchange is refused. The owner may have
+approved such an authority under any WebID linked to theirs: what the app holds under that WebID is
+the owner's too, and the reach is checked against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
 `family/kids#read` alone, its refresh tokens included. It is answered `403` for an app that also
 holds `notes#read` or an authority to manage the pod, and withdraws that app's grants on
 `family/kids` instead; only `manage` on every context ends the authority.

@@ -140,4 +140,62 @@ class AuthorizationCodeStoreTest {
     assertEquals("n-1", entry.nonce)
     assertEquals(setOf("u", "urn:sempods:e:u"), entry.subjectUris)
   }
+
+  @Test
+  fun `a live code is held for its subject under the generation it was issued under`() {
+    val subject = "https://id.test/e/${UUID.randomUUID()}"
+    val code = issueAuthority(subject, alsoKnownAs = "https://id.test/e/${UUID.randomUUID()}", generation = 3)
+    fun holds(realm: String = "pod-a", clientId: String = "dyn:tool", scope: String = "manage", generations: Map<String, Long>) =
+      store.holdsLive(realm = realm, clientId = clientId, scope = scope, generations = generations)
+
+    assertTrue(holds(generations = mapOf("https://id.test/e/other" to 3L, subject to 3L)), "one subject is enough")
+    assertFalse(holds(generations = mapOf(subject to 4L)), "a later answer superseded it")
+    assertFalse(holds(realm = "pod-b", generations = mapOf(subject to 3L)))
+    assertFalse(holds(clientId = "dyn:other", generations = mapOf(subject to 3L)))
+    assertFalse(holds(scope = "read", generations = mapOf(subject to 3L)))
+    assertFalse(holds(generations = emptyMap()))
+    assertNotNull(store.consume(code))
+    assertFalse(holds(generations = mapOf(subject to 3L)), "an exchanged code is gone")
+  }
+
+  @Test
+  fun `a code is held for its subject alone, not for the other URIs it records`() {
+    // The exchange reads the generation under the subject, so only a disconnect under the subject
+    // refuses the code. A match on another URI would name a code that disconnect leaves redeemable.
+    val (subject, alias) = "https://id.test/e/${UUID.randomUUID()}" to "https://id.test/e/${UUID.randomUUID()}"
+    issueAuthority(subject, alsoKnownAs = alias, generation = 1)
+
+    assertFalse(store.holdsLive(realm = "pod-a", clientId = "dyn:tool", scope = "manage", generations = mapOf(alias to 1L)))
+  }
+
+  @Test
+  fun `an expired code is not held, and the query has its index`() {
+    val subject = "https://id.test/e/${UUID.randomUUID()}"
+    raw.insertOne(
+      Document().apply {
+        put("_id", sha256Hex(UUID.randomUUID().toString()))
+        put("subject", subject); put("realm", "pod-a"); put("clientId", "dyn:tool")
+        put("scopes", listOf("manage")); put("redirectUri", "r"); put("consentGeneration", 1L)
+        put("expiresAt", Date(System.currentTimeMillis() - 1_000))
+      },
+    )
+
+    assertFalse(store.holdsLive(realm = "pod-a", clientId = "dyn:tool", scope = "manage", generations = mapOf(subject to 1L)))
+    assertTrue(
+      raw.listIndexes().any { it["key"] == Document("realm", 1).append("clientId", 1).append("subject", 1) },
+      "realm, clientId and subject are indexed",
+    )
+  }
+
+  private fun issueAuthority(subject: String, alsoKnownAs: String, generation: Long): String = store.issue(
+    subject = subject,
+    realm = "pod-a",
+    clientId = "dyn:tool",
+    scopes = setOf("manage"),
+    redirectUri = "http://127.0.0.1:1/cb",
+    codeChallenge = "challenge",
+    codeChallengeMethod = "S256",
+    consentGeneration = generation,
+    subjectUris = setOf(subject, alsoKnownAs),
+  )
 }
