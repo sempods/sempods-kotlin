@@ -226,6 +226,21 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
   }
 
   /**
+   * Removes every row [appId] holds on [podId] under any of [webIds], whatever it grants. Covered by
+   * the unique index's `(appId, podId, webId)` prefix.
+   */
+  internal fun deleteForApp(podId: ObjectId, appId: String, webIds: Collection<String>): Long {
+    if (webIds.isEmpty()) return 0L
+    return grantRows.deleteMany(
+      Filters.and(
+        Filters.eq(PodGrantDboFields.podId, podId),
+        Filters.eq(PodGrantDboFields.appId, appId),
+        Filters.`in`(PodGrantDboFields.webId, webIds.distinct()),
+      ),
+    ).deletedCount
+  }
+
+  /**
    * Replaces the full set of grants for `(podId, appId, webId)` with [grants].
    * Used by the OAuth consent flow where the user's checkbox submission is the
    * authoritative new state — grants not in the submitted set must be revoked.

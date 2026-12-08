@@ -109,13 +109,6 @@ class PodGrantHolders @Inject internal constructor(
     )
   }
 
-  /**
-   * Every grant [clientId] holds on [pod] for whoever [webIds] name, whatever any manager's reach:
-   * the rows a disconnect over [webIds] removes.
-   */
-  internal fun appGrants(pod: HostedPod, clientId: String, webIds: Collection<String>): List<ScopeValidationResult.Context> =
-    parse(pod, podGrantsFacade.appGrants(pod.id, clientId, webIds))
-
   /** The people holding WebID grants on [pod] under a WebID other than its owner's, before their delegations are attached. */
   private fun people(pod: HostedPod): People {
     val people = People()

@@ -340,14 +340,15 @@ them, and the consent they gave, as the consent page's "Remove access" does. The
 reaches none of those grants, its refresh token is answered `invalid_grant`, a consent page rendered
 before cannot hand the access back, and the app asks for consent again to come back. An access token
 carrying `public-read` still reads the public contexts until it expires, as a request without a token
-does. Revoking Bob's app leaves Carol's delegation to it. A refresh token belongs to no context, so
-only a bearer whose `manage` reaches every grant the app holds may revoke it; in practice that is
-`manage` on every context. That bearer also revokes an app holding no grant: one with refresh tokens
-alone, or one with an authority to manage the pod that the owner approved, under any WebID linked to
-theirs. What the app holds under such a WebID is the owner's too, and the reach is checked against it.
-Bob's console, holding `family/kids#manage`, revokes Dan's app that holds `family/kids#read` alone.
-It is answered `403` for an app that also holds `notes#read`, and withdraws that app on
-`family/kids` instead.
+does. Revoking Bob's app leaves Carol's delegation to it. A refresh token belongs to no context, and
+an authority to manage the pod reaches every context. So only a bearer whose `manage` reaches every
+grant the app holds, and every context if it holds such an authority, may revoke it; in practice that
+is `manage` on every context. That bearer also revokes an app holding no grant: one with refresh
+tokens alone, or one with an authority to manage the pod that the owner approved, under any WebID
+linked to theirs. What the app holds under such a WebID is the owner's too, and the reach is checked
+against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
+`family/kids#read` alone. It is answered `403` for an app that also holds `notes#read` or an
+authority to manage the pod, and withdraws that app on `family/kids` instead.
 
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:
@@ -387,7 +388,7 @@ same consent URL then offers "Allow again".
 | `200` | Set; the person's entry |
 | `204` | Withdrawn or revoked |
 | `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
-| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a revocation where one of the app's grants lies outside that `manage`; a set by a service holding `manage`; the authority after a change of owner, or a set under an authority approved before it could share |
+| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a revocation where one of the app's grants, or its authority to manage the pod, lies outside that `manage`; a set by a service holding `manage`; the authority after a change of owner, or a set under an authority approved before it could share |
 | `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names. A revocation of an app holding nothing within that reach, or of an app of the owner's under `people` |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |

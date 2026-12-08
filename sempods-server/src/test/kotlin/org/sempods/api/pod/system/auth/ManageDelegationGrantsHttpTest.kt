@@ -204,6 +204,25 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `revoking one app of a former owner leaves another app they delegated to`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val (revoked, kept) = newApp(owned) to newApp(owned)
+    consent(owned, owned.webId, revoked, setOf("$notes#read"))
+    consent(owned, owned.webId, kept, setOf("$notes#read"))
+    val newOwner = person()
+    podDao.setOwner(checkNotNull(owned.pod.id), newOwner)
+    val grants = grants(owned, connect(owned, newOwner, setOf(owned.everyContext)).token)
+
+    assertTrue(grants.revokeDelegation(owned.webId, revoked.clientId))
+
+    val podId = checkNotNull(owned.pod.id).toPodId()
+    // Nothing backs the former owner's delegations any more; ending them is not this revocation's.
+    assertEquals(setOf("$notes#read"), podGrantsFacade.appGrants(podId, kept.clientId, listOf(owned.webId)))
+    assertTrue(refreshTokenStore.liveFamilies(podId, kept.clientId, listOf(owned.webId)).isNotEmpty())
+  }
+
+  @Test
   fun `a subtree console revokes an app whose every grant lies within its reach, and is refused one reaching beyond it`() {
     val owned = ownedPod()
     val family = owned.context("family")
@@ -266,6 +285,26 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
 
     assertEquals(401, serviceClients(owned, manager.accessToken).statusCode, "the authority ended with the app")
     assertFalse(grants.revokeApp(tool.clientId), "nothing left to revoke")
+  }
+
+  @Test
+  fun `only manage on every context revokes an app holding an authority to manage the pod`() {
+    val owned = ownedPod()
+    val family = owned.context("family")
+    val bob = person()
+    podGrantsFacade.addWebIdGrants(owned.hosted(), bob, listOf("$family#manage"), grantedBy = owned.webId)
+    val tool = newApp(owned)
+    consent(owned, owned.webId, tool, setOf("$family#read"))
+    val manager = consent(owned, owned.webId, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE)
+    val subtree = grants(owned, connect(owned, bob, setOf("$family#manage")).token)
+    val everything = grants(owned, connect(owned, owned.webId, setOf(owned.everyContext)).token)
+
+    val refused = assertThrows<SempodsStatusException> { subtree.revokeApp(tool.clientId) }
+
+    assertEquals(403, refused.status, "its family#read lies within family#manage, its authority manages the whole pod")
+    assertEquals(200, serviceClients(owned, manager.accessToken).statusCode, "and stands")
+    assertTrue(everything.revokeApp(tool.clientId))
+    assertEquals(401, serviceClients(owned, manager.accessToken).statusCode)
   }
 
   @Test

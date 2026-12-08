@@ -462,7 +462,7 @@ class PodConsentFlow @Inject internal constructor(
     target: Redirectable,
     state: String?,
   ): PodConsentResult {
-    val ended = disconnection.disconnect(pod, clientId, identity.webId, identity.allUris, grantedBy = identity.webId)
+    val ended = disconnection.disconnect(pod, clientId, identity.webId, identity.allUris)
     logger.info {
       "[oauth/consent] App disconnected: pod='${pod.name}', clientId='$clientId', " +
           "webId='${identity.webId}', revokedRows=${ended.revokedRows}, generation=${ended.generation}"

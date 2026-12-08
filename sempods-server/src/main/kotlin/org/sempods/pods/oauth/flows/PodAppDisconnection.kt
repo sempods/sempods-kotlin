@@ -2,7 +2,6 @@ package org.sempods.pods.oauth.flows
 
 import com.google.inject.Inject
 import org.sempods.pods.HostedPod
-import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
@@ -24,30 +23,22 @@ internal class PodAppDisconnection @Inject constructor(
 ) {
 
   /**
-   * Disconnects [clientId] from the person [uris] name, [webId] among them.
+   * Disconnects [clientId] from the person [uris] name, [webId] among them. What the person gave
+   * another app stays, whatever backs it.
    *
-   * Every row is keyed by whichever URI authenticated, so each step runs once per URI: an
+   * Every row is keyed by whichever URI authenticated, so each step covers every URI: an
    * authorization made under an alias is one this person holds too (`SPS-AUTH-061`).
    *
    * @param webId the URI whose consent decision the answer reports.
-   * @param grantedBy who the change is recorded as made by: the person, or the manager revoking.
    */
   fun disconnect(
     pod: HostedPod,
     clientId: String,
     webId: String,
     uris: Collection<String>,
-    grantedBy: String,
   ): Disconnection {
     val every = (listOf(webId) + uris).distinct()
-    every.forEach { uri ->
-      podGrantsFacade.replaceGrants(
-        pod = pod,
-        recipient = GrantRecipient.Delegation(clientId = clientId, webId = uri, aliases = every),
-        selection = emptySet(),
-        grantedBy = grantedBy,
-      )
-    }
+    podGrantsFacade.removeDelegations(pod, clientId, every)
     val decision = consentDecisionStore.recordDisconnect(pod.id, clientId, webId)
     every.filterNot { it == webId }.forEach { alias -> consentDecisionStore.recordDisconnect(pod.id, clientId, alias) }
     val revoked = refreshTokenStore.revokeForUser(pod.id, clientId, every, reason = PodRefreshTokenStore.RevocationReason.DISCONNECT)

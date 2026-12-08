@@ -55,7 +55,7 @@ import java.util.Base64
  * |---|---|
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
  * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
- * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [revokeApp], [revokeDelegation]: one of the app's grants lies outside the token's reach; [setPerson] by a service holding `manage`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
+ * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [revokeApp], [revokeDelegation]: one of the app's grants, or its authority to manage the pod, lies outside the token's reach; [setPerson] by a service holding `manage`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
  * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal or a revocation answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
@@ -150,10 +150,10 @@ class SempodsPodGrants(
    * revoke within the token's reach, or a pod without this route, which still lists the app in
    * [holders].
    *
-   * The token's `manage` must reach every grant the app holds, in practice `manage` on every context:
-   * the refresh tokens belong to no context. A token reaching some of them but not all is refused
-   * with a [SempodsStatusException] carrying `403`, and [withdrawApp] on each context withdraws it
-   * instead.
+   * The token's `manage` must reach every grant the app holds, and every context if it holds an
+   * authority to manage the pod: in practice `manage` on every context, since the refresh tokens
+   * belong to no context. A token reaching some of that but not all is refused with a
+   * [SempodsStatusException] carrying `403`, and [withdrawApp] on each context withdraws it instead.
    */
   @Throws(IOException::class)
   fun revokeApp(clientId: String): Boolean {
