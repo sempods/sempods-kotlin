@@ -92,9 +92,21 @@ class PodFacade @Inject constructor(
 
   // -- resource operations --
 
-  /** The resource's statements in every context it has, or `null` when it has none. */
-  internal fun getResource(pod: PodRef, resourceUri: URI): Model? =
-    store(pod).resource(resourceUri.toIri(), GraphScope.AllContexts).takeUnless { it.isEmpty() }
+  /**
+   * The resource's statements in [contexts], or in every context it has for `null`; `null` when it
+   * has none there. A read that may see no context does not reach the store.
+   */
+  internal fun getResource(pod: PodRef, resourceUri: URI, contexts: Collection<URI>? = null): Model? {
+    val scope = readScope(contexts) ?: return null
+    return store(pod).resource(resourceUri.toIri(), scope).takeUnless { it.isEmpty() }
+  }
+
+  /** The scope of a read of [contexts], every context for `null`; `null` for a read of none. */
+  private fun readScope(contexts: Collection<URI>?): GraphScope? = when {
+    contexts == null -> GraphScope.AllContexts
+    contexts.isEmpty() -> null
+    else -> GraphScope.Contexts(contexts.map { it.toIri() })
+  }
 
   internal fun getResourceInContext(pod: PodRef, resourceUri: URI, contextUri: URI): Model? =
     resourceIn(pod, resourceUri.toIri(), contextUri.toIri()).takeUnless { it.isEmpty() }
@@ -391,11 +403,7 @@ class PodFacade @Inject constructor(
     predicateUri: URI,
     contexts: Collection<URI>?,
   ): Model {
-    val scope = when {
-      contexts == null -> GraphScope.AllContexts
-      contexts.isEmpty() -> return LinkedHashModel()
-      else -> GraphScope.Contexts(contexts.map { it.toIri() })
-    }
+    val scope = readScope(contexts) ?: return LinkedHashModel()
     val predicate = predicateUri.toIri()
     return store(pod).resource(subjectUri.toIri(), scope).filterTo(LinkedHashModel()) { it.predicate == predicate }
   }
@@ -427,6 +435,8 @@ class PodFacade @Inject constructor(
    * Add one value to the slot `(subject, predicate)` in [contextUri]. Idempotent: if the
    * exact statement already exists, returns [SlotAddOutcome.ALREADY_PRESENT] and does not
    * touch the store (RDF set semantics; see sempods-spec `spec/core/lod-crud.md` §5 §"Acknowledged deviations" 3).
+   * The same where the store answers that the commit changed nothing, as a store that normalises a
+   * value it already holds in another spelling does.
    */
   internal fun addSlotValue(
     pod: PodRef,
@@ -443,8 +453,7 @@ class PodFacade @Inject constructor(
       return@writeBlock SlotAddOutcome.ALREADY_PRESENT
     }
     val target = LinkedHashModel(current).apply { add(subject, predicate, value, context) }
-    write(pod, subject, context, current = current, target = target)
-    SlotAddOutcome.CREATED
+    if (write(pod, subject, context, current = current, target = target)) SlotAddOutcome.CREATED else SlotAddOutcome.ALREADY_PRESENT
   }
 
   /**

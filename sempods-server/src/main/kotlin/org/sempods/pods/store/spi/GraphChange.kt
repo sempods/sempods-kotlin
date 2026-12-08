@@ -25,7 +25,8 @@ sealed interface GraphChange {
    *
    * Both hold statements of [context] alone: each statement passed in has [context] or no context,
    * and is held here in [context]. A subject is an IRI and no object is a blank node
-   * (`write-through.md` §"Resource boundary").
+   * (`write-through.md` §"Resource boundary"). Both are read-only, so what was checked here holds in
+   * every backend.
    */
   class Delta(
     override val context: IRI,
@@ -33,9 +34,9 @@ sealed interface GraphChange {
     removed: Collection<Statement>,
   ) : GraphChange {
 
-    val added: Model = inContext(added)
+    val added: Model = inContext(added).unmodifiable()
 
-    val removed: Model = inContext(removed)
+    val removed: Model = inContext(removed).unmodifiable()
 
     init {
       require(this.added.none { it in this.removed }) { "a statement is both added to and removed from $context" }
@@ -68,16 +69,16 @@ sealed interface GraphChange {
 /**
  * What a [PodGraphStore.commit] changed: the statements it added and the ones it removed, each in
  * its context. Net, so a statement the store already held is not in [added], and one it did not
- * hold is not in [removed].
+ * hold is not in [removed]. Both are read-only.
  *
  * An empty receipt is a commit that changed nothing. The change sequence that names a commit
  * arrives with the pod's journal ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
  */
 class CommitReceipt(added: Model, removed: Model) {
 
-  val added: Model = LinkedHashModel(added)
+  val added: Model = LinkedHashModel(added).unmodifiable()
 
-  val removed: Model = LinkedHashModel(removed)
+  val removed: Model = LinkedHashModel(removed).unmodifiable()
 
   /** Whether the commit changed the store. */
   val changed: Boolean get() = added.isNotEmpty() || removed.isNotEmpty()

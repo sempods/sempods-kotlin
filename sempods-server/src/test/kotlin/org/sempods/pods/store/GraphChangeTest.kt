@@ -60,6 +60,17 @@ class GraphChangeTest {
   }
 
   @Test
+  fun `a delta cannot be changed once it is built`() {
+    val held = values.createStatement(subject, name, Values.literal("held"), context)
+    val delta = GraphChange.Delta(context, added = listOf(held), removed = emptyList())
+    val elsewhere = values.createStatement(subject, name, Values.literal("x"), Values.iri("https://pod.example/other"))
+
+    assertFailsWith<UnsupportedOperationException> { delta.added.add(elsewhere) }
+    assertFailsWith<UnsupportedOperationException> { delta.removed.add(held) }
+    assertEquals(setOf(held), delta.added.toSet())
+  }
+
+  @Test
   fun `a delta with nothing in it is empty`() {
     assertTrue(GraphChange.Delta(context, added = emptyList(), removed = emptyList()).isEmpty())
   }

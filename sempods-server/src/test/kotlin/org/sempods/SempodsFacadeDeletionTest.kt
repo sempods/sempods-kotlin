@@ -15,6 +15,8 @@ import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
 import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.spec.PodRef
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
@@ -42,8 +44,12 @@ class SempodsFacadeDeletionTest {
 
   private lateinit var cache: PodRepositoryCache
 
+  /** The deployment's binding: the in-memory one until a test binds another. */
+  private var stores: () -> PodGraphStores = { InMemoryPodGraphStores(cache) }
+
   private val facade = SempodsFacade(
     podDao = podDao,
+    backupDao = backupDao,
     podMediaDao = mockk(relaxed = true),
     podContextsDao = mockk(relaxed = true),
     podGrantsDao = mockk(relaxed = true),
@@ -55,7 +61,7 @@ class SempodsFacadeDeletionTest {
     podServiceClientStore = mockk(relaxed = true),
     podServiceAuditLogDao = mockk(relaxed = true),
     podRepositoryCacheProvider = Provider { cache },
-    podGraphStoresProvider = Provider { InMemoryPodGraphStores(cache) },
+    podGraphStoresProvider = Provider { stores() },
     sempodsUriBuilder = SempodsUriBuilder("https://pods.example"),
   ).also {
     cache = PodRepositoryCache(
@@ -72,6 +78,25 @@ class SempodsFacadeDeletionTest {
   fun `the delete drops the pod's store while its row is there`() {
     facade.deletePod(checkedId)
 
+    verify { backupDao.deleteByPod(checkedId) }
+  }
+
+  @Test
+  fun `the backup rows go by the pod's id whatever store the deployment binds`() {
+    val dropped = mutableListOf<PodRef>()
+    stores = {
+      object : PodGraphStores {
+        override fun forPod(pod: PodRef): PodGraphStore? = null
+        override fun create(pod: PodRef) = Unit
+        override fun drop(pod: PodRef) {
+          dropped += pod
+        }
+      }
+    }
+
+    facade.deletePod(checkedId)
+
+    assertEquals(listOf("alice"), dropped.map { it.name })
     verify { backupDao.deleteByPod(checkedId) }
   }
 

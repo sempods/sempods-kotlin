@@ -6,6 +6,7 @@ import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.junit.jupiter.api.Test
+import org.sempods.SempodsUriBuilder
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
@@ -15,6 +16,8 @@ import org.sempods.spec.PodRef
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -28,7 +31,10 @@ import kotlin.test.assertTrue
  *
  * A subclass names the stores under test and how its deployment registers a pod. Each test sets a
  * pod up the way the pod server does: [PodGraphStores.create], then [registerPod]. Everything here
- * is scoped to pods this instance minted, so the stores may hold other data.
+ * is scoped to pods this instance minted, so the stores may hold other data. A context is the pod's
+ * own, under `{pod}/_system/contexts/`
+ * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004));
+ * a subject may be any IRI.
  *
  * The suite checks what a store promises (`write-through.md` §"The write block"):
  *
@@ -67,10 +73,10 @@ abstract class PodGraphStoresContractTest {
 
   @Test
   fun `a delta changes its own context alone, and the receipt says what it changed`() {
-    val (_, store) = newPod()
+    val (pod, store) = newPod()
     val subject = iri("event")
-    val main = iri("main")
-    val other = iri("other")
+    val main = context(pod, "main")
+    val other = context(pod, "other")
     val kept = statement(subject, name, "kept")
     val old = statement(subject, description, "old")
     store.commit(GraphChange.Delta(main, added = listOf(kept, old), removed = emptyList()))
@@ -90,9 +96,9 @@ abstract class PodGraphStoresContractTest {
 
   @Test
   fun `a delta that changes nothing says so`() {
-    val (_, store) = newPod()
+    val (pod, store) = newPod()
     val subject = iri("event")
-    val main = iri("main")
+    val main = context(pod, "main")
     val held = statement(subject, name, "held")
     store.commit(GraphChange.Delta(main, added = listOf(held), removed = emptyList()))
 
@@ -104,11 +110,11 @@ abstract class PodGraphStoresContractTest {
 
   @Test
   fun `dropping a context removes its statements and no others`() {
-    val (_, store) = newPod()
+    val (pod, store) = newPod()
     val first = iri("first")
     val second = iri("second")
-    val main = iri("main")
-    val other = iri("other")
+    val main = context(pod, "main")
+    val other = context(pod, "other")
     store.commit(GraphChange.Delta(main, added = listOf(statement(first, name, "1"), statement(second, name, "2")), removed = emptyList()))
     store.commit(GraphChange.Delta(other, added = listOf(statement(first, description, "stays")), removed = emptyList()))
 
@@ -123,16 +129,15 @@ abstract class PodGraphStoresContractTest {
 
   @Test
   fun `one pod's statements are not another's`() {
-    val (_, a) = newPod()
-    val (_, b) = newPod()
+    val (podA, a) = newPod()
+    val (podB, b) = newPod()
     val subject = iri("shared-subject")
-    val main = iri("main")
-    a.commit(GraphChange.Delta(main, added = listOf(statement(subject, name, "in a")), removed = emptyList()))
+    a.commit(GraphChange.Delta(context(podA, "main"), added = listOf(statement(subject, name, "in a")), removed = emptyList()))
 
     assertTrue(b.resource(subject, GraphScope.AllContexts).isEmpty())
     assertEquals(0, countAll(b), "a SPARQL read of the other pod sees none of it")
 
-    b.commit(GraphChange.DropContext(main))
+    b.commit(GraphChange.DropContext(context(podB, "main")))
 
     assertEquals(setOf(statement(subject, name, "in a")), a.resource(subject, GraphScope.AllContexts).plain())
   }
@@ -142,7 +147,7 @@ abstract class PodGraphStoresContractTest {
     val (pod, store) = newPod()
     assertEquals(0, countAll(store))
     val subject = iri("event")
-    store.commit(GraphChange.Delta(iri("main"), added = listOf(statement(subject, name, "held")), removed = emptyList()))
+    store.commit(GraphChange.Delta(context(pod, "main"), added = listOf(statement(subject, name, "held")), removed = emptyList()))
 
     stores.create(pod)
 
@@ -153,7 +158,7 @@ abstract class PodGraphStoresContractTest {
   fun `a dropped store holds nothing of the pod`() {
     val (pod, store) = newPod()
     val subject = iri("event")
-    store.commit(GraphChange.Delta(iri("main"), added = listOf(statement(subject, name, "gone")), removed = emptyList()))
+    store.commit(GraphChange.Delta(context(pod, "main"), added = listOf(statement(subject, name, "gone")), removed = emptyList()))
 
     stores.drop(pod)
 
@@ -164,62 +169,83 @@ abstract class PodGraphStoresContractTest {
 
   /**
    * R4: a writer moves one resource between two states of many statements in one context while
-   * readers read it, by resource and by SPARQL. Every read sees one whole state.
+   * readers read it, by resource and by SPARQL. Every read sees one whole state, and each way of
+   * reading reads while the writer commits.
    */
   @Test
   fun `a reader sees the state before a commit or after it, never one in between`() {
-    val (_, store) = newPod()
+    val (pod, store) = newPod()
     val subject = iri("event")
-    val main = iri("main")
+    val main = context(pod, "main")
     val stateA = (1..STATEMENTS).map { statement(subject, values.createIRI("https://schema.org/p$it"), "a$it") }
     val stateB = (1..STATEMENTS).map { statement(subject, values.createIRI("https://schema.org/p$it"), "b$it") }
     val states = setOf(stateA.toSet(), stateB.toSet())
     store.commit(GraphChange.Delta(main, added = stateA, removed = emptyList()))
 
-    val stop = AtomicBoolean(false)
-    val reads = AtomicInteger()
-    val torn = ConcurrentLinkedQueue<String>()
     val query = SparqlRead(
       text = "SELECT ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }",
       timeout = Duration.ofSeconds(10),
       bindings = mapOf("s" to subject),
     )
-    fun reader(read: () -> Set<Statement>) = thread(name = "r4-reader") {
-      try {
-        while (!stop.get()) {
-          val seen = read()
-          if (seen !in states) torn.add("${seen.count { it in stateA }} of A and ${seen.count { it in stateB }} of B")
-          reads.incrementAndGet()
-        }
-      } catch (e: Exception) {
-        torn.add("read failed: $e")
-      }
-    }
     val readers = listOf(
-      reader { store.resource(subject, GraphScope.Contexts(listOf(main))).plain() },
-      reader { store.resource(subject, GraphScope.AllContexts).plain() },
-      reader {
+      Reader("a resource read of its context") { store.resource(subject, GraphScope.Contexts(listOf(main))).plain() },
+      Reader("a resource read of every context") { store.resource(subject, GraphScope.AllContexts).plain() },
+      Reader("a SPARQL read of its context") {
         store.select(query, GraphScope.Contexts(listOf(main))) { rows ->
           rows.mapTo(HashSet()) { values.createStatement(subject, it.getValue("p") as IRI, it.getValue("o")) }
         }
       },
     )
+    val stop = AtomicBoolean(false)
+    val reading = CountDownLatch(readers.size)
+    val torn = ConcurrentLinkedQueue<String>()
+    val failures = ConcurrentLinkedQueue<Throwable>()
+    val threads = readers.map { reader ->
+      thread(name = "r4-reader") {
+        try {
+          while (!stop.get()) {
+            val seen = reader.read()
+            if (seen !in states) torn.add("${reader.path}: ${seen.count { it in stateA }} of A and ${seen.count { it in stateB }} of B")
+            if (reader.reads.incrementAndGet() == 1) reading.countDown()
+          }
+        } catch (e: Throwable) {
+          failures.add(AssertionError("${reader.path} failed", e))
+          reading.countDown()
+        }
+      }
+    }
 
     try {
-      repeat(COMMITS) { i ->
-        val (from, to) = if (i % 2 == 0) stateA to stateB else stateB to stateA
+      assertTrue(reading.await(READERS_START_SECONDS, TimeUnit.SECONDS), "every reader read once")
+      val before = readers.map { it.reads.get() }
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITER_SECONDS)
+      var commits = 0
+      // At least COMMITS, and on until each way of reading has read while the writer commits.
+      while (failures.isEmpty() && (commits < COMMITS || readers.indices.any { readers[it].reads.get() == before[it] })) {
+        assertTrue(System.nanoTime() < deadline, "not every reader read while the writer committed")
+        val (from, to) = if (commits % 2 == 0) stateA to stateB else stateB to stateA
         assertTrue(store.commit(GraphChange.Delta(main, added = to, removed = from)).changed)
+        commits++
       }
     } finally {
       stop.set(true)
-      readers.forEach { it.join() }
+      threads.forEach { it.join() }
     }
 
+    failures.firstOrNull()?.let { throw it }
     assertTrue(torn.isEmpty(), "reads saw a state in between: ${torn.take(5)}")
-    assertTrue(reads.get() > 0, "the readers read")
+  }
+
+  /** One way of reading a resource, and how often it read. */
+  private class Reader(val path: String, val read: () -> Set<Statement>) {
+    val reads = AtomicInteger()
   }
 
   private fun iri(local: String): IRI = values.createIRI("https://contract.example/$run/$local")
+
+  /** [pod]'s context [local], where the pod server puts it. */
+  private fun context(pod: PodRef, local: String): IRI =
+    values.createIRI("${pod.uri}/${SempodsUriBuilder.CONTEXT_PATH_PREFIX}$local")
 
   private fun statement(subject: Resource, predicate: IRI, literal: String): Statement =
     values.createStatement(subject, predicate, values.createLiteral(literal))
@@ -235,5 +261,7 @@ abstract class PodGraphStoresContractTest {
   private companion object {
     const val STATEMENTS = 100
     const val COMMITS = 60
+    const val READERS_START_SECONDS = 30L
+    const val WRITER_SECONDS = 30L
   }
 }

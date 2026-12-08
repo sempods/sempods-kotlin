@@ -6,6 +6,7 @@ import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.util.Values
+import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
@@ -13,12 +14,19 @@ import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.SempodsTestSetup
+import org.sempods.client.SempodsContextSelection
+import org.sempods.client.SempodsReadOptions
 import org.sempods.client.SempodsWriteOptions
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.pods.store.spi.GraphScope
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.spec.PodRef
 import java.net.URI
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -69,6 +77,38 @@ class OwnGraphStoreHttpTest : SempodsIntegrationTest() {
       podRepositoryCache.get(pod.name)!!.resource(Values.iri(subject), GraphScope.AllContexts).isEmpty(),
       "the deployment's own store took the writes",
     )
+  }
+
+  @Test
+  fun `a read asks the store for the contexts it may see, and a read that may see none does not ask`() = withSetup {
+    val scopes = CopyOnWriteArrayList<GraphScope>()
+    graphStores.answerWith(object : PodGraphStores {
+      override fun forPod(pod: PodRef): PodGraphStore = object : PodGraphStore by ownStore {
+        override fun resource(subject: IRI, scope: GraphScope): Model = ownStore.resource(subject, scope).also { scopes += scope }
+      }
+      override fun create(pod: PodRef) = Unit
+      override fun drop(pod: PodRef) = Unit
+    })
+    val pod = sempodsTestFactory.newPod()
+    val (context, token) = writableContext(pod)
+    val subject = "${SempodsModule.config.apiBaseUrl}${pod.name}/notes/n1"
+    val resources = rdfAs(pod.name, bearer = token).resources()
+    resources.put(subject, statements(subject, "First", "kept"), SempodsWriteOptions.inContext(context.toString()))
+
+    scopes.clear()
+    assertEquals(200, resources.getModel(subject).status)
+    assertEquals(listOf<GraphScope>(GraphScope.Contexts(listOf(Values.iri(context.toString())))), scopes.toList())
+
+    scopes.clear()
+    val elsewhere = "${SempodsModule.config.apiBaseUrl}${pod.name}/not-a-real-context"
+    val none = resources.getModel(subject, SempodsReadOptions.of(SempodsContextSelection.of(elsewhere)))
+    assertEquals(404, none.status)
+    assertTrue(scopes.isEmpty(), "the store was asked for ${scopes.toList()}")
+  }
+
+  /** A store over [own], which holds one pod at a time here. */
+  private val ownStore: PodGraphStore = object : ConnectionGraphStore() {
+    override fun <T> withConnection(block: (RepositoryConnection) -> T): T = own.connection.use(block)
   }
 
   private fun writableContext(pod: PodDbo): Pair<URI, String> {

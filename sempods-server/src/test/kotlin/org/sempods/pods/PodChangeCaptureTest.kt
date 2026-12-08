@@ -21,6 +21,7 @@ import org.sempods.pods.changes.PodChangeListener
 import org.sempods.pods.changes.PodChangeSet
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.store.spi.GraphChange
+import java.net.URISyntaxException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -154,6 +155,21 @@ class PodChangeCaptureTest {
     rdfRepository.connection.use { conn ->
       assertFalse(conn.hasStatement(iri, null, null, false))
     }
+  }
+
+  @Test
+  fun `a subject a change set cannot name leaves the store as it was`() {
+    // An IRI RDF4J accepts and `java.net.URI` does not.
+    val unnamed = values.createIRI("urn:an event")
+
+    assertFailsWith<URISyntaxException> {
+      repo.commit(GraphChange.Delta(ctx, added = listOf(statement(unnamed, type, event)), removed = emptyList()))
+    }
+
+    rdfRepository.connection.use { conn ->
+      assertFalse(conn.hasStatement(unnamed, null, null, false))
+    }
+    assertTrue(recorder.received.isEmpty())
   }
 
   @Test

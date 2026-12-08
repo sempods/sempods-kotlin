@@ -53,26 +53,26 @@ internal class InMemoryPodRepository(
     rdfRepository.connection.use(block)
 
   /**
-   * Applies [change] in a SNAPSHOT transaction, then — if anything actually changed — commits,
-   * builds a [PodChangeSet] from the receipt and dispatches it. A failure of the critical listener
-   * undoes the store change with the receipt as an undo log and fails the commit.
+   * Applies [change] in a SNAPSHOT transaction and — if anything actually changed — builds a
+   * [PodChangeSet] from the receipt in it, commits, and dispatches the change set. Whatever fails
+   * before the commit rolls the transaction back. A failure of the critical listener undoes the
+   * store change with the receipt as an undo log and fails the commit.
    */
   override fun commit(change: GraphChange): CommitReceipt = writeLock.withLock {
     rdfRepository.connection.use { conn ->
       conn.begin(IsolationLevels.SNAPSHOT)
-      val receipt = try {
-        apply(conn, change)
+      val (receipt, changeSet) = try {
+        val receipt = apply(conn, change)
+        if (!receipt.changed) {
+          conn.rollback()
+          return@withLock receipt
+        }
+        receipt to buildChangeSet(conn, receipt.added, receipt.removed)
       } catch (e: Exception) {
         if (conn.isActive) conn.rollback()
         throw e
       }
-      if (!receipt.changed) {
-        conn.rollback()
-        return@withLock receipt
-      }
       conn.commit()
-
-      val changeSet = buildChangeSet(conn, receipt.added, receipt.removed)
 
       // Listeners run synchronously post-commit. The compensating rollback below only undoes
       // the store, so it is sound exactly because the dispatcher enforces at most one CRITICAL
@@ -98,11 +98,11 @@ internal class InMemoryPodRepository(
   }
 
   /**
-   * Assemble the [PodChangeSet] from the committed net delta. Blank nodes are forbidden, so every
-   * statement's subject IS the owning resource IRI — grouping is a direct partition by subject, no
-   * anchor climbing. Per resource: the post-image is read from the store, the delta is split by
-   * subject, and the operation is derived from post-image and delta (pre-image = `after − added +
-   * removed`).
+   * Assemble the [PodChangeSet] from the net delta, inside the transaction that applied it.
+   * Blank nodes are forbidden, so every statement's subject IS the owning resource IRI — grouping
+   * is a direct partition by subject, no anchor climbing. Per resource: the post-image is read in
+   * the transaction, the delta is split by subject, and the operation is derived from post-image and
+   * delta (pre-image = `after − added + removed`).
    */
   private fun buildChangeSet(conn: RepositoryConnection, added: Model, removed: Model): PodChangeSet {
     val affected = (added.subjects() + removed.subjects()).filterIsInstance<IRI>().toSet()

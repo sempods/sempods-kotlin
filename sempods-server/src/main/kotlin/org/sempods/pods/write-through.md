@@ -282,8 +282,9 @@ A pod's store is set up through `PodGraphStores.create` before its registry row 
 loads empty.
 
 `SempodsFacade.deletePod` drops the pod's store through `PodGraphStores.drop` while the registry row
-is still there — here the backup rows and the cached `MemoryStore` — then every other pod-scoped
-collection.
+is still there: here the backup rows and the cached `MemoryStore`. It removes the backup rows by the
+pod's id as well, whatever the binding, since a deployment that moved to a store of its own can
+still hold rows from before. The rest of the cascade, and its order, are the facade's.
 
 The pod's own media are the one thing it does **not** drop: after the contexts are gone, it stamps
 the pod's rows `unreferencedSince` through `PodMediaDao.markPodUnreferenced` and leaves the bytes to

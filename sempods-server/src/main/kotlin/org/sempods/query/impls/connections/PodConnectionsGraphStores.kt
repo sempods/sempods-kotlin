@@ -19,9 +19,11 @@ import org.sempods.spec.PodRef
  * did before. [forPod] never answers `null`: the first read reports a pod the deployment does not
  * hold, as [PodConnections.withConnection] says.
  *
- * [PodConnections] serves reads only, so a commit fails and resource writes answer `500`; [create]
- * and [drop] leave the deployment's store alone. A deployment that writes resources binds a
- * [PodGraphStores] of its own.
+ * [PodConnections] serves reads only, so a [GraphChange.Delta] fails and resource writes answer
+ * `500`. A [GraphChange.DropContext], [create] and [drop] leave the deployment's store alone, as the
+ * server did before this adapter: a context or a pod is deleted from the registry, and its
+ * statements in the deployment's store are the deployment's business. A deployment that writes
+ * resources binds a [PodGraphStores] of its own.
  *
  * A deployment that still binds [PodConnections] binds this as its [PodGraphStores].
  */
@@ -35,9 +37,12 @@ class PodConnectionsGraphStores @Inject constructor(
   override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore() {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = podConnections.withConnection(pod, block)
 
-    override fun commit(change: GraphChange): CommitReceipt = throw UnsupportedOperationException(
-      "PodConnections serves reads only; bind a PodGraphStores of your own to write pod resources (docs/migration/0.4.md)",
-    )
+    override fun commit(change: GraphChange): CommitReceipt = when (change) {
+      is GraphChange.DropContext -> CommitReceipt.unchanged()
+      is GraphChange.Delta -> throw UnsupportedOperationException(
+        "PodConnections serves reads only; bind a PodGraphStores of your own to write pod resources (docs/migration/0.4.md)",
+      )
+    }
   }
 
   override fun create(pod: PodRef) = Unit

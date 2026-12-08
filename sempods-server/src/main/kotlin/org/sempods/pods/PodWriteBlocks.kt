@@ -21,8 +21,28 @@ import kotlin.concurrent.withLock
  */
 internal class PodWriteBlocks {
 
-  /** One lock per pod name. A pod created again under a name shares the lock, which costs nothing. */
-  private val locks = ConcurrentHashMap<String, ReentrantLock>()
+  /** A pod's lock, and how many blocks hold it or wait for it. */
+  private class Entry {
+    val lock = ReentrantLock()
+    var users = 0
+  }
 
-  fun <T> run(pod: PodRef, block: () -> T): T = locks.computeIfAbsent(pod.name) { ReentrantLock() }.withLock(block)
+  /**
+   * One entry per pod name while a block of the pod runs or waits, and none after: a pod that is no
+   * longer written costs nothing. A pod created again under a name shares the entry while one is
+   * there. The map's atomic updates of a name are what count [Entry.users].
+   */
+  private val entries = ConcurrentHashMap<String, Entry>()
+
+  fun <T> run(pod: PodRef, block: () -> T): T {
+    val entry = checkNotNull(entries.compute(pod.name) { _, held -> (held ?: Entry()).apply { users++ } })
+    try {
+      return entry.lock.withLock(block)
+    } finally {
+      entries.computeIfPresent(pod.name) { _, held -> held.takeIf { --it.users > 0 } }
+    }
+  }
+
+  /** How many pods hold an entry now. */
+  internal val pods: Int get() = entries.size
 }

@@ -126,8 +126,10 @@ class AdminPodsEndpoint @Inject internal constructor(
    * member included. A deployment without `:sempods-pod-management` offers no such authority, and
    * answers the member 400 ([ServedModules.serviceManagementScopes]).
    *
-   * The pod's store is set up before its row as well ([PodGraphStores.create]), and dropped again
-   * where the row cannot be written for any reason but a concurrent create of the same pod.
+   * The pod's store is set up before its row as well ([PodGraphStores.create]). Where the store or
+   * the row cannot be written, what was staged goes again, the management client and the store, but
+   * only once the row is known not to be there: a write that failed after the row landed leaves the
+   * pod whole. A concurrent create of the same pod keeps the store, which is the winner's.
    */
   @PUT
   @Path("{pod}")
@@ -176,30 +178,32 @@ class AdminPodsEndpoint @Inject internal constructor(
       )
     }
 
-    podGraphStores.create(hosted.ref)
-
     try {
+      podGraphStores.create(hosted.ref)
       podDao.insert(
         name = pod,
         owner = ownerWebId,
         id = podId,
         serviceClientEpoch = managementClient?.let { PodServiceClientProvisioning.MANAGEMENT_EPOCH },
       )
-    } catch (e: MongoWriteException) {
-      if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
+    } catch (e: Exception) {
       // Unique index on the pod name — a concurrent create won the race. The post-condition the
       // caller asked for holds either way, so this stays idempotent rather than surfacing a 500.
       // Only for that case: another write failure reported as `alreadyExists` would tell the
-      // caller a pod is there when none is. The store stays for the pod that won.
-      if (!e.isDuplicateKey()) {
-        podGraphStores.drop(hosted.ref)
-        throw e
+      // caller a pod is there when none is.
+      val lostRace = e is MongoWriteException && e.isDuplicateKey()
+      // Any other failure may have come after the row was written, a lost acknowledgement say.
+      // Where that cannot be ruled out, nothing goes.
+      val rowAbsent = lostRace || runCatching { podDao.fetchById(podId) == null }.getOrDefault(false)
+      if (rowAbsent) {
+        if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
+        if (!lostRace) podGraphStores.drop(hosted.ref)
       }
-      return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
-    } catch (e: IllegalArgumentException) {
-      if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
-      podGraphStores.drop(hosted.ref)
-      throw badRequest(e.message ?: "invalid pod")
+      when {
+        lostRace -> return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
+        e is IllegalArgumentException -> throw badRequest(e.message ?: "invalid pod")
+        else -> throw e
+      }
     }
 
     logger.info { "Admin '$adminClientId' created pod '$pod' for owner '$ownerWebId'" }
