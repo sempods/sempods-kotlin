@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.PodGraphStore
 import io.mockk.every
 import io.mockk.mockk
 import org.bson.types.ObjectId
@@ -40,7 +41,7 @@ class PodRepositoryCacheEvictionTest {
 
   @Test
   fun `an eviction waits for an initialization in progress and evicts what it publishes`() {
-    var published: PodRepository? = null
+    var published: PodGraphStore? = null
     val reader = thread { published = cache.get("alice") }
     assertTrue(initializing.await(10, TimeUnit.SECONDS))
 

@@ -206,7 +206,7 @@ class ContextNamespaceWriteHttpTest : SempodsIntegrationTest() {
       add(Values.iri(subject), Values.iri(schemaKnows), Values.iri(friend), tasks.toIri())
       add(Values.iri(subject), Values.iri("https://schema.org/description"), Values.literal("today"), tasks.toIri())
     }
-    podFacade.patchResource(podName = pod.name, resourceUri = URI(subject), contextUri = tasks, replacementModel = stored)
+    podFacade.patchResource(pod = sempodsTestFactory.ref(pod), resourceUri = URI(subject), contextUri = tasks, replacementModel = stored)
 
     val read = get(resourceUrl(pod, subject, tasks), token)
     assertEquals(200, read.statusCode, read.responseBody)

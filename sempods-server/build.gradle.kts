@@ -99,6 +99,10 @@ dependencies {
   // out of the *published POM*, where they would land on a plain Maven consumer's runtime
   // classpath, is the root build file's job — see `pom.withXml` there.
   testFixturesImplementation(libs.bundles.test)
+  // The graph store seam's contract suite: a backend's subclass mints `PodRef`s, and the suite
+  // builds its statements with the RDF4J value factory.
+  testFixturesApi(project(":sempods-model"))
+  testFixturesImplementation(libs.rdf4jModel)
 
   // dependent test projects
   testImplementation(testFixtures(project(":sempods-commons")))

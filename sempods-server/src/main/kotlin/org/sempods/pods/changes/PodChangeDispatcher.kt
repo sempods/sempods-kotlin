@@ -36,7 +36,7 @@ class PodChangeDispatcher @Inject constructor(
   fun dispatch(changeSet: PodChangeSet) {
     if (changeSet.resources.isEmpty()) return
 
-    // Critical first: a failure propagates so doWork compensates the store and fails the request.
+    // Critical first: a failure propagates so the commit compensates the store and fails the request.
     listeners.asSequence()
       .filter { it.durability == Durability.CRITICAL }
       .forEach { it.onChange(changeSet) }

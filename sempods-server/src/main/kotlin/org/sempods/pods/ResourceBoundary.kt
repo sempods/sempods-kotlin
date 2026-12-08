@@ -21,14 +21,13 @@ import org.eclipse.rdf4j.model.Statement
 object ResourceBoundary {
 
   /**
-   * Enforce the boundary before persisting [model] as the document of [resourceIri]: every
-   * statement must have [resourceIri] as subject, must not carry a blank node, and every IRI in it
-   * — subject, predicate, object, a literal's datatype, the context — must pass [IriSyntax]. An
-   * in-process write backstop, mirrored at the HTTP layer.
+   * Enforce the boundary on [model], the statements a write adds to [resourceIri]: every statement
+   * must have [resourceIri] as subject, must not carry a blank node, and every IRI in it — subject,
+   * predicate, object, a literal's datatype, the context — must pass [IriSyntax]. An in-process
+   * write backstop, mirrored at the HTTP layer.
    *
-   * It judges the whole document, statements already stored in other contexts included, so a
-   * write to a resource that holds an IRI from before the [IriSyntax] rule fails until that IRI is
-   * repaired.
+   * [PodFacade] passes what a write adds and nothing else, so a statement stored before a rule can
+   * be removed, and a write beside it is not refused for it.
    */
   fun requireWithinBoundary(resourceIri: IRI, model: Model) {
     model.forEach { st ->

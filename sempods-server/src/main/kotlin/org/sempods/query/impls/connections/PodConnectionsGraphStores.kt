@@ -5,6 +5,8 @@ package org.sempods.query.impls.connections
 import com.google.inject.Inject
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.spi.CommitReceipt
+import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.query.spi.PodConnections
@@ -17,6 +19,10 @@ import org.sempods.spec.PodRef
  * did before. [forPod] never answers `null`: the first read reports a pod the deployment does not
  * hold, as [PodConnections.withConnection] says.
  *
+ * [PodConnections] serves reads only, so a commit fails and resource writes answer `500`; [create]
+ * and [drop] leave the deployment's store alone. A deployment that writes resources binds a
+ * [PodGraphStores] of its own.
+ *
  * A deployment that still binds [PodConnections] binds this as its [PodGraphStores].
  */
 @Deprecated(
@@ -28,5 +34,13 @@ class PodConnectionsGraphStores @Inject constructor(
 
   override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore() {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = podConnections.withConnection(pod, block)
+
+    override fun commit(change: GraphChange): CommitReceipt = throw UnsupportedOperationException(
+      "PodConnections serves reads only; bind a PodGraphStores of your own to write pod resources (docs/migration/0.4.md)",
+    )
   }
+
+  override fun create(pod: PodRef) = Unit
+
+  override fun drop(pod: PodRef) = Unit
 }

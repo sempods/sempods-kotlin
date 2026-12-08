@@ -51,7 +51,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     val resourceUri = URI("https://example.org/resource-${randomId()}")
     val context = URI("https://contexts.example.org/${pod.name}/${randomId()}")
 
-    assertTrue(podRepositoryCache.get(pod.name)!!.putResource(resourceUri, model(resourceUri, context, "Test Resource")))
+    assertTrue(podRepositoryCache.get(pod.name)!!.writeResource(resourceUri, model(resourceUri, context, "Test Resource")))
 
     podRepositoryCache.invalidate(pod.name)
 
@@ -82,8 +82,8 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     val context = URI("https://contexts.example.org/${pod.name}/${randomId()}")
 
     val repo = podRepositoryCache.get(pod.name)!!
-    assertTrue(repo.putResource(resourceUri, model(resourceUri, context, "Original Name")))
-    assertTrue(repo.putResource(resourceUri, model(resourceUri, context, "Updated Name")))
+    assertTrue(repo.writeResource(resourceUri, model(resourceUri, context, "Original Name")))
+    assertTrue(repo.writeResource(resourceUri, model(resourceUri, context, "Updated Name")))
 
     podRepositoryCache.invalidate(pod.name)
 
@@ -100,7 +100,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     val context = URI("https://contexts.example.org/${pod.name}/${randomId()}")
 
     val repo = podRepositoryCache.get(pod.name)!!
-    assertTrue(repo.putResource(resourceUri, model(resourceUri, context, "Doomed")))
+    assertTrue(repo.writeResource(resourceUri, model(resourceUri, context, "Doomed")))
     assertTrue(repo.deleteResource(resourceUri))
 
     podRepositoryCache.invalidate(pod.name)
@@ -135,7 +135,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     val repo = podRepositoryCache.get(pod.name)!!
     repeat(2) { i ->
       val resourceUri = URI("https://example.org/resource-${randomId()}")
-      assertTrue(repo.putResource(resourceUri, model(resourceUri, context, "Resource $i")))
+      assertTrue(repo.writeResource(resourceUri, model(resourceUri, context, "Resource $i")))
     }
     assertEquals(2L, resourceRowCountOf(pod.name), "the write path recorded both rows")
 
@@ -150,7 +150,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     assertEquals(0L, resourceRowCountOf(pod.name))
 
     val restored = URI("https://example.org/resource-${randomId()}")
-    assertTrue(podRepositoryCache.get(pod.name)!!.putResource(restored, model(restored, context, "Restored")))
+    assertTrue(podRepositoryCache.get(pod.name)!!.writeResource(restored, model(restored, context, "Restored")))
     podRepositoryCache.invalidate(pod.name)
     podRepositoryCache.get(pod.name)
     assertEquals(1L, resourceRowCountOf(pod.name), "count and collection agree again after the repair")
@@ -166,7 +166,7 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod()
     val context = URI("https://contexts.example.org/${pod.name}/${randomId()}")
     val resourceUri = URI("https://example.org/resource-${randomId()}")
-    assertTrue(podRepositoryCache.get(pod.name)!!.putResource(resourceUri, model(resourceUri, context, "Counted")))
+    assertTrue(podRepositoryCache.get(pod.name)!!.writeResource(resourceUri, model(resourceUri, context, "Counted")))
     assertEquals(1L, resourceRowCountOf(pod.name))
 
     // Stand in for a delta that never landed, or one a recovery raced.

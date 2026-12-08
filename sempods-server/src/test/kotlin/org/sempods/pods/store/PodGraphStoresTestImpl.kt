@@ -3,32 +3,58 @@ package org.sempods.pods.store
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.spi.CommitReceipt
+import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.spec.PodRef
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The [PodGraphStores] one `withSetup { }` block's SPARQL reads reach: [real] until a test says
- * otherwise through [answerWith].
+ * The [PodGraphStores] one `withSetup { }` block's resource reads and writes and SPARQL reads reach:
+ * [real] until a test says otherwise through [answerWith]. Every commit through it is kept in
+ * [commits].
  */
 class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
 
   @Volatile
   private var answer: PodGraphStores = real
 
+  /** A commit made through these stores, and what the store answered. */
+  class Commit(val pod: PodRef, val change: GraphChange, val receipt: CommitReceipt)
+
+  private val recorded = CopyOnWriteArrayList<Commit>()
+
+  /** Every commit made through these stores so far, in order. */
+  val commits: List<Commit> get() = recorded.toList()
+
   /** Lets [stores] serve every read from now on. */
   fun answerWith(stores: PodGraphStores) {
     answer = stores
   }
 
-  /** Serves every pod from [repository] from now on, as a deployment with a store per pod would. */
+  /**
+   * Serves every pod from [repository] from now on, as a deployment with a store per pod would: it
+   * reads and commits there, and creating or dropping a pod leaves [repository] as it is.
+   */
   fun answerWith(repository: Repository) {
     answerWith(object : PodGraphStores {
       override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore() {
         override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
       }
+      override fun create(pod: PodRef) = Unit
+      override fun drop(pod: PodRef) = Unit
     })
   }
 
-  override fun forPod(pod: PodRef): PodGraphStore? = answer.forPod(pod)
+  override fun forPod(pod: PodRef): PodGraphStore? = answer.forPod(pod)?.let { store ->
+    object : PodGraphStore by store {
+      override fun commit(change: GraphChange): CommitReceipt =
+        store.commit(change).also { recorded.add(Commit(pod, change, it)) }
+    }
+  }
+
+  override fun create(pod: PodRef) = answer.create(pod)
+
+  override fun drop(pod: PodRef) = answer.drop(pod)
 }

@@ -6,37 +6,33 @@ This package contains the per-pod data abstraction and business logic orchestrat
 
 | Class | Role |
 |---|---|
-| `PodRepository` | Interface — the RDF store of one pod: the reads of `store.spi.PodGraphStore`, and the resource-level writes. |
-| `store.spi.PodGraphStores` | The read seam: a pod's `PodGraphStore` by `PodRef`, which `SparqlQueryService` reads through. The KDoc in `store.spi` is the contract, and the [seam table](../../../../../../../docs/concepts/modularity.md#seams-that-exist) says what binds it. |
-| `InMemoryPodRepository` | **Writes** go write-through against the MemoryStore (source of truth on write), then the backup sink mirrors the change into MongoDB — see `write-through.md`. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
-| `PodRepositoryCache` | Singleton — manages `PodRepository` lifecycle: lazy init, caching, invalidation. Entry point to get a `PodRepository` for a pod name. The lazy init rebuilds a pod's volatile store from its backup rows, and checks what it loaded against the row count the write path maintains on the pod registry row — which is what tells a pod whose durable state went missing from one that was never written to. |
+| `store.spi.PodGraphStores` | The graph store seam: a pod's `PodGraphStore` by `PodRef`, and the pod's store set up (`create`) and removed (`drop`). `PodFacade` reads and commits through it, `SparqlQueryService` reads through it. The KDoc in `store.spi` is the contract, `PodGraphStoresContractTest` (test fixtures) checks it, and the [seam table](../../../../../../../docs/concepts/modularity.md#seams-that-exist) says what binds it. |
+| `InMemoryPodRepository` | The in-memory backend's `PodGraphStore` of one pod. **Commits** go write-through against the MemoryStore (source of truth on write), then the backup sink mirrors the change into MongoDB — see `write-through.md`. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
+| `PodRepositoryCache` | Singleton — the in-memory backend's stores: lazy init, caching, invalidation, drop. The lazy init rebuilds a pod's volatile store from its backup rows, and checks what it loaded against the row count the write path maintains on the pod registry row — which is what tells a pod whose durable state went missing from one that was never written to. |
 | `media.PodMediaFacade` | The pod's **own** media: bytes in `PodMediaStore`, everything else in `persist.PodMediaDao`, and the rules connecting them — including `sweepUnreferenced` (the grace-period garbage collection) and `reconcile` (store↔registry drift, a report only). Bound only where a deployment configures a store; the DAO is bound always, so the lifecycle cascades in `PodFacade.removeContext` and `SempodsFacade.deletePod` keep working without one. Concept doc: `docs/media.md`. |
-| `PodFacade` | Business logic orchestration — resource and slot manipulation, context lifecycle. Sits between endpoints/services and `PodRepository`. |
+| `PodFacade` | Business logic orchestration — resource and slot manipulation, context lifecycle. Sits between endpoints/services and `PodGraphStores`; every write runs in the pod's write block (`PodWriteBlocks`, see `write-through.md` §"The write block"). |
 | `grants.PodGrantsFacade` | Single entry point for reading and mutating grants. Owns the two-level model (`granted = requested ∩ user_grants`) and the revocation cascade that re-derives app-delegated grants when an owner-level WebID grant changes — without it, revocation would never reach an app that already consented. Also owns the context-deletion revocation `PodFacade.removeContext` delegates to. |
-| `ResourceBoundary` | Resource boundary invariant: a resource = its **own-subject** statements, and **blank nodes are forbidden** (pod data is fully IRI/literal-valued; a nested value is its own IRI-named resource). `requireWithinBoundary` is the persistence backstop for every in-process write path (the HTTP layer additionally rejects foreign subjects / blank nodes with 400, see `PodResourceWriteService`). |
+| `ResourceBoundary` | Resource boundary invariant: a resource = its **own-subject** statements, and **blank nodes are forbidden** (pod data is fully IRI/literal-valued; a nested value is its own IRI-named resource). `requireWithinBoundary` is `PodFacade`'s backstop on what a write adds (the HTTP layer additionally rejects foreign subjects / blank nodes with 400, see `PodResourceWriteService`). |
 
 ## Call flow
 
 ```
 Endpoint  (or, over HTTP, sempods-client)
     │
-    ├──▶ PodFacade  (business logic: resources, slots, context lifecycle)
+    ├──▶ PodFacade  (business logic: resources, slots, context lifecycle; the write block)
     │        │
     │        ▼
-    │    PodRepositoryCache.get(podName) → PodRepository
-    │        │
-    │        ▼
-    │    InMemoryPodRepository
-    │        ├─ writes → MemoryStore (source of truth) → change dispatch → backup sink → MongoDB
-    │        │                                                          └→ media cleanup
-    │        └─ reads  → MemoryStore  (domain listings live in the consuming app as SPARQL)
+    │    PodGraphStores.forPod(pod) → PodGraphStore
+    │        │                         (in memory: PodRepositoryCache.get → InMemoryPodRepository)
+    │        ├─ commit(GraphChange) → MemoryStore (source of truth) → change dispatch → backup sink → MongoDB
+    │        └─ reads               → MemoryStore  (domain listings live in the consuming app as SPARQL)
     │
-    └──▶ SparqlQueryService  (SPARQL, find) → PodGraphStores.forPod(pod) → the same PodRepository
+    └──▶ SparqlQueryService  (SPARQL, find) → PodGraphStores.forPod(pod) → the same store
 ```
 
 ## Method groups in PodFacade
 
-- **Resource operations** — CRUD delegates (`getResource`, `putResourceModel`, `deleteFromContext`, `removeContext`)
+- **Resource operations** — `getResource`, `getResourceInContext`, `deleteFromContext`, `removeContext`
 - **Endpoint-facing** — `patchResource` (context-scoped merge-patch), `loadResourceStatementsInContext`
 - **Slot operations** — the LOD-CRUD System layer (`getSlot`, `replaceSlot`, `addSlotValue`, …)
 
@@ -63,6 +59,6 @@ or returns a row is `internal` too — giving one a public answer means giving i
 - The document contract the `commons-mongo` helpers implement, and the conventions over it (IST):
   [`document-contract.md`](../../../../../../../sempods-commons-mongo/docs/document-contract.md)
 - Architecture: `docs/architecture/module-layering.md`
-- Redesign of the store seam, store selection and the durable change record (proposed):
+- Store selection and the durable change record (proposed), and the seam's design:
   [graph store proposal](../../../../../../../docs/proposals/graph-store.md), owned by
   [#531](https://github.com/sempods/sempods-kotlin/issues/531)

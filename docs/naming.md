@@ -28,7 +28,7 @@ policy is deliberately permissive; it is not a rule about how *we* write the nam
 `"SemPods JWT auth enabled"`.
 
 **"pod" is not the product.** A pod is the thing a deployment hosts; sempods is the software that
-hosts it. `newPod()`, `PodRepository`, "a pod", "the pod owner" — none of those takes the brand.
+hosts it. `newPod()`, `PodGraphStore`, "a pod", "the pod owner" — none of those takes the brand.
 Do not write "sempod" as a shorthand for one pod.
 
 ## 2. Code

@@ -1,15 +1,12 @@
 package org.sempods.pods
 
-import org.sempods.pods.store.spi.GraphScope
-import org.sempods.pods.changes.ChangeOperation
-import org.sempods.pods.changes.Durability
-import org.sempods.pods.changes.PodChangeDispatcher
-import org.sempods.pods.changes.PodChangeListener
-import org.sempods.pods.changes.PodChangeSet
-import org.sempods.rdf.toIri
-import org.sempods.pods.mongo.persist.toPodId
 import org.bson.types.ObjectId
+import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Model
+import org.eclipse.rdf4j.model.Statement
+import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.repository.sail.SailRepository
@@ -17,20 +14,26 @@ import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.net.URI
+import org.sempods.pods.changes.ChangeOperation
+import org.sempods.pods.changes.Durability
+import org.sempods.pods.changes.PodChangeDispatcher
+import org.sempods.pods.changes.PodChangeListener
+import org.sempods.pods.changes.PodChangeSet
+import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.store.spi.GraphChange
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Docker-free unit test of the change-capture path: drives [InMemoryPodRepository] against a real
- * [MemoryStore] and asserts the [PodChangeSet] handed to listeners (operation classification,
- * blank-node closure, net delta with churn netting, multi-resource grouping). No sinks are wired —
- * the dispatcher only carries a recording listener, since the write path is store-only.
+ * Docker-free unit test of what a commit hands its listeners: drives [InMemoryPodRepository]
+ * against a real [MemoryStore] and asserts the receipt and the [PodChangeSet] built from it
+ * (operation, net delta, grouping per resource). The dispatcher carries a recording listener only.
  */
 class PodChangeCaptureTest {
 
+  private val values = SimpleValueFactory.getInstance()
   private val type = RDF.TYPE
   private val event = Values.iri("https://schema.org/Event")
   private val name = Values.iri("https://schema.org/name")
@@ -70,16 +73,15 @@ class PodChangeCaptureTest {
   }
 
   @Test
-  fun `create then identical write then update`() {
-    val uri = URI("https://example.org/e1")
-    val iri = uri.toIri()
-    val v1 = LinkedHashModel().apply {
-      add(iri, type, event, ctx)
-      add(iri, name, Values.literal("A"), ctx)
-    }
+  fun `a first delta creates the resource, an update reports only what changed`() {
+    val iri = Values.iri("https://example.org/e1")
+    val typed = statement(iri, type, event)
+    val nameA = statement(iri, name, Values.literal("A"))
+    val nameB = statement(iri, name, Values.literal("B"))
 
-    assertTrue(repo.putResource(uri, v1))
+    val receipt = repo.commit(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
 
+    assertEquals(2, receipt.added.size)
     val created = recorder.last().resources.single()
     assertEquals(ChangeOperation.CREATED, created.operation)
     assertEquals(setOf(ctx), created.contexts, "the touched named graph is surfaced first-class")
@@ -87,72 +89,42 @@ class PodChangeCaptureTest {
     assertEquals(2, created.added.size)
     assertTrue(created.removed.isEmpty())
 
-    // Identical, non-forced write is a no-op — no change event.
-    val before = recorder.received.size
-    assertTrue(!repo.putResource(uri, v1))
-    assertEquals(before, recorder.received.size)
-
-    // Update only the name: the unchanged type triple is removed-then-re-added by replace-all
-    // and must net out of the delta.
-    val v2 = LinkedHashModel().apply {
-      add(iri, type, event, ctx)
-      add(iri, name, Values.literal("B"), ctx)
-    }
-    assertTrue(repo.putResource(uri, v2))
+    repo.commit(GraphChange.Delta(ctx, added = listOf(nameB), removed = listOf(nameA)))
 
     val updated = recorder.last().resources.single()
     assertEquals(ChangeOperation.UPDATED, updated.operation)
-    assertEquals(1, updated.added.size, "churn-netted: only the new name triple")
-    assertTrue(updated.added.contains(iri, name, Values.literal("B"), ctx))
-    assertEquals(1, updated.removed.size, "churn-netted: only the old name triple")
-    assertTrue(updated.removed.contains(iri, name, Values.literal("A"), ctx))
+    assertEquals(setOf(nameB), updated.added.withoutContext())
+    assertEquals(setOf(nameA), updated.removed.withoutContext())
+    assertEquals(2, updated.after.size, "after is the resource's whole state, the unchanged type included")
   }
 
   @Test
-  fun `an identical re-write is a no-op with no change event`() {
-    val uri = URI("https://example.org/e-noop")
-    val iri = uri.toIri()
-    val model = LinkedHashModel().apply {
-      add(iri, type, event, ctx)
-      add(iri, name, Values.literal("A"), ctx)
-    }
-    repo.putResource(uri, model)
+  fun `the receipt is net against the store, and a delta that changes nothing dispatches nothing`() {
+    val iri = Values.iri("https://example.org/e-net")
+    val typed = statement(iri, type, event)
+    val nameA = statement(iri, name, Values.literal("A"))
+    repo.commit(GraphChange.Delta(ctx, added = listOf(typed), removed = emptyList()))
     val afterCreate = recorder.received.size
 
-    // Identical content ⇒ genuine no-op: returns false, no change event, no pod-timestamp bump.
-    // (Patch/slot writes that don't change the RDF now report no-op — they no longer force.)
-    assertTrue(!repo.putResource(uri, model))
-    assertEquals(afterCreate, recorder.received.size)
+    val receipt = repo.commit(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = listOf(statement(iri, name, Values.literal("never held")))))
+
+    assertEquals(setOf(nameA), receipt.added.withoutContext(), "the type was held already")
+    assertTrue(receipt.removed.isEmpty(), "a statement that was not held is not removed")
+    assertEquals(afterCreate + 1, recorder.received.size)
+
+    val again = repo.commit(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
+
+    assertFalse(again.changed)
+    assertEquals(afterCreate + 1, recorder.received.size, "an unchanged commit sends no change set")
   }
 
   @Test
-  fun `putResource rejects non-IRI contexts and blank nodes before any store mutation`() {
-    val uri = URI("https://example.org/e-badctx")
-    val iri = uri.toIri()
+  fun `removing a resource's last statements reports it deleted`() {
+    val iri = Values.iri("https://example.org/e2")
+    val typed = statement(iri, type, event)
+    repo.commit(GraphChange.Delta(ctx, added = listOf(typed), removed = emptyList()))
 
-    // Default graph (null context) and blank-node context are both rejected up front.
-    val defaultGraph = LinkedHashModel().apply { add(iri, type, event) }
-    assertFailsWith<IllegalArgumentException> { repo.putResource(uri, defaultGraph) }
-
-    val bnodeContext = LinkedHashModel().apply { add(iri, type, event, Values.bnode()) }
-    assertFailsWith<IllegalArgumentException> { repo.putResource(uri, bnodeContext) }
-
-    // Blank nodes are forbidden outright (no anonymous nested values).
-    val bnodeObject = LinkedHashModel().apply { add(iri, name, Values.bnode(), ctx) }
-    assertFailsWith<IllegalArgumentException> { repo.putResource(uri, bnodeObject) }
-
-    // Fail-fast before the store mutation: nothing dispatched, nothing written.
-    assertTrue(recorder.received.isEmpty())
-    assertTrue(repo.resource(iri, GraphScope.AllContexts).isEmpty())
-  }
-
-  @Test
-  fun `delete reports DELETED with empty after and full removed`() {
-    val uri = URI("https://example.org/e2")
-    val iri = uri.toIri()
-    repo.putResource(uri, LinkedHashModel().apply { add(iri, type, event, ctx) })
-
-    assertTrue(repo.deleteResource(uri))
+    assertTrue(repo.commit(GraphChange.Delta(ctx, added = emptyList(), removed = listOf(typed))).changed)
 
     val change = recorder.last().resources.single()
     assertEquals(ChangeOperation.DELETED, change.operation)
@@ -162,7 +134,7 @@ class PodChangeCaptureTest {
   }
 
   @Test
-  fun `listener failure rolls the store change back via the captured undo log`() {
+  fun `a listener failure undoes the commit`() {
     val failing = object : PodChangeListener {
       override val durability = Durability.CRITICAL
       override fun onChange(changeSet: PodChangeSet) = throw RuntimeException("boom")
@@ -173,43 +145,49 @@ class PodChangeCaptureTest {
       rdfRepository = rdfRepository,
       podChangeDispatcher = PodChangeDispatcher(setOf(failing)),
     )
-    val uri = URI("https://example.org/e6")
-    val iri = uri.toIri()
-    val model = LinkedHashModel().apply { add(iri, type, event, ctx) }
+    val iri = Values.iri("https://example.org/e6")
 
-    assertFailsWith<IllegalStateException> { failingRepo.putResource(uri, model) }
+    assertFailsWith<IllegalStateException> {
+      failingRepo.commit(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList()))
+    }
 
-    // The committed create was undone — the store no longer holds the resource.
     rdfRepository.connection.use { conn ->
       assertFalse(conn.hasStatement(iri, null, null, false))
     }
   }
 
   @Test
-  fun `removeContext yields one grouped change per affected resource`() {
-    val uri1 = URI("https://example.org/e4")
-    val uri2 = URI("https://example.org/e5")
-    val iri1 = uri1.toIri()
-    val iri2 = uri2.toIri()
-    repo.putResource(uri1, LinkedHashModel().apply {
-      add(iri1, type, event, ctx)
-      add(iri1, name, Values.literal("kept-1"), otherCtx)
-    })
-    repo.putResource(uri2, LinkedHashModel().apply {
-      add(iri2, type, event, ctx)
-      add(iri2, name, Values.literal("kept-2"), otherCtx)
-    })
+  fun `dropping a context yields one grouped change per affected resource`() {
+    val iri1 = Values.iri("https://example.org/e4")
+    val iri2 = Values.iri("https://example.org/e5")
+    listOf(iri1, iri2).forEachIndexed { i, iri ->
+      repo.commit(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList()))
+      repo.commit(GraphChange.Delta(otherCtx, added = listOf(statement(iri, name, Values.literal("kept-$i"))), removed = emptyList()))
+    }
 
-    assertTrue(repo.removeContext(URI(ctx.toString())))
+    val receipt = repo.commit(GraphChange.DropContext(ctx))
 
+    assertEquals(2, receipt.removed.size)
     val change = recorder.last()
     assertEquals(2, change.resources.size)
     change.resources.forEach { rc ->
       assertEquals(ChangeOperation.UPDATED, rc.operation)
-      assertEquals(setOf(ctx), rc.contexts, "only the removed context is reported as touched")
+      assertEquals(setOf(ctx), rc.contexts, "only the dropped context is reported as touched")
       assertEquals(1, rc.removed.size, "only the ctx triple removed")
       assertTrue(rc.removed.contains(null, type, event, ctx))
       assertEquals(1, rc.after.size, "the otherCtx triple survives")
     }
   }
+
+  @Test
+  fun `dropping a context that holds nothing changes nothing`() {
+    assertFalse(repo.commit(GraphChange.DropContext(Values.iri("https://pods.test/ctx/empty"))).changed)
+    assertTrue(recorder.received.isEmpty())
+  }
+
+  private fun statement(subject: IRI, predicate: IRI, value: Value): Statement =
+    values.createStatement(subject, predicate, value)
+
+  /** The statements without their context, to compare with the ones a delta was built from. */
+  private fun Model.withoutContext(): Set<Statement> = mapTo(HashSet()) { values.createStatement(it.subject, it.predicate, it.`object`) }
 }

@@ -6,6 +6,7 @@ import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.rdf.RdfWriterUtil
 import org.bson.types.ObjectId
 import org.eclipse.rdf4j.repository.RepositoryConnection
@@ -21,13 +22,13 @@ class PodRepositoryCache @Inject constructor(
   private val podChangeDispatcher: PodChangeDispatcher,
 ) {
 
-  private val cache = ConcurrentHashMap<String, PodRepository>()
+  private val cache = ConcurrentHashMap<String, InMemoryPodRepository>()
 
   /**
-   * Returns a [PodRepository] for the given pod.
+   * Returns the in-memory store of the given pod, or `null` where no pod has the name.
    * The underlying in-memory store is loaded once from the DB on first access.
    */
-  fun get(pod: String): PodRepository? {
+  fun get(pod: String): PodGraphStore? {
     return cache.compute(pod) { _, existing ->
       existing ?: initialize(pod)
     }
@@ -38,10 +39,20 @@ class PodRepositoryCache @Inject constructor(
    */
   fun invalidate(pod: String) {
     val repo = cache.remove(pod)
-    if (repo is InMemoryPodRepository) {
+    if (repo != null) {
       repo.shutDown()
       logger.debug { "Cache invalidated for pod: $pod" }
     }
+  }
+
+  /**
+   * Removes [pod]'s store: the backup rows it is rebuilt from, and the copy cached in memory. The
+   * rows go by the id the name resolves to, so this runs while the pod's registry row is there.
+   */
+  internal fun drop(pod: String) {
+    val podId = sempodsFacade.getPodId(pod)
+    invalidate(pod)
+    podId?.let { rdfResourceBackupDao.deleteByPod(it) }
   }
 
   /**
@@ -54,7 +65,7 @@ class PodRepositoryCache @Inject constructor(
   internal fun invalidate(pod: String, podId: ObjectId) {
     var evicted: InMemoryPodRepository? = null
     cache.computeIfPresent(pod) { _, repo ->
-      if (repo is InMemoryPodRepository && repo.podId == podId.toPodId()) {
+      if (repo.podId == podId.toPodId()) {
         evicted = repo
         null
       } else {
@@ -74,7 +85,7 @@ class PodRepositoryCache @Inject constructor(
     cache.keys.toList().forEach { invalidate(it) }
   }
 
-  private fun initialize(pod: String): PodRepository? {
+  private fun initialize(pod: String): InMemoryPodRepository? {
     logger.debug { "Initializing in-memory repository for pod: $pod" }
 
     val podId = sempodsFacade.getPodId(pod) ?: return null

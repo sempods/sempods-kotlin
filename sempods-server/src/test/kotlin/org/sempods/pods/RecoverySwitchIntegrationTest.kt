@@ -1,5 +1,6 @@
 package org.sempods.pods
 
+import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.GraphScope
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
@@ -30,7 +31,7 @@ class RecoverySwitchIntegrationTest : SempodsIntegrationTest() {
   private val context = Values.iri("https://pods.test/recovery/contexts/main")
   private val other = Values.iri("https://pods.test/recovery/contexts/other")
 
-  private fun readResourceFromStore(repo: PodRepository, resourceIri: IRI): Model =
+  private fun readResourceFromStore(repo: PodGraphStore, resourceIri: IRI): Model =
     repo.resource(resourceIri, GraphScope.AllContexts)
 
   @Test
@@ -44,7 +45,7 @@ class RecoverySwitchIntegrationTest : SempodsIntegrationTest() {
       add(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context)
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Recover me"), context)
     }
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
     podRepositoryCache.invalidate(pod.name)
     val recovered = readResourceFromStore(podRepositoryCache.get(pod.name)!!, resourceIri)
@@ -63,7 +64,7 @@ class RecoverySwitchIntegrationTest : SempodsIntegrationTest() {
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("In main"), context)
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("In other"), other)
     }
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
     // Drop one context: its backup row must go with it, the sibling row must survive.
     assertTrue(repo.removeFromContext(resourceUri, URI(other.stringValue())))

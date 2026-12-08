@@ -14,14 +14,19 @@ import org.sempods.pods.mongo.persist.objectId
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.mongo.persist.toRef
+import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.rdf.toIri
+import org.sempods.spec.PodRef
 import java.net.URI
 import java.time.Instant
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import io.github.oshai.kotlinlogging.KotlinLogging
 
 /**
@@ -30,11 +35,16 @@ import io.github.oshai.kotlinlogging.KotlinLogging
  * The pod server's own way in: endpoints call this directly, with no service abstraction in front
  * of it. A consumer outside the process arrives over HTTP instead.
  *
+ * Resources are read from and written to the store [PodGraphStores.forPod] hands out for the pod.
+ * A write runs in the pod's write block ([writeBlock]): it reads what it changes in one context,
+ * stages the net [GraphChange.Delta] against that read, and commits it (`write-through.md`
+ * §"The write block").
+ *
  * See docs/architecture/module-layering.md.
  */
 class PodFacade @Inject constructor(
   private val sempodsFacade: SempodsFacade,
-  private val podRepositoryCache: PodRepositoryCache,
+  private val podGraphStores: PodGraphStores,
   private val podDao: PodDao,
   private val podContextsDao: PodContextsDao,
   private val podGrantsFacade: PodGrantsFacade,
@@ -42,54 +52,66 @@ class PodFacade @Inject constructor(
   private val sempodsUriBuilder: SempodsUriBuilder,
 ) {
 
-  // -- repository access --
+  private val writeBlocks = PodWriteBlocks()
 
-  private fun getRepository(podName: String): PodRepository {
-    return podRepositoryCache.get(podName)
-      ?: throw ApiErrors.throwNotFoundError("pod", podName)
+  // -- store access --
+
+  /** [pod]'s store, or `404` where this deployment holds none. */
+  private fun store(pod: PodRef): PodGraphStore =
+    podGraphStores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
+
+  /**
+   * Runs [block] as [pod]'s write block: no other write to the pod runs until it returns
+   * ([PodWriteBlocks]). Read the state a write decides on, check its preconditions and write it in
+   * the same block; a tag the response echoes is read in it too, after the write.
+   */
+  internal fun <T> writeBlock(pod: PodRef, block: () -> T): T = writeBlocks.run(pod, block)
+
+  /**
+   * Commits the delta that turns [current] into [target], both [subject]'s statements in [context],
+   * and moves the pod's `lastModifiedAt` when the store changed. Called inside [pod]'s write block,
+   * with [current] read in it.
+   *
+   * What the write adds must keep the resource boundary ([ResourceBoundary]); what it removes need
+   * not, so a statement stored before a rule can always be removed.
+   */
+  private fun write(pod: PodRef, subject: IRI, context: IRI, current: Model, target: Model): Boolean {
+    val delta = GraphChange.Delta(
+      context = context,
+      added = target.filterNot { current.contains(it.subject, it.predicate, it.`object`, context) },
+      removed = current.filterNot { target.contains(it.subject, it.predicate, it.`object`, context) },
+    )
+    ResourceBoundary.requireWithinBoundary(subject, delta.added)
+    if (delta.isEmpty()) return false
+    val changed = store(pod).commit(delta).changed
+    if (changed) {
+      podDao.updateLastModifiedAt(pod.name)
+    }
+    return changed
   }
 
   // -- resource operations --
 
-  internal fun getResource(podName: String, resourceUri: URI): Model? {
-    return getRepository(podName).resourceInAllContexts(resourceUri)
-  }
-
-  internal fun getResourceInContext(podName: String, resourceUri: URI, contextUri: URI): Model? {
-    return getRepository(podName)
-      .resource(resourceUri.toIri(), GraphScope.Contexts(listOf(contextUri.toIri())))
-      .takeUnless { it.isEmpty() }
-  }
-
   /** The resource's statements in every context it has, or `null` when it has none. */
-  private fun PodRepository.resourceInAllContexts(resourceUri: URI): Model? =
-    resource(resourceUri.toIri(), GraphScope.AllContexts).takeUnless { it.isEmpty() }
+  internal fun getResource(pod: PodRef, resourceUri: URI): Model? =
+    store(pod).resource(resourceUri.toIri(), GraphScope.AllContexts).takeUnless { it.isEmpty() }
 
-  /** [PodRepository.exclusively] for [podName]'s store. */
-  internal fun <T> exclusively(podName: String, block: () -> T): T = getRepository(podName).exclusively(block)
+  internal fun getResourceInContext(pod: PodRef, resourceUri: URI, contextUri: URI): Model? =
+    resourceIn(pod, resourceUri.toIri(), contextUri.toIri()).takeUnless { it.isEmpty() }
 
-  internal fun putResourceModel(
-    podName: String,
-    resourceUri: URI,
-    model: Model,
-  ): Boolean {
-    val changed = getRepository(podName).putResource(resourceUri, model)
-    if (changed) {
-      podDao.updateLastModifiedAt(podName)
-    }
-    return changed
-  }
+  /** [subject]'s statements in [context]; empty when it has none there. */
+  private fun resourceIn(pod: PodRef, subject: IRI, context: IRI): Model =
+    store(pod).resource(subject, GraphScope.Contexts(listOf(context)))
 
+  /** Removes every statement of the resource in [contextUri]. Returns true if modified. */
   internal fun deleteFromContext(
-    podName: String,
+    pod: PodRef,
     resourceUri: URI,
     contextUri: URI,
-  ): Boolean {
-    val changed = getRepository(podName).removeFromContext(resourceUri, contextUri)
-    if (changed) {
-      podDao.updateLastModifiedAt(podName)
-    }
-    return changed
+  ): Boolean = writeBlock(pod) {
+    val subject = resourceUri.toIri()
+    val context = contextUri.toIri()
+    write(pod, subject, context, current = resourceIn(pod, subject, context), target = LinkedHashModel())
   }
 
   /**
@@ -125,6 +147,7 @@ class PodFacade @Inject constructor(
     val podDbo = podDao.fetchByName(podName)
       ?: throw ApiErrors.throwNotFoundError("pod", podName)
     val podId = checkNotNull(podDbo.id)
+    val pod = podDbo.toRef(sempodsUriBuilder)
     val contextUri = context.toString()
 
     podGrantsFacade.revokeContextGrants(podDbo.toHostedPod(sempodsUriBuilder), contextUri)
@@ -136,7 +159,7 @@ class PodFacade @Inject constructor(
     if (mediaUnassigned > 0) {
       logger.info { "Removed context $context from $mediaUnassigned media assignment(s) of pod $podName" }
     }
-    val resourcesChanged = getRepository(podName).removeContext(context)
+    val resourcesChanged = writeBlock(pod) { store(pod).commit(GraphChange.DropContext(context.toIri())).changed }
     podContextsDao.delete(podId = podId, contextUri = contextUri)
     // Again once the registry row is gone: a grant write writes, then asks the registry
     // (`PodGrantsFacade.replaceGrants`), so one of the two sees the other.
@@ -320,33 +343,21 @@ class PodFacade @Inject constructor(
   /**
    * Replace all outgoing statements of a resource within a specific context.
    * Statements in other contexts are preserved.
-   * The [replacementModel] contains the complete desired state for the context.
+   * The [replacementModel] contains the complete desired state for the context; its statements
+   * about other subjects are left out, and an empty one removes the resource from the context.
    */
   internal fun patchResource(
-    podName: String,
+    pod: PodRef,
     resourceUri: URI,
     contextUri: URI,
     replacementModel: Model,
-  ): Boolean = exclusively(podName) {
-    val repo = getRepository(podName)
-    val resourceIri = resourceUri.toIri()
-    val contextIri = contextUri.toIri()
-
-    // Build merged model: existing (all contexts) minus target context, plus replacement
-    val mergedModel = repo.resourceInAllContexts(resourceUri) ?: LinkedHashModel()
-    mergedModel.remove(resourceIri, null, null, contextIri)
-
-    replacementModel.asSequence()
-      .filter { it.subject == resourceIri }
-      .forEach { stmt ->
-        mergedModel.add(stmt.subject, stmt.predicate, stmt.`object`, contextIri)
-      }
-
-    putResourceModel(
-      podName = podName,
-      resourceUri = resourceUri,
-      model = mergedModel,
-    )
+  ): Boolean = writeBlock(pod) {
+    val subject = resourceUri.toIri()
+    val context = contextUri.toIri()
+    val target = replacementModel.asSequence()
+      .filter { it.subject == subject }
+      .mapTo(LinkedHashModel()) { values.createStatement(subject, it.predicate, it.`object`, context) }
+    write(pod, subject, context, current = resourceIn(pod, subject, context), target = target)
   }
 
   /**
@@ -354,12 +365,10 @@ class PodFacade @Inject constructor(
    * Returns an empty model if the resource does not exist.
    */
   internal fun loadResourceStatementsInContext(
-    podName: String,
+    pod: PodRef,
     resourceUri: URI,
     contextUri: URI,
-  ): Model {
-    return getResourceInContext(podName, resourceUri, contextUri) ?: LinkedHashModel()
-  }
+  ): Model = resourceIn(pod, resourceUri.toIri(), contextUri.toIri())
 
   // -- LOD-CRUD System layer: slot-granular operations --
 
@@ -377,23 +386,23 @@ class PodFacade @Inject constructor(
    * Returns an empty model if the resource does not exist or has no matching statements.
    */
   internal fun getSlot(
-    podName: String,
+    pod: PodRef,
     subjectUri: URI,
     predicateUri: URI,
     contexts: Collection<URI>?,
   ): Model {
-    val repo = getRepository(podName)
-    val resourceModel = repo.resourceInAllContexts(subjectUri) ?: return LinkedHashModel()
-    val subjectIri = subjectUri.toIri()
-    val predicateIri = predicateUri.toIri()
-    val contextIris = contexts?.map { it.toIri() }?.toSet()
-    val result = LinkedHashModel()
-    resourceModel.getStatements(subjectIri, predicateIri, null)
-      .asSequence()
-      .filter { stmt -> contextIris == null || contextIris.contains(stmt.context) }
-      .forEach { result.add(it) }
-    return result
+    val scope = when {
+      contexts == null -> GraphScope.AllContexts
+      contexts.isEmpty() -> return LinkedHashModel()
+      else -> GraphScope.Contexts(contexts.map { it.toIri() })
+    }
+    val predicate = predicateUri.toIri()
+    return store(pod).resource(subjectUri.toIri(), scope).filterTo(LinkedHashModel()) { it.predicate == predicate }
   }
+
+  /** The slot `(subject, predicate)` in [context] alone. */
+  private fun slotIn(pod: PodRef, subject: IRI, predicate: IRI, context: IRI): Model =
+    resourceIn(pod, subject, context).filterTo(LinkedHashModel()) { it.predicate == predicate }
 
   /**
    * Replace all statements `(subject, predicate, *)` in [contextUri] with [newSlotStatements].
@@ -401,23 +410,17 @@ class PodFacade @Inject constructor(
    * other contexts remain untouched. Returns `true` if the store was modified.
    */
   internal fun replaceSlot(
-    podName: String,
+    pod: PodRef,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
     newSlotStatements: Collection<Value>,
-  ): Boolean = exclusively(podName) {
-    val repo = getRepository(podName)
-    val subjectIri = subjectUri.toIri()
-    val predicateIri = predicateUri.toIri()
-    val contextIri = contextUri.toIri()
-
-    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: LinkedHashModel()
-    mergedModel.remove(subjectIri, predicateIri, null, contextIri)
-    newSlotStatements.forEach { value ->
-      mergedModel.add(subjectIri, predicateIri, value, contextIri)
-    }
-    persistSlotMutation(podName, subjectUri, mergedModel)
+  ): Boolean = writeBlock(pod) {
+    val subject = subjectUri.toIri()
+    val predicate = predicateUri.toIri()
+    val context = contextUri.toIri()
+    val target = newSlotStatements.mapTo(LinkedHashModel()) { values.createStatement(subject, predicate, it, context) }
+    write(pod, subject, context, current = slotIn(pod, subject, predicate, context), target = target)
   }
 
   /**
@@ -426,23 +429,21 @@ class PodFacade @Inject constructor(
    * touch the store (RDF set semantics; see sempods-spec `spec/core/lod-crud.md` §5 §"Acknowledged deviations" 3).
    */
   internal fun addSlotValue(
-    podName: String,
+    pod: PodRef,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
     value: Value,
-  ): SlotAddOutcome = exclusively(podName) {
-    val repo = getRepository(podName)
-    val subjectIri = subjectUri.toIri()
-    val predicateIri = predicateUri.toIri()
-    val contextIri = contextUri.toIri()
-
-    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: LinkedHashModel()
-    if (mergedModel.contains(subjectIri, predicateIri, value, contextIri)) {
-      return@exclusively SlotAddOutcome.ALREADY_PRESENT
+  ): SlotAddOutcome = writeBlock(pod) {
+    val subject = subjectUri.toIri()
+    val predicate = predicateUri.toIri()
+    val context = contextUri.toIri()
+    val current = slotIn(pod, subject, predicate, context)
+    if (current.contains(subject, predicate, value, context)) {
+      return@writeBlock SlotAddOutcome.ALREADY_PRESENT
     }
-    mergedModel.add(subjectIri, predicateIri, value, contextIri)
-    persistSlotMutation(podName, subjectUri, mergedModel)
+    val target = LinkedHashModel(current).apply { add(subject, predicate, value, context) }
+    write(pod, subject, context, current = current, target = target)
     SlotAddOutcome.CREATED
   }
 
@@ -455,23 +456,21 @@ class PodFacade @Inject constructor(
    * result's `outcome` field), never `404`.
    */
   internal fun removeSlotEdge(
-    podName: String,
+    pod: PodRef,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
     targetIri: IRI,
-  ): Boolean = exclusively(podName) {
-    val repo = getRepository(podName)
-    val subjectRdfIri = subjectUri.toIri()
-    val predicateRdfIri = predicateUri.toIri()
-    val contextRdfIri = contextUri.toIri()
-
-    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: return@exclusively false
-    if (!mergedModel.contains(subjectRdfIri, predicateRdfIri, targetIri, contextRdfIri)) {
-      return@exclusively false
+  ): Boolean = writeBlock(pod) {
+    val subject = subjectUri.toIri()
+    val predicate = predicateUri.toIri()
+    val context = contextUri.toIri()
+    val current = slotIn(pod, subject, predicate, context)
+    if (!current.contains(subject, predicate, targetIri, context)) {
+      return@writeBlock false
     }
-    mergedModel.remove(subjectRdfIri, predicateRdfIri, targetIri, contextRdfIri)
-    persistSlotMutation(podName, subjectUri, mergedModel)
+    val target = LinkedHashModel(current).apply { remove(subject, predicate, targetIri, context) }
+    write(pod, subject, context, current = current, target = target)
   }
 
   /**
@@ -481,46 +480,19 @@ class PodFacade @Inject constructor(
    * and MCP callers — they map to `204` / `outcome=cleared|already_empty`, never `404`.
    */
   internal fun clearSlot(
-    podName: String,
+    pod: PodRef,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
-  ): Boolean = exclusively(podName) {
-    val repo = getRepository(podName)
-    val subjectIri = subjectUri.toIri()
-    val predicateIri = predicateUri.toIri()
-    val contextIri = contextUri.toIri()
-
-    val mergedModel = repo.resourceInAllContexts(subjectUri) ?: return@exclusively false
-    val existed = mergedModel.getStatements(subjectIri, predicateIri, null, contextIri).any()
-    if (!existed) return@exclusively false
-    mergedModel.remove(subjectIri, predicateIri, null, contextIri)
-    persistSlotMutation(podName, subjectUri, mergedModel)
-  }
-
-  /**
-   * Persist the result of a slot mutation. If the mutation drained the last statement of
-   * the resource across all contexts, the resource itself is deleted — [PodRepository.putResource]
-   * rejects a model without the resource's own statements, so we cannot just
-   * `putResourceModel(empty)` and expect "fully cleared" semantics.
-   *
-   * `dateModified` is bumped via the same `podDao.updateLastModifiedAt(podName)` call that
-   * `putResourceModel` runs on a successful write, so both paths produce the same pod-level
-   * change signal.
-   */
-  private fun persistSlotMutation(podName: String, subjectUri: URI, mergedModel: Model): Boolean {
-    return if (mergedModel.isEmpty()) {
-      val changed = getRepository(podName).deleteResource(subjectUri)
-      if (changed) {
-        podDao.updateLastModifiedAt(podName)
-      }
-      changed
-    } else {
-      putResourceModel(podName, subjectUri, mergedModel)
-    }
+  ): Boolean = writeBlock(pod) {
+    val subject = subjectUri.toIri()
+    val context = contextUri.toIri()
+    val current = slotIn(pod, subject, predicateUri.toIri(), context)
+    write(pod, subject, context, current = current, target = LinkedHashModel())
   }
 
   companion object {
     private val logger = KotlinLogging.logger {}
+    private val values = SimpleValueFactory.getInstance()
   }
 }

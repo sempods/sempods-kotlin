@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.PodFacade
+import org.sempods.spec.PodRef
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import java.net.URI
@@ -64,7 +65,7 @@ class PodResourceReadService @Inject constructor(
    * cannot see.
    */
   fun loadVisibleResourceModelOrThrow(
-    pod: String,
+    pod: PodRef,
     resourceUri: URI,
     visibleContexts: Set<URI>?,
   ): Model {

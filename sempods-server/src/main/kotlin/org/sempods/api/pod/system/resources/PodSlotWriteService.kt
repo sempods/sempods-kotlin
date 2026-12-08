@@ -21,6 +21,7 @@ import org.eclipse.rdf4j.model.vocabulary.XSD
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.node.ArrayNode
 import tools.jackson.databind.node.ObjectNode
+import org.sempods.spec.PodRef
 import java.net.URI
 
 /**
@@ -81,7 +82,7 @@ class PodSlotWriteService @Inject constructor(
       return org.eclipse.rdf4j.model.impl.LinkedHashModel()
     }
     return podFacade.getSlot(
-      podName = pod,
+      pod = credentials.pod,
       subjectUri = subjectUri,
       predicateUri = predicateUri,
       contexts = effectiveContexts,
@@ -89,11 +90,11 @@ class PodSlotWriteService @Inject constructor(
   }
 
   /** The slot's statements in [contextUri] alone — what a write there replaces, and what its tag describes. */
-  private fun slotInContext(pod: String, subjectUri: URI, predicateUri: URI, contextUri: URI): Model =
-    podFacade.getSlot(podName = pod, subjectUri = subjectUri, predicateUri = predicateUri, contexts = listOf(contextUri))
+  private fun slotInContext(pod: PodRef, subjectUri: URI, predicateUri: URI, contextUri: URI): Model =
+    podFacade.getSlot(pod = pod, subjectUri = subjectUri, predicateUri = predicateUri, contexts = listOf(contextUri))
 
   /** The slot's tag in [contextUri] as it stands now — what a slot write echoes (`SPS-CRUD-052`). */
-  private fun slotTag(pod: String, subjectUri: URI, predicateUri: URI, contextUri: URI): EntityTag =
+  private fun slotTag(pod: PodRef, subjectUri: URI, predicateUri: URI, contextUri: URI): EntityTag =
     RepresentationTags.slot(slotInContext(pod, subjectUri, predicateUri, contextUri), subjectUri, predicateUri, contextUri, false)
 
   fun replaceSlot(
@@ -107,16 +108,16 @@ class PodSlotWriteService @Inject constructor(
   ): EntityTag {
     rejectReservedSubject(credentials, subjectUri)
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
-    return podFacade.exclusively(pod) {
-      requireConditions(conditions, pod, subjectUri, predicateUri, contextUri)
+    return podFacade.writeBlock(credentials.pod) {
+      requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
       podFacade.replaceSlot(
-        podName = pod,
+        pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
         newSlotStatements = parseSlotBodyAsArrayOrThrow(body),
       )
-      slotTag(pod, subjectUri, predicateUri, contextUri)
+      slotTag(credentials.pod, subjectUri, predicateUri, contextUri)
     }
   }
 
@@ -131,17 +132,17 @@ class PodSlotWriteService @Inject constructor(
   ): SlotAddResult {
     rejectReservedSubject(credentials, subjectUri)
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
-    return podFacade.exclusively(pod) {
-      requireConditions(conditions, pod, subjectUri, predicateUri, contextUri)
+    return podFacade.writeBlock(credentials.pod) {
+      requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
       val value = parseSingleValueOrThrow(body)
       val outcome = podFacade.addSlotValue(
-        podName = pod,
+        pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
         value = value,
       )
-      SlotAddResult(outcome = outcome, addedValue = value, tag = slotTag(pod, subjectUri, predicateUri, contextUri))
+      SlotAddResult(outcome = outcome, addedValue = value, tag = slotTag(credentials.pod, subjectUri, predicateUri, contextUri))
     }
   }
 
@@ -166,16 +167,16 @@ class PodSlotWriteService @Inject constructor(
     conditions: WriteConditions,
   ): EdgeRemoveResult {
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
-    return podFacade.exclusively(pod) {
-      requireConditions(conditions, pod, subjectUri, predicateUri, contextUri)
+    return podFacade.writeBlock(credentials.pod) {
+      requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
       val removed = podFacade.removeSlotEdge(
-        podName = pod,
+        pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
         targetIri = targetIri,
       )
-      EdgeRemoveResult(removed = removed, tag = slotTag(pod, subjectUri, predicateUri, contextUri))
+      EdgeRemoveResult(removed = removed, tag = slotTag(credentials.pod, subjectUri, predicateUri, contextUri))
     }
   }
 
@@ -195,26 +196,26 @@ class PodSlotWriteService @Inject constructor(
     conditions: WriteConditions,
   ): SlotClearResult {
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
-    return podFacade.exclusively(pod) {
-      requireConditions(conditions, pod, subjectUri, predicateUri, contextUri)
+    return podFacade.writeBlock(credentials.pod) {
+      requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
       val cleared = podFacade.clearSlot(
-        podName = pod,
+        pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
       )
-      SlotClearResult(cleared = cleared, tag = slotTag(pod, subjectUri, predicateUri, contextUri))
+      SlotClearResult(cleared = cleared, tag = slotTag(credentials.pod, subjectUri, predicateUri, contextUri))
     }
   }
 
   /**
    * `If-None-Match: *` holds while the slot is empty in [contextUri] (`SPS-CRUD-053`); a tag holds
    * while it describes the slot there. Statements of other predicates and other contexts do not
-   * enter either. Called inside [PodFacade.exclusively] with the write it guards.
+   * enter either. Called inside [PodFacade.writeBlock] with the write it guards.
    */
   private fun requireConditions(
     conditions: WriteConditions,
-    pod: String,
+    pod: PodRef,
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,

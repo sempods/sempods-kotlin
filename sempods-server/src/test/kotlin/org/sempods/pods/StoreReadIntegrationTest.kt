@@ -41,7 +41,7 @@ class StoreReadIntegrationTest : SempodsIntegrationTest() {
       add(resourceIri, RDF.TYPE, Ontologies.SCHEMA_ORG.Types.Event, context)
       add(resourceIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("Read me"), context)
     }
-    assertTrue(repo.putResource(resourceUri, model))
+    assertTrue(repo.writeResource(resourceUri, model))
 
     val read = repo.resource(resourceIri, GraphScope.AllContexts)
     assertTrue(Models.isomorphic(model, read), "the resource read must come from the store")
@@ -63,7 +63,7 @@ class StoreReadIntegrationTest : SempodsIntegrationTest() {
       add(aIri, knows, bIri, context)
       add(aIri, Ontologies.SCHEMA_ORG.Properties.name, Values.literal("A-other"), other)
     }
-    assertTrue(repo.putResource(a, aModel))
+    assertTrue(repo.writeResource(a, aModel))
 
     // A read scoped to a context returns only that context's statements.
     val inContext = repo.resource(aIri, GraphScope.Contexts(listOf(context)))
@@ -90,7 +90,7 @@ class StoreReadIntegrationTest : SempodsIntegrationTest() {
     // rdf:type edges are excluded: E typed as B does not count as referencing B.
     val e = URI("https://example.org/e-${System.nanoTime()}")
     val eModel = LinkedHashModel().apply { add(e.toIri(), RDF.TYPE, bIri, context) }
-    assertTrue(repo.putResource(e, eModel))
+    assertTrue(repo.writeResource(e, eModel))
     assertEquals(setOf(aIri), repo.referencing(bIri, context), "rdf:type edges must be excluded")
 
     assertTrue(repo.resource(Values.iri("https://example.org/never-${System.nanoTime()}"), GraphScope.AllContexts).isEmpty())

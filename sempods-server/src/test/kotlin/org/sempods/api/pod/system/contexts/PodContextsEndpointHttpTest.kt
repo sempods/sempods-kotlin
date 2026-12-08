@@ -1386,7 +1386,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
     // Such statements were accepted before, so a store may still hold them.
     podFacade.addSlotValue(
-      podName = pod.name,
+      pod = sempodsTestFactory.ref(pod),
       subjectUri = URI(iri),
       predicateUri = URI(SempodsVocabulary.PUBLIC),
       contextUri = URI(iri),

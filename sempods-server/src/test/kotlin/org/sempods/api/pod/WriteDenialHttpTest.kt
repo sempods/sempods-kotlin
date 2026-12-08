@@ -256,7 +256,7 @@ class WriteDenialHttpTest : SempodsIntegrationTest() {
   }
 
   private fun statementsIn(pod: PodDbo, resource: URI, context: URI): Set<Statement> =
-    podFacade.getResource(pod.name, resource).orEmpty().filterTo(HashSet()) { it.context?.stringValue() == context.toString() }
+    podFacade.getResource(sempodsTestFactory.ref(pod), resource).orEmpty().filterTo(HashSet()) { it.context?.stringValue() == context.toString() }
 
   private fun assignments(pod: PodDbo, mediaId: String): Set<String> =
     podMediaDao.iterate(checkNotNull(pod.id)) { rows -> rows.first { it.mediaId == mediaId }.contexts }

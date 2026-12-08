@@ -1395,7 +1395,7 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
     val claim = LinkedHashModel().apply {
       add(URI(systemIri).toIri(), URI("https://schema.org/name").toIri(), Values.literal("an agent's note"), contextUri.toIri())
     }
-    podFacade.patchResource(podName = pod.name, resourceUri = URI(systemIri), contextUri = contextUri, replacementModel = claim)
+    podFacade.patchResource(pod = sempodsTestFactory.ref(pod), resourceUri = URI(systemIri), contextUri = contextUri, replacementModel = claim)
 
     val response = toolCall(pod.name, token, "get_resource", mapOf(
       "resource_iri" to systemIri,

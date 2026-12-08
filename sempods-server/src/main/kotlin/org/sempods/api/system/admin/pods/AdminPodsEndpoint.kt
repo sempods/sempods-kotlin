@@ -24,6 +24,7 @@ import org.sempods.pods.oauth.flows.PodServiceClientProvisioning
 import org.sempods.pods.oauth.flows.PodServiceClientRefusal
 import org.sempods.pods.oauth.flows.PodServiceClientRequest
 import org.sempods.pods.oauth.flows.PodServiceClientResult
+import org.sempods.pods.store.spi.PodGraphStores
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.DELETE
 import jakarta.ws.rs.GET
@@ -75,6 +76,7 @@ class AdminPodsEndpoint @Inject internal constructor(
   private val podServiceClientProvisioning: PodServiceClientProvisioning,
   private val sempodsUriBuilder: SempodsUriBuilder,
   private val served: ServedModules,
+  private val podGraphStores: PodGraphStores,
   adminAuthorizer: AdminAuthorizer,
 ) : AdminAuthorizedEndpoint(adminAuthorizer) {
 
@@ -123,6 +125,9 @@ class AdminPodsEndpoint @Inject internal constructor(
    * ([PodServiceClientProvisioning.provisionManagement]). An existing pod is left as it is, this
    * member included. A deployment without `:sempods-pod-management` offers no such authority, and
    * answers the member 400 ([ServedModules.serviceManagementScopes]).
+   *
+   * The pod's store is set up before its row as well ([PodGraphStores.create]), and dropped again
+   * where the row cannot be written for any reason but a concurrent create of the same pod.
    */
   @PUT
   @Path("{pod}")
@@ -171,6 +176,8 @@ class AdminPodsEndpoint @Inject internal constructor(
       )
     }
 
+    podGraphStores.create(hosted.ref)
+
     try {
       podDao.insert(
         name = pod,
@@ -183,11 +190,15 @@ class AdminPodsEndpoint @Inject internal constructor(
       // Unique index on the pod name — a concurrent create won the race. The post-condition the
       // caller asked for holds either way, so this stays idempotent rather than surfacing a 500.
       // Only for that case: another write failure reported as `alreadyExists` would tell the
-      // caller a pod is there when none is.
-      if (!e.isDuplicateKey()) throw e
+      // caller a pod is there when none is. The store stays for the pod that won.
+      if (!e.isDuplicateKey()) {
+        podGraphStores.drop(hosted.ref)
+        throw e
+      }
       return Response.ok(PodLifecycleResponse(pod = pod, result = ALREADY_EXISTS)).build()
     } catch (e: IllegalArgumentException) {
       if (managementClient != null) podServiceClientProvisioning.discardManagement(hosted)
+      podGraphStores.drop(hosted.ref)
       throw badRequest(e.message ?: "invalid pod")
     }
 

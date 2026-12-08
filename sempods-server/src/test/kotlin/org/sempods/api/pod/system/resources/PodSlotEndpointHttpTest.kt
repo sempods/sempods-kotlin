@@ -7,6 +7,7 @@ import org.sempods.SempodsModule
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.seedResource
 import org.sempods.commons.utils.UriEncodingUtil
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.client.SempodsContent
@@ -409,6 +410,37 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
     val inB = podAs(pod.name, bearer = tokenAB).slots().getJson(bob, schemaChildren, selected(ctxB))
     assertEquals(200, inB.status, "context B must still contain the slot value")
     assertEquals(setOf(carol), idsOf(inB.body))
+  }
+
+  @Test
+  fun `a slot write commits one change in its own context, and the store changes there alone`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (ctxA, tokenA) = createContextWithToken(pod, "ctx-a")
+    val (ctxB, _) = createContextWithToken(pod, "ctx-b", webId = "https://id.test/other")
+    val bob = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/bob"
+    val carol = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/carol"
+    val dave = "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/dave"
+    val children = Values.iri(schemaChildren)
+    val ref = sempodsTestFactory.ref(pod)
+    podFacade.seedResource(ref, URI(bob), LinkedHashModel().apply {
+      add(Values.iri(bob), children, Values.iri(carol), Values.iri(ctxA.toString()))
+      add(Values.iri(bob), children, Values.iri(carol), Values.iri(ctxB.toString()))
+    })
+    val before = graphStores.commits.size
+
+    val replaced = podAs(pod.name, bearer = tokenA).slots().put(bob, schemaChildren, SempodsContent.of("""[{"@id":"$dave"}]"""), inContext(ctxA))
+
+    assertEquals(204, replaced.status)
+    val commit = graphStores.commits.drop(before).single()
+    assertEquals(Values.iri(ctxA.toString()), commit.change.context)
+    assertEquals(setOf(Values.iri(dave)), commit.receipt.added.objects())
+    assertEquals(setOf(Values.iri(carol)), commit.receipt.removed.objects())
+    assertEquals(setOf(Values.iri(ctxA.toString())), commit.receipt.added.contexts() + commit.receipt.removed.contexts())
+    assertEquals(
+      setOf(Values.iri(carol)),
+      assertNotNull(podFacade.getResourceInContext(ref, URI(bob), ctxB)).objects(),
+      "context B holds what it held",
+    )
   }
 
   // ── Error paths ─────────────────────────────────────────────────────────────

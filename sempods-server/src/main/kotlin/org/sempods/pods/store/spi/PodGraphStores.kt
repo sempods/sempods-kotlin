@@ -3,9 +3,10 @@ package org.sempods.pods.store.spi
 import org.sempods.spec.PodRef
 
 /**
- * Where the pod layer finds a pod's statements: `SparqlQueryService`, and through it the
- * `_system/sparql` route and the SPARQL `find` engines, read from the store this hands out. A
- * deployment that keeps its pods' statements elsewhere binds its own.
+ * Where the pod layer finds a pod's statements: `PodFacade` reads and writes resources in the store
+ * this hands out, and `SparqlQueryService`, and through it the `_system/sparql` route and the
+ * SPARQL `find` engines, read from it. A deployment that keeps its pods' statements elsewhere binds
+ * its own.
  *
  * The store may hold this pod alone or many pods; [PodGraphStore] says how it keeps a read inside
  * the pod either way.
@@ -17,4 +18,17 @@ interface PodGraphStores {
    * `404`. A store that addresses its pods by key takes it from [PodRef.name].
    */
   fun forPod(pod: PodRef): PodGraphStore?
+
+  /**
+   * Sets up [pod]'s store, empty. The pod server calls it before it writes the pod's registry row,
+   * so a pod is never served without a store. A store that is there already stays as it is.
+   */
+  fun create(pod: PodRef)
+
+  /**
+   * Removes [pod]'s store and every statement in it. The pod server calls it while the pod's
+   * registry row is still there, or when writing that row failed after [create]. The one way a
+   * resource goes from all its contexts at once. Dropping a store that is not there does nothing.
+   */
+  fun drop(pod: PodRef)
 }

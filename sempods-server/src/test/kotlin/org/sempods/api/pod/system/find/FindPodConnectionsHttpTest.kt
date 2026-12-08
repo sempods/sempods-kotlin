@@ -115,6 +115,8 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
     requestAuthenticator.answerWith { _, _ -> reading() }
     graphStores.answerWith(object : PodGraphStores {
       override fun forPod(pod: PodRef): PodGraphStore = fail("an empty scope must not ask for ${pod.name}'s store")
+      override fun create(pod: PodRef) = fail("a read creates no store")
+      override fun drop(pod: PodRef) = fail("a read drops no store")
     })
 
     assertEquals(0, find("text" to "harbour").size)

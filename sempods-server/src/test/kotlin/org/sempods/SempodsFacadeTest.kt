@@ -5,6 +5,7 @@ import org.sempods.pods.oauth.DynamicClientRegistrationDao
 import org.sempods.auth.core.RefreshTokenStore
 import org.sempods.ontologies.Ontologies
 import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.seedResource
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.media.persist.MediaAssignment
@@ -87,7 +88,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
     val podLastModified = podDao.fetchLastModifiedAt(pod.name)
 
     Thread.sleep(10)
-    podFacade.deleteFromContext(pod.name, event1Uri, event1ContextUri)
+    podFacade.deleteFromContext(sempodsTestFactory.ref(pod), event1Uri, event1ContextUri)
 
     assertNotEquals(
       podLastModified,
@@ -438,6 +439,6 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
         context,
       )
     }
-    podFacade.putResourceModel(podName = podName, resourceUri = resourceUri, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(podName), resourceUri = resourceUri, model = model)
   }
 }

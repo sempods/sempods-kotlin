@@ -1,8 +1,9 @@
 # Graph store seam
 
-> **Disposition: proposed — the reads are implemented, the rest is not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
+> **Disposition: proposed — the seam and the write block are implemented; the journal, the
+> sequence and the other backends are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
 > owns the decisions, the iterations and the adoption links; [#532](https://github.com/sempods/sempods-kotlin/issues/532)
-> adopted the reads. Current behaviour is in
+> adopted the reads, [#540](https://github.com/sempods/sempods-kotlin/issues/540) the writes. Current behaviour is in
 > [`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md) and the
 > [seam table](../concepts/modularity.md#seams-that-exist).
 
@@ -21,7 +22,7 @@ the pod's sequence. The store applies it afterwards.
 | Requirement | What it means for the seam |
 |---|---|
 | [`SPS-SPARQL-006`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-006), [`SPS-CRUD-056`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-056) | CRUD is the only write path a client has. SPARQL Update and the Graph Store Protocol are protocols between the server and a backend, never routes. |
-| [`SPS-CRUD-013`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-013) | No write spans contexts in one operation, at any layer. Each change-set operation names one context. |
+| [`SPS-CRUD-013`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-013) | No write spans contexts in one operation, at any layer. Each change names one context. |
 | [`SPS-CTX-001`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-001) | Every statement is in exactly one context, so a backend's default graph stays empty. |
 | [`SPS-CTX-002`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-002), [`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004) | A context IRI lives under `{pod}/_system/contexts/`, and a pod may keep one context in several internal graphs. The seam speaks in contexts; the store maps them to its graphs. |
 | [`SPS-CRUD-034`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-034), [`-052`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-052), [`-060`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-060) | A precondition and the write it guards are one step against every route. That needs one writer per pod. |
@@ -36,44 +37,23 @@ the numbering, durability, and where a pod lives.
 
 ### Operations with an explicit scope
 
-The reads are in place: `PodGraphStores.forPod` hands out a pod's `PodGraphStore`, and each read
-takes an explicit `GraphScope` (the KDoc in `org.sempods.pods.store.spi` is the contract, and the
-[seam table](../concepts/modularity.md#seams-that-exist) says who binds it). The seam is keyed by
-`PodRef`, not `PodId`: the SPARQL callers hold the pod the credentials carry, and a deployment's own
-store may address its pods by name.
+The seam is in place: `PodGraphStores.forPod` hands out a pod's `PodGraphStore`, each read takes an
+explicit `GraphScope`, and `commit` applies one `GraphChange` — a net `Delta` of one context, or a
+`DropContext` — and answers with a `CommitReceipt` of what changed. `create` and `drop` set a pod's
+store up and remove it. The KDoc in `org.sempods.pods.store.spi` is the contract,
+`PodGraphStoresContractTest` checks it, and the [seam table](../concepts/modularity.md#seams-that-exist)
+says who binds it. The seam is keyed by `PodRef`: the callers hold the pod the credentials carry,
+and a deployment's own store may address its pods by name.
 
-The writes remain. A sketch; names and types are open:
-
-```kotlin
-interface PodGraphStores {
-  fun forPod(pod: PodRef): PodGraphStore?
-  fun create(pod: PodRef)
-  fun drop(pod: PodRef)
-}
-
-interface PodGraphStore {
-  // the reads, as they are
-  fun commit(changes: ChangeSet): CommitReceipt
-}
-```
-
-- **`ChangeSet`** says what to do in one context: replace a resource's statements in a context,
-  remove a resource from a context, drop a context. Deleting a resource in all its contexts is
-  `drop`'s business when a pod goes, never a client write.
-- **`CommitReceipt`** carries the net delta and the sequence number. An empty delta takes no number
-  and reports "unchanged", which is today's `false`.
+What remains is the sequence: the receipt carries it once the journal exists
+([#143](https://github.com/sempods/sempods-kotlin/issues/143)), and an empty delta takes no number.
 
 ### The write block
 
-`PodFacade` reads a resource, decides, and writes it back while no other write to the pod runs
-(`PodRepository.exclusively` today). That block stays in the pod layer, and a store only sees its
-result:
-
-1. The pod layer takes the pod's writer role.
-2. The block reads the writer's current state and stages changes into a `ChangeSet`. A precondition
-   is a decision inside the block.
-3. The pod layer commits the change set (below) and answers with the receipt. A tag the response
-   echoes, such as a slot's (`SPS-CRUD-052`), is read in the same block, after the commit.
+The write block is in place
+([`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#the-write-block)):
+the pod layer reads at the head, decides, stages the net delta and commits it, while no other write
+to the pod runs. What remains is the writer role across replicas (§"One writer per pod").
 
 No transaction spans several requests to a store, so plain SPARQL 1.1 Protocol is enough for a
 remote backend.
@@ -82,8 +62,7 @@ remote backend.
 
 The journal is the pod's ordered list of change records. A commit runs in this order:
 
-1. **Delta.** The writer computes the net delta of the change set against the store's state at the
-   head.
+1. **Delta.** The write block stages the net delta against the state it read at the head.
 2. **Append.** It appends the record under `head + 1`, on the condition that the head is still the
    one it read. The append is the decision: once it succeeds, the write happened.
 3. **Apply.** The store applies the record. Readers see the change from here on.

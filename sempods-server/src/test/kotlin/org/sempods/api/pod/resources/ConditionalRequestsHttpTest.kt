@@ -1,5 +1,6 @@
 package org.sempods.api.pod.resources
 
+import org.sempods.pods.seedResource
 import com.google.inject.Inject
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.util.Values
@@ -58,7 +59,7 @@ class ConditionalRequestsHttpTest : SempodsIntegrationTest() {
   private fun seed(pod: PodDbo, resource: URI, names: Map<URI, String>) {
     val model = LinkedHashModel()
     names.forEach { (context, value) -> model.add(resource.toIri(), name, Values.literal(value), context.toIri()) }
-    podFacade.putResourceModel(podName = pod.name, resourceUri = resource, model = model)
+    podFacade.seedResource(pod = sempodsTestFactory.ref(pod), resourceUri = resource, model = model)
   }
 
   private fun selected(url: String, vararg contexts: URI): String =

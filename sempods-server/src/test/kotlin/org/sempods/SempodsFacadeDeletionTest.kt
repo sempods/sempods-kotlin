@@ -7,12 +7,14 @@ import io.mockk.verify
 import org.bson.types.ObjectId
 import org.junit.jupiter.api.Test
 import org.sempods.pods.InMemoryPodRepository
-import org.sempods.pods.PodRepository
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.oauth.PodRefreshTokenStore
+import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
+import org.sempods.pods.store.spi.PodGraphStore
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
@@ -36,12 +38,12 @@ class SempodsFacadeDeletionTest {
     every { delete(any()) } answers { (row?.id == firstArg<ObjectId>()).also { if (it) row = null } }
   }
   private val refreshTokenStore = mockk<PodRefreshTokenStore>(relaxed = true)
+  private val backupDao = mockk<RdfResourceBackupDao>(relaxed = true)
 
   private lateinit var cache: PodRepositoryCache
 
   private val facade = SempodsFacade(
     podDao = podDao,
-    backupDao = mockk(relaxed = true),
     podMediaDao = mockk(relaxed = true),
     podContextsDao = mockk(relaxed = true),
     podGrantsDao = mockk(relaxed = true),
@@ -53,21 +55,30 @@ class SempodsFacadeDeletionTest {
     podServiceClientStore = mockk(relaxed = true),
     podServiceAuditLogDao = mockk(relaxed = true),
     podRepositoryCacheProvider = Provider { cache },
+    podGraphStoresProvider = Provider { InMemoryPodGraphStores(cache) },
+    sempodsUriBuilder = SempodsUriBuilder("https://pods.example"),
   ).also {
     cache = PodRepositoryCache(
       sempodsFacade = it,
-      rdfResourceBackupDao = mockk(relaxed = true),
+      rdfResourceBackupDao = backupDao,
       podDao = podDao,
       podChangeDispatcher = mockk(relaxed = true),
     )
   }
 
-  private fun PodRepository?.id() = (assertNotNull(this) as InMemoryPodRepository).podId
+  private fun PodGraphStore?.id() = (assertNotNull(this) as InMemoryPodRepository).podId
+
+  @Test
+  fun `the delete drops the pod's store while its row is there`() {
+    facade.deletePod(checkedId)
+
+    verify { backupDao.deleteByPod(checkedId) }
+  }
 
   @Test
   fun `a repository loaded while the pod is deleted does not outlive the delete`() {
     // A read arriving after the first eviction, while the row still resolves.
-    var loadedDuring: PodRepository? = null
+    var loadedDuring: PodGraphStore? = null
     every { refreshTokenStore.deleteByPod(any()) } answers { loadedDuring = cache.get("alice"); 0L }
 
     facade.deletePod(checkedId)
@@ -90,6 +101,7 @@ class SempodsFacadeDeletionTest {
 
     assertEquals(checkedId, facade.getPodId("alice"), "the lookup answers what it read")
     assertEquals(null, facade.getPodId("alice"), "the next one reads again and finds no pod")
-    verify(exactly = 2) { podDao.fetchByName("alice") }
+    // The lookup, the delete's own one while it drops the pod's store, and the next lookup.
+    verify(exactly = 3) { podDao.fetchByName("alice") }
   }
 }

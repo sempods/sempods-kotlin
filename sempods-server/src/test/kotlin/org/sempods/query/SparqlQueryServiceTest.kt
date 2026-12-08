@@ -88,5 +88,7 @@ class SparqlQueryServiceTest {
 
   private fun stores(answer: (PodRef) -> PodGraphStore?) = object : PodGraphStores {
     override fun forPod(pod: PodRef): PodGraphStore? = answer(pod)
+    override fun create(pod: PodRef) = error("SPARQL creates no store")
+    override fun drop(pod: PodRef) = error("SPARQL drops no store")
   }
 }

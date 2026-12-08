@@ -6,7 +6,7 @@ import org.eclipse.rdf4j.query.GraphQueryResult
 import org.eclipse.rdf4j.query.TupleQueryResult
 
 /**
- * One pod's statements, as the pod layer reads them. [PodGraphStores] hands it out.
+ * One pod's statements, as the pod layer reads and writes them. [PodGraphStores] hands it out.
  *
  * Every read names its scope, and the store keeps it inside the pod: a store that holds many pods
  * maps the pod's contexts onto its own graphs and bounds the scope by that mapping, so it never has
@@ -19,6 +19,11 @@ import org.eclipse.rdf4j.query.TupleQueryResult
  *
  * The SPARQL reads hand their result to a block and close it when the block returns; the block must
  * not keep it.
+ *
+ * Writes are [commit]s, and the pod layer runs one at a time per pod: it reads, decides and stages
+ * a [GraphChange] in its write block, which no other write to the pod enters (`write-through.md`
+ * §"The write block"). The store keeps its state between the block's read and its commit only in
+ * that sense; it holds no transaction across them.
  */
 interface PodGraphStore {
 
@@ -42,4 +47,16 @@ interface PodGraphStore {
 
   /** Runs a `CONSTRUCT` or `DESCRIBE` and hands its statements to [result]. */
   fun <T> construct(query: SparqlRead, scope: GraphScope, result: (GraphQueryResult) -> T): T
+
+  /**
+   * Applies [change] and answers what it changed. A reader sees the state before the commit or the
+   * state after it, never one in between
+   * ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)), and every read that starts
+   * after the commit returns sees its change.
+   *
+   * A store that keeps literals by value, or that finds a statement of a [GraphChange.Delta]
+   * already there or already gone, answers with what it actually changed: the receipt is net
+   * against the store, whatever the delta said.
+   */
+  fun commit(change: GraphChange): CommitReceipt
 }

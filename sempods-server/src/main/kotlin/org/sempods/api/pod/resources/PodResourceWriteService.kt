@@ -76,9 +76,9 @@ class PodResourceWriteService @Inject constructor(
   ): PutResourceOutcome {
     rejectReservedSubject(credentials, resourceUri.toString())
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
-    return podFacade.exclusively(pod) {
+    return podFacade.writeBlock(credentials.pod) {
       val preExisting = podFacade.loadResourceStatementsInContext(
-        podName = pod,
+        pod = credentials.pod,
         resourceUri = resourceUri,
         contextUri = contextUri,
       )
@@ -92,7 +92,7 @@ class PodResourceWriteService @Inject constructor(
         credentials = credentials,
       )
       podFacade.patchResource(
-        podName = pod,
+        pod = credentials.pod,
         resourceUri = resourceUri,
         contextUri = contextUri,
         replacementModel = inputModel,
@@ -131,9 +131,9 @@ class PodResourceWriteService @Inject constructor(
     rejectReservedSubject(credentials, resourceUri.toString())
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
 
-    return podFacade.exclusively(pod) {
+    return podFacade.writeBlock(credentials.pod) {
       val existingStatements = podFacade.loadResourceStatementsInContext(
-        podName = pod,
+        pod = credentials.pod,
         resourceUri = resourceUri,
         contextUri = contextUri,
       )
@@ -176,7 +176,7 @@ class PodResourceWriteService @Inject constructor(
       )
 
       podFacade.patchResource(
-        podName = pod,
+        pod = credentials.pod,
         resourceUri = resourceUri,
         contextUri = contextUri,
         replacementModel = patchedModel,
@@ -196,9 +196,9 @@ class PodResourceWriteService @Inject constructor(
     conditions: WriteConditions,
   ): Boolean {
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
-    return podFacade.exclusively(pod) {
+    return podFacade.writeBlock(credentials.pod) {
       val existing = podFacade.loadResourceStatementsInContext(
-        podName = pod,
+        pod = credentials.pod,
         resourceUri = resourceUri,
         contextUri = contextUri,
       )
@@ -207,7 +207,7 @@ class PodResourceWriteService @Inject constructor(
       }
       conditions.requireHold(RepresentationTags.resourceWriteTarget(existing, contextUri))
       podFacade.deleteFromContext(
-        podName = pod,
+        pod = credentials.pod,
         resourceUri = resourceUri,
         contextUri = contextUri,
       )
