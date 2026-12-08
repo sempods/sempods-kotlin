@@ -136,8 +136,7 @@ class AdminPodsEndpointTest {
   @Test
   fun `a create that loses the race on the row answers that the pod exists, and keeps the store`() {
     every { sempodsFacade.existsPod("alice") } returns false
-    every { podDao.insert(name = "alice", owner = owner, id = any(), serviceClientEpoch = any()) } throws
-      MongoWriteException(WriteError(11000, "duplicate key", BsonDocument()), ServerAddress(), emptySet())
+    every { podDao.insert(name = "alice", owner = owner, id = any(), serviceClientEpoch = any()) } throws duplicateKey()
 
     assertEquals(200, create(managementClient = "did:web:manager.example"))
 
@@ -157,15 +156,53 @@ class AdminPodsEndpointTest {
   }
 
   @Test
-  fun `a store that cannot be set up discards the management client and writes no row`() {
+  fun `a store that cannot be set up takes back the management client and the store, and writes no row`() {
     every { sempodsFacade.existsPod("alice") } returns false
     every { podGraphStores.create(any()) } throws IllegalStateException("store down")
-    every { podDao.fetchById(any()) } returns null
+    every { podDao.fetchByName("alice") } returns null
 
     assertFailsWith<IllegalStateException> { create(managementClient = "did:web:manager.example") }
 
     verify { provisioning.discardManagement(match { it.ref.name == "alice" }) }
+    verify { podGraphStores.drop(match { it.name == "alice" }) }
     verify(exactly = 0) { podDao.insert(name = any(), owner = any(), id = any(), serviceClientEpoch = any()) }
+  }
+
+  @Test
+  fun `a store that refuses a duplicate key is a failure, not a pod that exists`() {
+    every { sempodsFacade.existsPod("alice") } returns false
+    every { podGraphStores.create(any()) } throws duplicateKey()
+    every { podDao.fetchByName("alice") } returns null
+
+    assertFailsWith<MongoWriteException> { create() }
+
+    verify { podGraphStores.drop(match { it.name == "alice" }) }
+    verify(exactly = 0) { podDao.insert(name = any(), owner = any(), id = any(), serviceClientEpoch = any()) }
+  }
+
+  @Test
+  fun `a store that cannot be set up under a name a pod holds stays`() {
+    every { sempodsFacade.existsPod("alice") } returns false
+    every { podGraphStores.create(any()) } throws IllegalStateException("store down")
+    every { podDao.fetchByName("alice") } returns checked
+
+    assertFailsWith<IllegalStateException> { create() }
+
+    verify(exactly = 0) { podGraphStores.drop(any()) }
+  }
+
+  @Test
+  fun `a management client that cannot be taken back still lets the store go`() {
+    every { sempodsFacade.existsPod("alice") } returns false
+    every { podDao.insert(name = "alice", owner = owner, id = any(), serviceClientEpoch = any()) } throws IllegalStateException("insert failed")
+    every { podDao.fetchById(any()) } returns null
+    every { provisioning.discardManagement(any()) } throws IllegalStateException("discard failed")
+
+    val failure = assertFailsWith<IllegalStateException> { create(managementClient = "did:web:manager.example") }
+
+    assertEquals("insert failed", failure.message)
+    assertEquals(listOf("discard failed"), failure.suppressed.map { it.message })
+    verify { podGraphStores.drop(match { it.name == "alice" }) }
   }
 
   @Test
@@ -179,4 +216,6 @@ class AdminPodsEndpointTest {
     verify(exactly = 0) { provisioning.discardManagement(any()) }
     verify(exactly = 0) { podGraphStores.drop(any()) }
   }
+
+  private fun duplicateKey() = MongoWriteException(WriteError(11000, "duplicate key", BsonDocument()), ServerAddress(), emptySet())
 }

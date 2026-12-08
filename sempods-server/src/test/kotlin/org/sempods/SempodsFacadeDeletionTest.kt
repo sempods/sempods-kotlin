@@ -24,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -138,6 +139,26 @@ class SempodsFacadeDeletionTest {
     delete.join(200)
     assertTrue(delete.isAlive, "the delete started while the write ran")
     assertNotNull(row, "the row is still there")
+
+    release.countDown()
+    delete.join(10_000)
+    write.join(10_000)
+    assertFalse(delete.isAlive)
+    assertNull(row, "the delete ran once the write was done")
+  }
+
+  @Test
+  fun `a delete by name evicts nothing while a write runs in the pod's write block`() {
+    val repository = assertNotNull(cache.get("alice"))
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val write = thread { writeBlocks.run("alice") { entered.countDown(); release.await() } }
+    entered.await()
+
+    val delete = thread { facade.deletePod("alice") }
+    delete.join(200)
+    assertTrue(delete.isAlive, "the delete started while the write ran")
+    assertSame(repository, cache.get("alice"), "the write's repository is still the cached one")
 
     release.countDown()
     delete.join(10_000)

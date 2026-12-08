@@ -218,21 +218,27 @@ abstract class PodGraphStoresContractTest {
     try {
       assertTrue(reading.await(READERS_START_SECONDS, TimeUnit.SECONDS), "every reader read once")
       val before = readers.map { it.reads.get() }
-      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITER_SECONDS)
       var commits = 0
-      // At least COMMITS, and on until each way of reading has read while the writer commits.
+      var deadline: Long? = null
+      // At least COMMITS, however long the backend takes for them: the test is about what a reader
+      // sees, not about throughput. Then on until each way of reading has read while the writer
+      // commits, and only that wait has a time limit.
       while (failures.isEmpty() && (commits < COMMITS || readers.indices.any { readers[it].reads.get() == before[it] })) {
-        assertTrue(System.nanoTime() < deadline, "not every reader read while the writer committed")
+        if (commits >= COMMITS) {
+          val until = deadline ?: (System.nanoTime() + TimeUnit.SECONDS.toNanos(READERS_WAIT_SECONDS)).also { deadline = it }
+          assertTrue(System.nanoTime() < until, "not every reader read while the writer committed")
+        }
         val (from, to) = if (commits % 2 == 0) stateA to stateB else stateB to stateA
         assertTrue(store.commit(GraphChange.Delta(main, added = to, removed = from)).changed)
         commits++
       }
     } finally {
       stop.set(true)
-      threads.forEach { it.join() }
+      threads.forEach { it.join(TimeUnit.SECONDS.toMillis(READERS_WAIT_SECONDS)) }
     }
 
     failures.firstOrNull()?.let { throw it }
+    assertTrue(threads.none(Thread::isAlive), "a reader did not finish its last read")
     assertTrue(torn.isEmpty(), "reads saw a state in between: ${torn.take(5)}")
   }
 
@@ -262,6 +268,6 @@ abstract class PodGraphStoresContractTest {
     const val STATEMENTS = 100
     const val COMMITS = 60
     const val READERS_START_SECONDS = 30L
-    const val WRITER_SECONDS = 30L
+    const val READERS_WAIT_SECONDS = 30L
   }
 }

@@ -47,7 +47,8 @@ internal abstract class ConnectionGraphStore : PodGraphStore {
     val contexts = scope.contextIds()
     when (types) {
       null -> conn.hasStatement(subject, null, null, false, *contexts)
-      else -> types.any { type -> conn.hasStatement(subject, RDF.TYPE, type, false, *contexts) }
+      // One read of the subject's types, so a commit between two checks cannot hide both.
+      else -> conn.getStatements(subject, RDF.TYPE, null, false, *contexts).use { held -> held.any { it.`object` in types } }
     }
   }
 

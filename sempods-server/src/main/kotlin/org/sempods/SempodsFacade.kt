@@ -81,14 +81,21 @@ class SempodsFacade @Inject internal constructor(
     return getPodId(pod = pod) != null
   }
 
+  /**
+   * Deletes the pod named [pod], if there is one. All of it runs in the name's write block
+   * ([PodWriteBlocks]), the cache eviction too, so no write to the pod still holds the repository it
+   * evicts; [deletePod] by id takes the same block again.
+   */
   internal fun deletePod(pod: String) {
     // Ahead of the lookup, so `pod` is still whatever the admin route was called with. Deleting an
     // unknown pod is a no-op by contract, and a name that is not a pod name never becomes one.
     logger.info { "Delete pod ${LogSafeText.of(pod)}" }
-    // By name as well, so a repository still cached for a pod another replica deleted goes too.
-    podRepositoryCacheProvider.get().invalidate(pod)
-    podIdCache.clear()
-    getPodId(pod = pod)?.let { deletePod(it) }
+    writeBlocks.run(pod) {
+      // By name as well, so a repository still cached for a pod another replica deleted goes too.
+      podRepositoryCacheProvider.get().invalidate(pod)
+      podIdCache.clear()
+      getPodId(pod = pod)?.let { deletePod(it) }
+    }
   }
 
   /**

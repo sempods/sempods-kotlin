@@ -114,10 +114,12 @@ The recovery design linked above must settle when retries can be retired.
 
 A resource is exactly its **own-subject** statements, and **blank nodes are forbidden** (see
 `ResourceBoundary`): pod data is fully IRI/literal-valued, a nested value must be its own IRI-named
-resource. The HTTP layer rejects a violation with 400; the in-process write path has two backstops:
+resource, and an RDF 1.2 triple term is refused like a blank node. The HTTP layer rejects a
+violation with 400; the in-process write path has two backstops:
 
-- `GraphChange.Delta` refuses a blank-node subject, a blank node it adds, and a statement of another
-  context, when it is built. A blank-node value it removes passes, so one stored before the rule can go.
+- `GraphChange.Delta` refuses a blank-node subject, an object it adds that is neither an IRI nor a
+  literal, and a statement of another context, when it is built. Any value it removes passes, so one
+  stored before the rule can go.
 - `PodFacade` holds what a write **adds** to `ResourceBoundary`: the resource's own subject, and
   every IRI — subject, predicate, object, a literal's datatype, the context — an absolute RFC 3987
   IRI (`IriSyntax`). What a write removes is not judged, so a statement stored before a rule can

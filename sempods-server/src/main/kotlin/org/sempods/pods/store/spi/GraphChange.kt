@@ -1,7 +1,7 @@
 package org.sempods.pods.store.spi
 
-import org.eclipse.rdf4j.model.BNode
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
@@ -24,9 +24,10 @@ sealed interface GraphChange {
    * everything in [removed] is, and no statement is in both.
    *
    * Both hold statements of [context] alone: each statement passed in has [context] or no context,
-   * and is held here in [context]. Every subject is an IRI. No object [added] is a blank node
-   * (`write-through.md` §"Resource boundary"); one [removed] may be, so a value stored before that
-   * rule can still go. Both are read-only, so what was checked here holds in every backend.
+   * and is held here in [context]. Every subject is an IRI. Every object [added] is an IRI or a
+   * literal (`write-through.md` §"Resource boundary"); one [removed] may be another term, a blank node
+   * say, so a value stored before that rule can still go. Both are read-only, so what was checked
+   * here holds in every backend.
    */
   class Delta(
     override val context: IRI,
@@ -35,7 +36,9 @@ sealed interface GraphChange {
   ) : GraphChange {
 
     val added: Model = inContext(added).also { model ->
-      require(model.none { it.`object` is BNode }) { "a delta adds a blank node; pod data is IRI- and literal-valued" }
+      require(model.all { it.`object` is IRI || it.`object` is Literal }) {
+        "a delta adds a value that is neither an IRI nor a literal; pod data is IRI- and literal-valued"
+      }
     }.unmodifiable()
 
     val removed: Model = inContext(removed).unmodifiable()

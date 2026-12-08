@@ -9,7 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** A [GraphChange.Delta] holds statements of its own context, IRI- and literal-valued, and nothing twice. */
+/** A [GraphChange.Delta] holds statements of its own context, adds only IRI and literal values, and holds nothing twice. */
 class GraphChangeTest {
 
   private val values = SimpleValueFactory.getInstance()
@@ -56,6 +56,19 @@ class GraphChangeTest {
     val delta = GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))
 
     assertEquals(setOf(values.createStatement(subject, name, legacy.`object`, context)), delta.removed.toSet())
+  }
+
+  @Test
+  fun `a delta adds no RDF 1_2 triple term, and may remove one stored before that rule`() {
+    val said = Values.tripleTerm(subject, name, Values.literal("said"))
+
+    assertFailsWith<IllegalArgumentException> {
+      GraphChange.Delta(context, added = listOf(values.createStatement(subject, name, said)), removed = emptyList())
+    }
+
+    val delta = GraphChange.Delta(context, added = emptyList(), removed = listOf(values.createStatement(subject, name, said)))
+
+    assertEquals(setOf(values.createStatement(subject, name, said, context)), delta.removed.toSet())
   }
 
   @Test

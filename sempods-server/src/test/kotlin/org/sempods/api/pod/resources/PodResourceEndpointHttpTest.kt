@@ -612,6 +612,30 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `PUT N-Quads with an RDF 1_2 triple term as a value returns 400`() {
+    val pod = sempodsTestFactory.newPod()
+    val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/default")
+    val eventId = TestUtil.randomId()
+    val eventUri = sempodsTestFactory.eventUri(podName = pod.name, eventId = eventId)
+    // Neither an IRI nor a literal: stored, it would come back from a JSON-LD read as a string.
+    val nQuads = """
+      <$eventUri> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://schema.org/Event> <$writeContextUri> .
+      <$eventUri> <https://schema.org/about> <<( <$eventUri> <https://schema.org/name> "said" )>> <$writeContextUri> .
+    """.trimIndent()
+
+    val response = httpClient.preparePut(
+      withContext("${SempodsModule.config.apiBaseUrl}${pod.name}/events/$eventId", writeContextUri.toString())
+    )
+      .addHeader("Content-Type", "application/n-quads")
+      .addHeader("Authorization", "Bearer $token")
+      .setBody(nQuads)
+      .execute()
+
+    assertEquals(400, response.statusCode, response.responseBody)
+    assertTrue(response.responseBody.contains("neither an IRI nor a literal"), response.responseBody)
+  }
+
+  @Test
   fun `DELETE should remove outgoing edges but keep incoming edges from other resources`() = withSetup {
     val pod = sempodsTestFactory.newPod()
     val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/tasks")

@@ -6,6 +6,7 @@ import org.sempods.commons.json.JsonMappers
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.api.pod.errors.PodResourceErrors
 import org.sempods.pods.IriSyntax
+import org.sempods.pods.ResourceBoundary
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.rdf.RdfWriterUtil
@@ -263,15 +264,16 @@ class PodResourceWriteService @Inject constructor(
         ).type(MediaType.TEXT_PLAIN).build()
       )
     }
-    // Blank nodes are forbidden (a nested JSON-LD object without `@id` expands to one). Reject here
-    // with 400 — otherwise a blank-node object passes the subject check and only the
-    // ResourceBoundary backstop catches it, as a 500.
-    if (model.any { it.subject is BNode || it.`object` is BNode }) {
+    // Pod data is IRI/literal-valued: no blank node (a nested JSON-LD object without `@id` expands to
+    // one), and no RDF 1.2 triple term (an N-Quads body can carry one). Reject here with 400 —
+    // otherwise such an object passes the subject check and only the ResourceBoundary backstop
+    // catches it, as a 500.
+    if (model.any { it.subject is BNode || !ResourceBoundary.isStorableValue(it.`object`) }) {
       throw WebApplicationException(
         Response.status(400)
           .entity(
-            "request body contains a blank node — pod data must be fully IRI/literal-valued; " +
-              "a nested value must be its own resource with an \"@id\""
+            "request body contains a value that is neither an IRI nor a literal, a blank node say — " +
+              "pod data must be fully IRI/literal-valued; a nested value must be its own resource with an \"@id\""
           )
           .type(MediaType.TEXT_PLAIN)
           .build()
