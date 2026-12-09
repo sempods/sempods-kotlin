@@ -306,8 +306,14 @@ test JVM would go on reading the value the build script hands it.
 Console output is off by default (`showStandardStreams`); `-PtestStdout` brings it back for one
 run. The trace id in `gradle/logback-test.xml`'s pattern is what makes an interleaved log readable.
 
-Shared filesystem locations and process-wide clocks can still couple tests; inspect the
-local test setup before enabling more concurrency.
+**Each test task's JVM has its own temp directory.** `java.io.tmpdir` is the task's temporary
+directory, such as `sempods-server/build/tmp/test`, so a second build on the same machine shares no
+temp files with this one. `MediaSourceFetcherTest`, for example, counts the media buffers there
+before and after its refusals. In a shared directory, a buffer from the other build can appear
+between the two counts and fail the test.
+
+Classes in one JVM still share that directory, and process-wide clocks can still couple tests;
+inspect the local test setup before enabling more concurrency.
 
 ## Waiting, and the ten-second rule
 
