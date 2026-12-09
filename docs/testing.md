@@ -238,12 +238,40 @@ Sizing is deliberately not set: JUnit's default is one worker per processor. Acr
 `org.gradle.parallel` runs four `test` tasks at once (`org.gradle.workers.max`), each in one JVM.
 
 **Each module's test task gets its own database and its own connector.** `MONGODB_DB_NAME` becomes
-`test-<module>`, and the ports come from a base of 19000. Without that, any two modules' `test`
-tasks would share one database and the port 8090. The development
-defaults are deliberately not in that range, so a locally running server no longer collides with a
-test run — and the shared database stops accumulating: it had grown to 38k pods, and the one test
-that walks every account row spent twelve of the suite's hundred-and-fifty seconds reading other
-runs' leftovers.
+`test-<slot>-<module>`, for example `test-19000-sempods-server`, and the ports come from the same
+slot, a base of 19000. Without that, any two modules' `test` tasks would share one database and the
+port 8090. The development defaults are deliberately not in that range, so a locally running server
+no longer collides with a test run — and the shared database stops accumulating: it had grown to 38k
+pods, and the one test that walks every account row spent twelve of the suite's hundred-and-fifty
+seconds reading other runs' leftovers.
+
+**A second build on the same machine takes another slot.** `-PtestPortBase=<n>` sets it, for every
+module at once:
+
+<!-- doc-example: illustrative; the property is read in the root build.gradle.kts, subprojects { tasks.test } -->
+```bash
+./gradlew test -PtestPortBase=19100
+```
+
+That build writes to `test-19100-…` and listens from 19100 up, so it shares nothing with a build on
+19000. Two builds on the same slot share both, and nothing stops them. The suites that open their
+own database — `sempods-mcp`, `sempods-mcp-core`, `sempods-auth-core` — take a random name per
+class and need no slot.
+
+**No build drops its databases**, before or after a run. A failed run's rows stay for inspection.
+Tests have to tolerate a non-empty store anyway, because their classes share it within one run. A
+drop is also unsafe while another build might use the slot: it takes the indexes with the rows, and
+that build's server creates them only at startup, so it goes on writing without them. Duplicate
+client registrations then stop its next start at the unique `(registeredForPodId, fingerprint)`
+index. The local MongoDB keeps its data on a tmpfs, so restarting the container empties every slot.
+To empty one slot, run this once no build uses it:
+
+<!-- doc-example: illustrative; checked by hand against the mongo service in deployments/test/compose.test.yaml -->
+```bash
+docker compose -f deployments/local/compose.yaml -f deployments/test/compose.test.yaml exec mongo \
+  mongosh --quiet --eval 'db.adminCommand({listDatabases: 1, nameOnly: true}).databases
+    .filter(d => d.name.startsWith("test-19100-")).forEach(d => db.getSiblingDB(d.name).dropDatabase())'
+```
 
 ### When a test is not safe
 
@@ -296,8 +324,8 @@ more is reporting something, and the something is almost never "the machine was 
   that always ends with the *same* empty result — rather than a partial one that grows — is the
   signature: nothing is converging, so no ceiling would have caught it.
 - **A test that grew its own workload.** The classic is a query over everything a shared store
-  holds, in a suite that keeps adding to it — the per-module Mongo databases are shared and are
-  not emptied between runs. Such a test passes on a
+  holds, in a suite that keeps adding to it — a build's Mongo databases are
+  [not emptied between runs](#running-in-parallel). Such a test passes on a
   fresh store, then slows with every run until it fails, and it fails for a reason that has nothing
   to do with what it claims to assert. Scope the query, or give the test its own data.
 - **A wait on the wrong thing.** Waiting for a side effect to become visible when what you mean is

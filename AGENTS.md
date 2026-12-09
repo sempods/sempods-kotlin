@@ -175,8 +175,8 @@ The infrastructure step is not optional and not obvious: without it `S3PodMediaS
 silently** and the Mongo-backed suites fail in ways that read like product bugs.
 
 Test flags: `-PtestStdout` restores standard streams for one run, `-PtestMethodsConcurrent` runs
-methods concurrently as well as classes, `-PtestPortBase=<n>` moves the port range when two builds
-share a machine.
+methods concurrently as well as classes, `-PtestPortBase=<n>` gives a second build on the machine
+its own ports and databases.
 
 Java 25 is required to build; published bytecode targets Java 21. **A JDK 21 has to be installed
 beside it**, or `./gradlew test` fails in `:consumer-probe:client`.
