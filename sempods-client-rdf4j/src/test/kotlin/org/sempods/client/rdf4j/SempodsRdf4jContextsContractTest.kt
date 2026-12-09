@@ -80,8 +80,41 @@ class SempodsRdf4jContextsContractTest : MockPodTest() {
     assertEquals("PUT", write.method)
     assertEquals("application/json", write.headers["Content-Type"]?.substringBefore(';'))
     assertEquals("application/n-quads", write.headers["Accept"])
+    assertEquals("*", write.headers["If-None-Match"], "a creation never alters a context that exists")
+    assertNull(write.headers["If-Match"])
     assertEquals(201, created.status)
     assertEquals(literal("Tasks"), assertNotNull(created.body).single().`object`)
+  }
+
+  @Test
+  fun `a context that exists answers a creation without a model`() {
+    answer(412, "precondition failed")
+
+    val existing = contexts.create(tasks)
+
+    assertEquals(412, existing.status)
+    assertNull(existing.body)
+  }
+
+  @Test
+  fun `a replacement sends its entity tag and reads the description it is answered with`() {
+    answer(200, "<$tasks> <$label> \"Renamed\" <$tasks> .\n")
+
+    val replaced = contexts.replace(tasks, SempodsContextCreate.fields().withLabel("Renamed"), "\"r1\"")
+
+    val write = sent.single()
+    assertEquals("PUT", write.method)
+    assertEquals("\"r1\"", write.headers["If-Match"])
+    assertNull(write.headers["If-None-Match"])
+    assertEquals("application/n-quads", write.headers["Accept"], "the representation getModel reads, and so the one its tag names")
+    assertEquals(200, replaced.status)
+    assertEquals(literal("Renamed"), assertNotNull(replaced.body).single().`object`)
+
+    server.reset()
+    answer(412, "precondition failed")
+    val stale = contexts.replace(tasks, SempodsContextCreate.fields(), "\"r1\"")
+    assertEquals(412, stale.status)
+    assertNull(stale.body)
   }
 
   @Test

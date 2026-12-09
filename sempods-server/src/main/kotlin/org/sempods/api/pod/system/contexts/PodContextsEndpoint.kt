@@ -21,14 +21,12 @@ import org.sempods.pods.oauth.flows.PodOwnerAuthorityCheck
 import org.sempods.pods.oauth.flows.PodOwnerAuthorityRefusal
 import jakarta.ws.rs.*
 import jakarta.ws.rs.core.Context
-import jakarta.ws.rs.core.EntityTag
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.util.Values
-import org.sempods.pods.ResourceValidator
 
 /**
  * The context registry's reads: the catalogue and each context's description, which every pod serves
@@ -216,22 +214,11 @@ class PodContextsEndpoint @Inject internal constructor(
     if (format == RegistryFormat.LEGACY_JSON) {
       return ContextRegistryResponses.deprecationHeaders(Response.ok(legacy()).type(format.contentType), format).build()
     }
-    val tag = registryTag(model = model, format = format)
+    val tag = checkNotNull(ContextRegistryResponses.tag(format, model)) { "every RDF representation has a validator" }
     evaluatePreconditions(requestContext, tag)?.let { return ContextRegistryResponses.deprecationHeaders(Response.fromResponse(it), format).build() }
     val entity = ContextRegistryResponses.entity(format, model, subject) { legacy() }
     return ContextRegistryResponses.deprecationHeaders(Response.ok(entity).type(format.contentType).tag(tag), format).build()
   }
-
-  /**
-   * The representation's strong validator (`SPS-CTX-035`).
-   *
-   * Hashed over exactly the triples that go out, so it changes when membership, rights or metadata
-   * change and stays put when the graph does — the registry's view of a context is what it
-   * validates. [createContentTypeAwareEntityTag] keeps the three representations apart.
-   */
-  private fun registryTag(model: Model, format: RegistryFormat): EntityTag =
-    createContentTypeAwareEntityTag(ResourceValidator.compute(model), format.contentType)
-
 }
 
 /**

@@ -234,11 +234,15 @@ class ClientFromJavaTest {
       echo.add("X-Saw-Path", exchange.getRequestURI().getRawPath());
       echo.add("X-Saw-Accept", header(exchange, "Accept"));
       echo.add("X-Saw-If-None-Match", header(exchange, "If-None-Match"));
+      echo.add("X-Saw-If-Match", header(exchange, "If-Match"));
       echo.add("X-Saw-Content-Type", header(exchange, "Content-Type"));
       echo.add("X-Saw-Body", new String(body, StandardCharsets.UTF_8));
-      if (exchange.getRequestMethod().equals("PUT")) {
-        json(exchange, creations.getAndIncrement() == 0 ? 201 : 200,
-            "{\"@id\":\"" + base("") + exchange.getRequestURI().getRawPath() + "\"}");
+      String described = "{\"@id\":\"" + base("") + exchange.getRequestURI().getRawPath() + "\"}";
+      if (exchange.getRequestMethod().equals("PUT") && !header(exchange, "If-Match").isEmpty()) {
+        json(exchange, 200, described);
+      } else if (exchange.getRequestMethod().equals("PUT")) {
+        boolean first = creations.getAndIncrement() == 0;
+        json(exchange, first ? 201 : 412, first ? described : "");
       } else if (exchange.getRequestMethod().equals("DELETE")) {
         exchange.sendResponseHeaders(204, -1);
         exchange.close();
@@ -678,18 +682,24 @@ class ClientFromJavaTest {
     assertEquals("{\"label\":\"Tasks\",\"public\":true}", created.getHeaders().get("X-Saw-Body"));
     assertEquals("application/json", created.getHeaders().get("X-Saw-Content-Type"));
     assertEquals("application/ld+json", created.getHeaders().get("X-Saw-Accept"));
+    assertEquals("*", created.getHeaders().get("X-Saw-If-None-Match"));
     assertTrue(new String(created.getBody(), StandardCharsets.UTF_8).contains(tasks));
 
-    // The same `PUT` again: the context is there, and the pod says so with 200 (SPS-CTX-016).
-    assertEquals(200, contexts.create(tasks).getStatus());
-    assertEquals("{}", contexts.create(tasks, SempodsContextCreate.json("{}"), SempodsGraphFormat.N_QUADS)
-        .getHeaders().get("X-Saw-Body"));
+    // The same creation again: the context is there, and `If-None-Match: *` stops it.
+    assertEquals(412, contexts.create(tasks).getStatus());
+    SempodsResponse<byte[]> replaced =
+        contexts.replace(tasks, SempodsContextCreate.json("{}"), "\"c1\"", SempodsGraphFormat.N_QUADS);
+    assertEquals(200, replaced.getStatus());
+    assertEquals("\"c1\"", replaced.getHeaders().get("X-Saw-If-Match"));
+    assertEquals("{}", replaced.getHeaders().get("X-Saw-Body"));
+    assertEquals("application/n-quads", replaced.getHeaders().get("X-Saw-Accept"));
 
     SempodsResponse<byte[]> removed = contexts.delete(tasks);
     assertEquals(204, removed.getStatus());
     assertEquals(0, removed.getBody().length);
 
     assertThrows(IllegalArgumentException.class, () -> contexts.create(base("bob") + "/_system/contexts/tasks"));
+    assertThrows(IllegalArgumentException.class, () -> contexts.replace(tasks, SempodsContextCreate.fields(), " "));
     assertThrows(IllegalArgumentException.class, () -> contexts.getText(base("alice") + "/events/1"));
   }
 

@@ -176,7 +176,7 @@ class PodFacade @Inject internal constructor(
     // TODO: the data side of this removal is evented via the change dispatch (stripped statements
     //   arrive as `removed` with their graph), but the context lifecycle itself is not: the registry
     //   delete above plus the grant/service-client revocations, and likewise
-    //   `createContext` / `setContextPublic`, emit no change event. When audit or a context-scoped
+    //   `createContext` / `setContextPublic` / `replaceContext`, emit no change event. When audit or a context-scoped
     //   ChangeStream needs it, emit a `ContextChange` event from here — see the note on
     //   `PodChangeSet`.
   }
@@ -316,6 +316,17 @@ class PodFacade @Inject internal constructor(
     val podId = sempodsFacade.getPodId(podName) ?: return false
     return podContextsDao.setPublic(podId = podId, contextUri = contextUri.toString(), isPublic = public)
   }
+
+  /**
+   * Gives the registered context [current] the label, description and visibility of a `PUT`, and
+   * leaves its statements and the grants anchored at it alone. The row as stored, or `null` where it
+   * is no longer [current] ([PodContextsDao.replace]).
+   *
+   * A context made private is private from the next request on: every read path asks the registry
+   * per request ([getPublicContexts]).
+   */
+  internal fun replaceContext(current: PodContextDbo, label: String?, description: String?, public: Boolean): PodContextDbo? =
+    podContextsDao.replace(current = current, label = label, description = description, isPublic = public)
 
   /**
    * Defense-in-depth for write paths that persist a context URI: rejects URIs

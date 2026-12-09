@@ -237,7 +237,7 @@ without the module there is no `contexts:manage` to request
 reported in the registry with or without the module (`SPS-CTX-034`).
 Who may manage a context, the naming rules and what deleting one removes stay in the server,
 because they are its grant model and its cascade, and the consent dialog creates contexts too. The
-server offers them as two checked operations, `PodContextLifecycleRoutes.create` and `remove`,
+server offers them as two checked operations, `PodContextLifecycleRoutes.put` and `remove`,
 which run every check themselves, so the module adds the wire surface and cannot mutate around
 them. What it calls is public but marked `ExperimentalSempodsServerApi`, an opt-in annotation:
 these modules are being cut one at a time under

@@ -5,13 +5,14 @@ import java.io.OutputStream
 
 /**
  * A pod's contexts: the catalogue at `{pod}/_system/contexts`, a context's own description at its
- * IRI, and creating one there.
+ * IRI, and creating, replacing and removing one there.
  *
  * ```java
  * SempodsPodContexts contexts = pod.contexts();
  * String catalogue = contexts.listText().getBody();
  * contexts.create(tasks, SempodsContextCreate.fields().withLabel("Tasks"));
- * String description = contexts.getText(tasks).getBody();
+ * SempodsResponse<String> read = contexts.getText(tasks);
+ * contexts.replace(tasks, SempodsContextCreate.fields().withLabel("Tasks").withPublic(true), read.getHeaders().get("ETag"));
  * ```
  *
  * **The registry answers RDF, and this module reads none.** A read is the graph the pod sent, as text
@@ -34,16 +35,17 @@ import java.io.OutputStream
  * | Operation | Answers |
  * |---|---|
  * | [listText], [listBytes], [getText], [getBytes] | `200`; `404` without a body; `304` without a body only with an entity tag |
- * | [create] | `201` for a context this call created, `200` for one that was already there (SPS-CTX-016) |
+ * | [create] | `201` for a context this call created; `412` without a body for one that was already there |
+ * | [replace] | `200`; `412` without a body where its condition does not hold, for an absent context too |
  * | [delete] | `204` (SPS-CTX-017); `404` |
  * | [exportTo], [export] | `200`, streamed; every other status is a [SempodsStatusException] |
  *
  * A context the session cannot see answers exactly as one that was never registered: `404`, with no
  * body and no validator.
  *
- * **Creating and deleting need authority over that context:** a `#manage` grant covering it, or the
- * pod owner's (SPS-CTX-019). An app whose token names the owner holds what the owner approved for
- * it, so without such a grant [create] and [delete] answer `403`. How a program is given the owner's
+ * **Creating, replacing and deleting need authority over that context:** a `#manage` grant covering
+ * it, or the pod owner's (SPS-CTX-019). An app whose token names the owner holds what the owner
+ * approved for it, so without such a grant [create], [replace] and [delete] answer `403`. How a program is given the owner's
  * authority is the pod's; a sempods pod asks the owner for `contexts:manage`.
  *
  * **What the registry holds, and what anyone says about a context, are two reads.** A description
@@ -60,9 +62,10 @@ import java.io.OutputStream
  * carrying a query, a fragment, a percent-encoded octet, an empty or a dot segment. That is an
  * [IllegalArgumentException], and nothing is sent.
  *
- * **After a connection lost before an answer**, a read, [create] and [delete] are sent once more, as
- * any `GET`, `PUT` and `DELETE` are. A creation whose answer was lost that way reports `200`, because
- * the context is by then already there (SPS-CTX-016), and a removal `404`.
+ * **After a connection lost before an answer**, every operation here is sent once more, as any `GET`,
+ * `PUT` and `DELETE` is. Where the first attempt took effect, the second reports it as done already:
+ * a creation `412`, a replacement under an entity tag `412`, and a removal `404`. A read of the
+ * context then says which.
  */
 class SempodsPodContexts private constructor(
   private val operations: ResourceOperations,
@@ -104,8 +107,12 @@ class SempodsPodContexts private constructor(
   ): SempodsResponse<ByteArray> = operations.read(contextUri, format, read(ifNoneMatch), BodyReading.BYTES)
 
   /**
-   * Creates the context [contextUri], or finds it: `201` for one this call created, `200` for one that
-   * was there already and is left unchanged (SPS-CTX-015, SPS-CTX-016).
+   * Creates the context [contextUri]: `201` for one this call created, `412` without a body for one
+   * that was there already, which stays as it was (SPS-CTX-015).
+   *
+   * Sent with `If-None-Match: *`. A `PUT` without it replaces the label, description and visibility
+   * of a context that exists (SPS-CTX-016), so a call that only means to make sure a context is there
+   * could otherwise make a public one private. [replace] is the call that changes one.
    *
    * [body] goes out as `application/json`; the answer is the context's description in [format], the
    * bytes the pod sent (SPS-CTX-037). A pod that cannot answer in [format] refuses the request and
@@ -123,8 +130,50 @@ class SempodsPodContexts private constructor(
       SempodsContent.of(body.encoded()),
       JSON,
       format.mediaType,
+      ifMatch = null,
+      ifNoneMatch = ANY,
       CREATED,
     )
+
+  /**
+   * Replaces the label, description and visibility of the context [contextUri] with those of
+   * [body]: `200` with its description in [format], or `412` without a body where [ifMatch] does not
+   * hold, and the context stays as it was.
+   *
+   * **[body] is the whole of it.** A member it leaves out is cleared, and without `public` the
+   * context is private (SPS-CTX-016, SPS-CTX-027). The statements in the context and the grants
+   * anchored at it stay.
+   *
+   * **[ifMatch] is sent as `If-Match`, exactly as given:** the `ETag` of a read of this context, or
+   * `*` for whatever state it is in. A tag belongs to the representation it was read as, so read
+   * with [getText] or [getBytes] in the same [format]. A context that does not exist is never
+   * created here; it answers `412`.
+   *
+   * To change one member and keep the others, read the description, copy the label and the
+   * description into [body] and send the read's `ETag`. A label the pod holds with a language tag
+   * goes back without it, as the body carries plain strings.
+   *
+   * @throws IllegalArgumentException for a blank [ifMatch].
+   */
+  @JvmOverloads
+  @Throws(IOException::class)
+  fun replace(
+    contextUri: String,
+    body: SempodsContextCreate,
+    ifMatch: String,
+    format: SempodsGraphFormat = SempodsGraphFormat.JSON_LD,
+  ): SempodsResponse<ByteArray> {
+    require(ifMatch.isNotBlank()) { "An entity tag must not be blank; send \"*\" to replace whatever is there." }
+    return operations.putAt(
+      operations.pathOf(contextUri),
+      SempodsContent.of(body.encoded()),
+      JSON,
+      format.mediaType,
+      ifMatch = ifMatch,
+      ifNoneMatch = null,
+      REPLACED,
+    )
+  }
 
   /**
    * Removes [contextUri]: the statements it holds and the grants that named it (SPS-CTX-017), and
@@ -190,7 +239,11 @@ class SempodsPodContexts private constructor(
 
     private const val JSON = "application/json"
 
-    private val CREATED = setOf(200, 201)
+    private const val ANY = "*"
+
+    private val CREATED = setOf(201, 412)
+
+    private val REPLACED = setOf(200, 412)
 
     private val REMOVED = setOf(204, 404)
   }

@@ -57,8 +57,9 @@ internal object RepresentationTags {
   /**
    * Jetty's `GzipHandler` serves a compressed read under `"<tag>--gzip"` and strips that suffix from
    * a conditional GET, but not from a PUT, PATCH or DELETE. A client sending it back sends a tag this
-   * server issued for the same state, so a write accepts it.
+   * server issued for the same state, so a write accepts it. The context registry's `PUT` asks the
+   * same.
    */
-  private fun withCompressed(tags: List<EntityTag>): List<EntityTag> =
+  internal fun withCompressed(tags: List<EntityTag>): List<EntityTag> =
     tags + tags.map { EntityTag("${it.value}--gzip") }
 }

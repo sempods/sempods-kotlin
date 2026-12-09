@@ -288,15 +288,16 @@ describe operations and version checks.
 
 ## Managing contexts
 
-Creating and deleting contexts is the specification's optional `context-management` module, served
-by the `:sempods-context-management` module beside the server. The sempods deployment installs it.
+Creating, replacing and deleting contexts is the specification's optional
+[`context-management` module](https://github.com/sempods/sempods-spec/blob/main/spec/modules/context-management.md),
+served by the `:sempods-context-management` module beside the server. The sempods deployment installs it.
 A pod without it serves the catalogue and the descriptions alone: `PUT` and `DELETE` on a context
 answer `405`, `/authorize` refuses `contexts:manage` with `invalid_scope`, and the scope is in neither
 `scopes_supported` nor `sempods_service_management_scopes`. The catalogue still reports a context a
 `#manage` grant reaches as `manageableContext` (`SPS-CTX-034`).
 The rest of this section describes a pod that serves it.
 
-Request `contexts:manage` through owner consent to create or delete any context using
+Request `contexts:manage` through owner consent to create, replace or delete any context using
 `PUT` or `DELETE /_system/contexts/{path}`. It follows the same authority rules as service management.
 An ordinary app, including the owner's app, can only manage contexts covered by its `#manage` grants,
 while the person who delegated them still holds that `manage`
