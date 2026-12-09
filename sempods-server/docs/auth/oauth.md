@@ -130,7 +130,7 @@ grant no access. Feature scopes select these other capabilities:
 | `public-read` | [Public-context access](#public-read-flow) |
 | `offline_access` | Preselect the [durable connection option](connections.md#offline_access) |
 | `service-clients:manage` | Register services and decide their context access. Only where the pod [serves that](service-clients.md#managing-a-pod-as-a-service) |
-| `contexts:manage` | Create and delete contexts as the owner, with no data-read permission. Only where the pod [serves that](#managing-contexts) |
+| `contexts:manage` | Create, replace and delete contexts as the owner, with no data-read permission; a replacement can make a context public. Only where the pod [serves that](#managing-contexts) |
 
 `grants:manage` is refused here with `invalid_scope`: only a service's
 [management authority](service-clients.md#managing-a-pod-as-a-service) carries it.

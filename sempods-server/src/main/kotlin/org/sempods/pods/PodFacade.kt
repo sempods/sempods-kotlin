@@ -322,8 +322,10 @@ class PodFacade @Inject internal constructor(
    * leaves its statements and the grants anchored at it alone. The row as stored, or `null` where it
    * is no longer [current] ([PodContextsDao.replace]).
    *
-   * A context made private is private from the next request on: every read path asks the registry
-   * per request ([getPublicContexts]).
+   * A context made private is private from the next request that reaches the pod: every read path
+   * asks the registry per request ([getPublicContexts]). An anonymous `find` result is marked
+   * `Cache-Control: public`, so a shared cache in front of the pod may still serve one it stored
+   * before.
    */
   internal fun replaceContext(current: PodContextDbo, label: String?, description: String?, public: Boolean): PodContextDbo? =
     podContextsDao.replace(current = current, label = label, description = description, isPublic = public)

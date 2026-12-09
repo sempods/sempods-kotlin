@@ -622,7 +622,8 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val appDialog = words(flow.authorize(owned.pod, app, owned.cookie).responseBody)
     val serviceDialog = words(services.open(owned.pod, sync.clientId, owned.cookie).responseBody)
 
-    assertTrue("Manage: delete this context, create and delete its sub-contexts, and give others access" in appDialog, appDialog)
+    assertTrue("Manage: delete this context or make it public, create and delete its sub-contexts, and give others access" in appDialog, appDialog)
+    assertTrue("Manage: delete this context or make it public" in serviceDialog, serviceDialog)
     assertTrue(
       "this app can give others access to that context and everything below it. It does not ask you each time, " +
         "and access it gives stays until someone withdraws it, also after this app is disconnected." in appDialog,

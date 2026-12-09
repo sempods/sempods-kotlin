@@ -233,8 +233,8 @@
     </div>
 
     <!-- The owner's own authority over the registry, on the terms of the two above: offered only
-         where asked for, never pre-ticked, alone on the screen. Without it an app creates and
-         deletes only the contexts it was granted `manage` on. -->
+         where asked for, never pre-ticked, alone on the screen. Without it an app creates, changes
+         and deletes only the contexts it was granted `manage` on. -->
     <div class="public-read-section" th:if="${contextsManagementRequested}">
       <h2>Manage the contexts of this pod</h2>
       <label class="public-read-toggle">
@@ -243,12 +243,13 @@
                name="scope"
                th:value="${contextsManagementScope}"/>
         <span class="text">
-          Let <th:block th:text="${clientName}">this app</th:block> create and delete any context on
-          this pod, for the next hour.
+          Let <th:block th:text="${clientName}">this app</th:block> create, change and delete any
+          context on this pod, for the next hour.
           <span class="description">
-            Deleting a context deletes everything stored in it and every access granted to it, for
-            you and for every app. It cannot read what a context holds, but it can delete all of it
-            with the context.
+            Changing a context includes making it public: then anyone can read everything stored in
+            it, without signing in. Deleting a context deletes everything stored in it and every
+            access granted to it, for you and for every app. It cannot read what a context holds, but
+            it can make all of it public, or delete it with the context.
           </span>
         </span>
       </label>

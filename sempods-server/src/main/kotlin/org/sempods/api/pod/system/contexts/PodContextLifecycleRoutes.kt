@@ -67,8 +67,8 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    *
    * **The write lands on the row the conditions were evaluated against.** A replacement names the
    * row it read ([PodFacade.replaceContext]), and a creation loses to a row created first. Where
-   * another request got in between, the request is decided again on what is there now, a few times
-   * before it gives up with `500`.
+   * another request got in between, the request is authorized and decided again on what is there
+   * now, a few times before it gives up with `500`.
    */
   fun put(
     pod: String,
@@ -82,11 +82,12 @@ class PodContextLifecycleRoutes @Inject internal constructor(
   ): Response {
     val format = ContextRegistryNegotiation.select(accept) ?: return ContextRegistryResponses.notAcceptable()
     val contextUri = contextUri(pod, contextPath)
-    val createdBy = authorize(pod, contextUri, caller())
     val newLabel = label?.trim()?.ifBlank { null }
     val newDescription = description?.trim()?.ifBlank { null }
 
     repeat(WRITE_ATTEMPTS) {
+      // Authorized on every attempt: a deletion that got in first took the grants anchored at the context.
+      val createdBy = authorize(pod, contextUri, caller())
       val current = podFacade.findContext(pod, contextUri)
       if (current == null) {
         ContextPathRules.rejectionReason(ContextPathRules.normalize(contextPath))?.let { throw ContextRegistryResponses.badContextPath(it) }
