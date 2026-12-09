@@ -17,11 +17,11 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The graph store contract against [SharedConnectionGraphStore] over one `MemoryStore` that holds
+ * The graph store contract against [ConnectionGraphStore] over one `MemoryStore` that holds
  * every pod, each context a graph under `{pod}/_system/contexts/`. Statements of no pod sit beside
  * them, in the default graph and in a graph of their own.
  */
-class SharedConnectionGraphStoreContractTest : PodGraphStoresContractTest() {
+class ConnectionGraphStoreSharedContractTest : PodGraphStoresContractTest() {
 
   private val repository = SailRepository(MemoryStore()).apply {
     init()
@@ -53,7 +53,7 @@ class SharedConnectionGraphStoreContractTest : PodGraphStoresContractTest() {
     }
   }
 
-  private fun storeOf(pod: PodRef): PodGraphStore = object : SharedConnectionGraphStore(pod) {
+  private fun storeOf(pod: PodRef): PodGraphStore = object : ConnectionGraphStore(pod) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
   }
 

@@ -188,8 +188,8 @@ object ContextPathRules {
   }
 
   /**
-   * Whether [iri] is a context IRI of the pod at [podBaseUrl] (which must end in `/`), as a store
-   * holding many pods names its graphs: written under `<podBaseUrl>_system/contexts/`
+   * Whether [iri] is a context IRI of the pod at [podBaseUrl] (which must end in `/`), as a graph
+   * store names its graphs: written under `<podBaseUrl>_system/contexts/`
    * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004)),
    * with a path [addressabilityProblem] accepts, taken literally.
    *

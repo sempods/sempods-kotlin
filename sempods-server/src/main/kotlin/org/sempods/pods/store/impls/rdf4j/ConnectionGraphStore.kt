@@ -13,34 +13,71 @@ import org.eclipse.rdf4j.query.Query
 import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.TupleQueryResult
 import org.eclipse.rdf4j.query.impl.SimpleDataset
+import org.eclipse.rdf4j.query.parser.QueryParserUtil
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
+import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.SparqlRead
+import org.sempods.spec.PodRef
 
 /**
- * [PodGraphStore] over an RDF4J connection that holds one pod: a repository per pod, in memory, on
- * disk or remote. A subclass names the connection in [withConnection]. A repository that holds many
- * pods builds on [SharedConnectionGraphStore] instead.
+ * [PodGraphStore] of one pod over an RDF4J connection: a repository per pod, or one that holds many
+ * pods, a shared SPARQL store say. A subclass names the connection in [withConnection]. Each context
+ * is a graph of the connection, under its own IRI.
  *
- * [GraphScope.AllContexts] reads the whole connection, and a query's own `FROM` and `FROM NAMED`
- * apply within it. [GraphScope.Contexts] becomes the query's `Dataset`, which RDF4J lets win over
- * the query's own dataset clause.
+ * The pod's contexts are the graphs under `{pod}/_system/contexts/`
+ * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004)),
+ * so the pod's IRI alone keeps it apart from every other pod the connection holds
+ * ([ContextPathRules.isContextOf]). Every read stays within the pod's contexts:
+ * - [GraphScope.AllContexts] reads the contexts [podContexts] lists. A query's own `FROM` and
+ *   `FROM NAMED` narrow within the pod: a graph they name that is not the pod's is dropped.
+ * - [GraphScope.Contexts] reads those of its contexts that are the pod's, and becomes the query's
+ *   `Dataset`, which RDF4J lets win over the query's own dataset clause.
+ * - A read that reaches no context of the pod does not ask the store. A SPARQL read answers as an
+ *   empty store would.
  *
- * A [commit] is one `SNAPSHOT` transaction on the connection, so a reader sees it whole or not at
+ * Each SPARQL read sends its dataset with the query, so `GRAPH <iri>` in the query reaches the pod's
+ * contexts alone, and the connection's default graph is never read.
+ *
+ * A [commit] to a graph that is not the pod's context is refused before the store is asked.
+ * Otherwise it is one `SNAPSHOT` transaction on the connection, so a reader sees it whole or not at
  * all. Inside it the store checks each statement of a delta against what it holds, which makes the
  * receipt net against the store. The contract holds where the repository keeps that isolation; a
  * repository that applies a transaction later, or on another replica, does not meet it.
  */
-abstract class ConnectionGraphStore : PodGraphStore {
+abstract class ConnectionGraphStore private constructor(
+  /** `{pod}/`, or `null` where the connection holds this pod alone under contexts of any shape. */
+  private val podBaseUrl: String?,
+) : PodGraphStore {
+
+  /** The store of [pod]. */
+  constructor(pod: PodRef) : this(podBaseUrl = "${pod.uri}/")
+
+  /**
+   * A store over a connection that holds one pod alone, under contexts of any shape:
+   * [GraphScope.AllContexts] reads the whole connection, and a commit may name any context. For the
+   * server's in-memory store and the 0.3 adapter, whose tests and seeds still write contexts outside
+   * the namespace.
+   */
+  internal constructor() : this(podBaseUrl = null)
 
   /** Runs [block] with a connection to the pod's statements, and closes it when [block] returns. */
   protected abstract fun <T> withConnection(block: (RepositoryConnection) -> T): T
+
+  /**
+   * The graphs a read of [GraphScope.AllContexts] reads, of which the store keeps the pod's contexts
+   * alone. By default the connection's context IDs. On a connection that holds many pods that lists
+   * every graph of the store, so a store that can list one pod's graphs, or keeps a catalogue of
+   * them, overrides it.
+   */
+  protected open fun podContexts(conn: RepositoryConnection): Set<IRI> =
+    conn.contextIDs.use { ids -> ids.filterIsInstance<IRI>().ofPod() }
 
   override fun resource(subject: IRI, scope: GraphScope): Model = withConnection { conn ->
     conn.inScope(scope, nothing = LinkedHashModel()) { contexts ->
@@ -82,22 +119,25 @@ abstract class ConnectionGraphStore : PodGraphStore {
       conn.queryIn(query, scope, { it.prepareGraphQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate().use(result) }
     }
 
-  override fun commit(change: GraphChange): CommitReceipt = withConnection { conn ->
-    conn.begin(IsolationLevels.SNAPSHOT)
-    val (receipt, afterCommit) = try {
-      val receipt = apply(conn, change)
-      if (!receipt.changed) {
-        conn.rollback()
-        return@withConnection receipt
+  override fun commit(change: GraphChange): CommitReceipt {
+    require(change.context.isOfPod()) { "${change.context} is not a context of this pod" }
+    return withConnection { conn ->
+      conn.begin(IsolationLevels.SNAPSHOT)
+      val (receipt, afterCommit) = try {
+        val receipt = apply(conn, change)
+        if (!receipt.changed) {
+          conn.rollback()
+          return@withConnection receipt
+        }
+        receipt to beforeCommit(conn, receipt)
+      } catch (e: Exception) {
+        if (conn.isActive) conn.rollback()
+        throw e
       }
-      receipt to beforeCommit(conn, receipt)
-    } catch (e: Exception) {
-      if (conn.isActive) conn.rollback()
-      throw e
+      conn.commit()
+      afterCommit()
+      receipt
     }
-    conn.commit()
-    afterCommit()
-    receipt
   }
 
   /**
@@ -109,15 +149,31 @@ abstract class ConnectionGraphStore : PodGraphStore {
 
   /**
    * The graphs of [conn] that a read in [scope] reaches. [query] is the text of a SPARQL read, and
-   * `null` for a read of statements. The whole connection, by default: it holds this pod alone.
+   * `null` for a read of statements.
    */
-  internal open fun reach(conn: RepositoryConnection, scope: GraphScope, query: String?): Reach = when (scope) {
-    GraphScope.AllContexts -> Reach.Connection
-    is GraphScope.Contexts -> Reach.Graphs(defaultGraphs = scope.contexts, namedGraphs = scope.contexts)
+  private fun reach(conn: RepositoryConnection, scope: GraphScope, query: String?): Reach = when (scope) {
+    is GraphScope.Contexts -> scope.contexts.ofPod().let { graphs(it, it) }
+    GraphScope.AllContexts -> when {
+      podBaseUrl == null -> Reach.Connection
+      else -> when (val clause = query?.let(::datasetClause)) {
+        null -> podContexts(conn).ofPod().let { graphs(it, it) }
+        else -> graphs(clause.defaultGraphs.ofPod(), clause.namedGraphs.ofPod())
+      }
+    }
   }
 
+  private fun graphs(defaultGraphs: Set<IRI>, namedGraphs: Set<IRI>): Reach =
+    if (defaultGraphs.isEmpty() && namedGraphs.isEmpty()) Reach.NoGraph else Reach.Graphs(defaultGraphs, namedGraphs)
+
+  private fun IRI.isOfPod(): Boolean = podBaseUrl == null || ContextPathRules.isContextOf(podBaseUrl, stringValue())
+
+  private fun Collection<IRI>.ofPod(): Set<IRI> = filterTo(LinkedHashSet()) { it.isOfPod() }
+
+  /** The `FROM` and `FROM NAMED` of [query], or `null` when it has neither. */
+  private fun datasetClause(query: String) = QueryParserUtil.parseQuery(QueryLanguage.SPARQL, query, null).dataset
+
   /** What a read reaches of a connection. */
-  internal sealed interface Reach {
+  private sealed interface Reach {
 
     /** The whole connection; a query's own dataset clause applies within it. */
     data object Connection : Reach

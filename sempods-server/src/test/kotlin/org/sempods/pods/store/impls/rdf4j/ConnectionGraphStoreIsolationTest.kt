@@ -28,11 +28,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * [SharedConnectionGraphStore] over one repository that holds two pods, a graph of no pod and
+ * [ConnectionGraphStore] over one repository that holds two pods, a graph of no pod and
  * statements in the default graph: every read stays within the pod's contexts, whatever the scope
  * or the query names.
  */
-class SharedConnectionGraphStoreTest {
+class ConnectionGraphStoreIsolationTest {
 
   private val alicePod = PodRef(uri = URI("https://pods.test/alice"), name = "alice", owner = "alice")
   private val bobPod = PodRef(uri = URI("https://pods.test/bob"), name = "bob", owner = "bob")
@@ -120,7 +120,7 @@ class SharedConnectionGraphStoreTest {
     assertFalse(alice.ask("ASK { GRAPH <$metadata> { ?s ?p ?o } }"))
     assertEquals(0, alice.construct("CONSTRUCT { ?s ?p ?o } FROM <$bobNotes> WHERE { ?s ?p ?o }"))
 
-    // A scope wins over the query's own dataset, as in a store per pod.
+    // A scope wins over the query's own dataset.
     assertEquals(
       setOf<Value>(literal("Alice's"), event),
       alice.column("SELECT ?o FROM NAMED <$bobNotes> WHERE { GRAPH ?g { <$shared> ?p ?o } }", "o", GraphScope.Contexts(listOf(aliceNotes))),
@@ -132,7 +132,7 @@ class SharedConnectionGraphStoreTest {
     val untouched = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java)) { _, method, _ ->
       if (method.name == "close") null else throw AssertionError("the store was asked: ${method.name}")
     } as RepositoryConnection
-    val carol = object : SharedConnectionGraphStore(carolPod) {
+    val carol = object : ConnectionGraphStore(carolPod) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = untouched.use(block)
       override fun podContexts(conn: RepositoryConnection): Set<IRI> = emptySet()
     }
@@ -180,7 +180,7 @@ class SharedConnectionGraphStoreTest {
 
   @Test
   fun `a listing of contexts that names other graphs is read as the pod's contexts alone`() {
-    val listing = object : SharedConnectionGraphStore(alicePod) {
+    val listing = object : ConnectionGraphStore(alicePod) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
       override fun podContexts(conn: RepositoryConnection): Set<IRI> = setOf(aliceNotes, bobNotes, metadata)
     }
@@ -199,7 +199,7 @@ class SharedConnectionGraphStoreTest {
     assertFalse(service.executeBoolean(pod = bobPod, query = "ASK { <$shared> a <$event> }", scope = all))
   }
 
-  private fun storeOf(pod: PodRef): PodGraphStore = object : SharedConnectionGraphStore(pod) {
+  private fun storeOf(pod: PodRef): PodGraphStore = object : ConnectionGraphStore(pod) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
   }
 

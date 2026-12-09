@@ -23,7 +23,7 @@ class ConnectionGraphStoreContractTest : PodGraphStoresContractTest() {
 
   override val stores: PodGraphStores = object : PodGraphStores {
     override fun forPod(pod: PodRef): PodGraphStore? = repositories[pod.name]?.let { repository ->
-      object : ConnectionGraphStore() {
+      object : ConnectionGraphStore(pod) {
         override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
       }
     }
