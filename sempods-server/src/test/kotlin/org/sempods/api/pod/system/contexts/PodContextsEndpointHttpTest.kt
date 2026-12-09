@@ -249,7 +249,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a context is created, found again unchanged, and read back under its tag`() = withSetup {
+  fun `a context is created once, read back under its tag, and replaced under it`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
@@ -265,11 +265,10 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(label, description.path(RDFS_LABEL).single().path("@value").asString())
     assertTrue(description.path(SempodsVocabulary.PUBLIC).single().path("@value").asBoolean())
 
-    // `PUT` is idempotent, and the second answer is the unchanged context (SPS-CTX-016, SPS-CTX-037).
+    // A creation is sent with `If-None-Match: *`, so a second one changes nothing.
     val again = contexts.create(tasks, SempodsContextCreate.fields().withPublic(false), SempodsGraphFormat.N_QUADS)
-    assertEquals(200, again.status)
-    val quads = String(checkNotNull(again.body))
-    assertTrue(quads.contains("<$tasks> <${SempodsVocabulary.PUBLIC}> \"true\""), quads)
+    assertEquals(412, again.status)
+    assertNull(again.body)
 
     // Read back through a grant, not through ownership: an owner holds none, so the registry shows
     // them nothing (#185).
@@ -281,8 +280,18 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val unchanged = reader.getText(tasks, SempodsGraphFormat.JSON_LD, tag)
     assertEquals(304, unchanged.status)
     assertNull(unchanged.body)
+    assertTrue(objectMapper.readTree(read.body).path(SempodsVocabulary.PUBLIC).single().path("@value").asBoolean(), read.body)
     // The tag belongs to the representation it was read from (SPS-CTX-035).
     assertEquals(200, reader.getBytes(tasks, SempodsGraphFormat.N_QUADS, tag).status)
+
+    // The tag does not depend on the caller, so another caller's read validates the owner's
+    // replacement, and only once.
+    val replaced = contexts.replace(tasks, SempodsContextCreate.fields().withLabel(label), tag)
+    assertEquals(200, replaced.status)
+    assertFalse(objectMapper.readTree(replaced.body).path(SempodsVocabulary.PUBLIC).single().path("@value").asBoolean())
+    assertNull(replaced.headers["ETag"], "a write carries no validator")
+    assertEquals(412, contexts.replace(tasks, SempodsContextCreate.fields().withPublic(true), tag).status)
+    assertEquals(200, reader.getText(tasks, SempodsGraphFormat.JSON_LD, tag).status, "the description moved")
   }
 
   /**
@@ -1361,7 +1370,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a create answers the registry description, and a repeat answers the unchanged one`() {
+  fun `a create answers the registry description, and a repeat replaces it`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
@@ -1374,27 +1383,25 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
       .setBody("""{"label":"$label"}""")
       .execute()
 
+    val reader = mintScopedToken(pod.name, listOf("${contextUri(pod.name, path)}#read"))
+    fun read() = registryGet(contextManageUrl(pod.name, path), reader, "application/ld+json")
+      .also { assertEquals(200, it.statusCode, it.responseBody) }
+
     val created = put("Tasks")
     assertEquals(201, created.statusCode, created.responseBody)
     val body = objectMapper.readTree(created.responseBody)
     assertEquals(contextUri(pod.name, path), body.path("@id").asString())
     assertEquals("Tasks", body.path(RDFS_LABEL).single().path("@value").asString())
     assertNull(created.headers.get("ETag"), "a write carries no validator of its own")
+    // `SPS-CTX-037` asks the create to answer the description a read would give, down to
+    // `dcterms:created` — which a row handed back before it was stored would get wrong.
+    assertEquals(created.responseBody, read().responseBody)
 
     val again = put("Renamed")
     assertEquals(200, again.statusCode, again.responseBody)
-    assertEquals(
-      "Tasks",
-      objectMapper.readTree(again.responseBody).path(RDFS_LABEL).single().path("@value").asString(),
-      "a repeated create implies no metadata update",
-    )
-
-    // `SPS-CTX-037` asks the create to answer the description a read would give, down to
-    // `dcterms:created` — which a row handed back before it was stored would get wrong.
-    val reader = mintScopedToken(pod.name, listOf("${contextUri(pod.name, path)}#read"))
-    val read = registryGet(contextManageUrl(pod.name, path), reader, "application/ld+json")
-    assertEquals(200, read.statusCode, read.responseBody)
-    assertEquals(created.responseBody, read.responseBody)
+    assertEquals("Renamed", objectMapper.readTree(again.responseBody).path(RDFS_LABEL).single().path("@value").asString())
+    assertNull(again.headers.get("ETag"), "the stored state is not the request body, so there is no validator")
+    assertEquals(again.responseBody, read().responseBody, "the description after the request, created when it was")
   }
 
   @Test
@@ -1522,7 +1529,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   // ── The RDF4J adapter against these routes ───────────────────────────────────
 
   @Test
-  fun `the RDF4J adapter creates a context and reads the registry as models`() = withSetup {
+  fun `the RDF4J adapter creates a context, reads the registry as models and replaces under its tag`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
@@ -1538,6 +1545,13 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     assertTrue(assertNotNull(read.body).contains(tasksIri, Values.iri(RDFS_LABEL), Values.literal("Tasks")))
     assertEquals(304, contexts.getModel(tasks, checkNotNull(read.headers["ETag"])).status)
     assertTrue(assertNotNull(contexts.listModel().body).contains(null, null, tasksIri), "the catalogue names the context")
+
+    // `getModel` and `replace` both ask for N-Quads, so the tag one reads is the one the other names.
+    val owner = rdfAs(pod.name, bearer = ownerToken).contexts()
+    assertEquals(412, owner.create(tasks).status)
+    val replaced = owner.replace(tasks, SempodsContextCreate.fields().withLabel("Done"), checkNotNull(read.headers["ETag"]))
+    assertEquals(200, replaced.status)
+    assertTrue(assertNotNull(replaced.body).contains(tasksIri, Values.iri(RDFS_LABEL), Values.literal("Done")), "replaced: ${replaced.body}")
   }
 
   private companion object {

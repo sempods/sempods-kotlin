@@ -292,24 +292,24 @@ internal object PodAuthorizeResponses {
   )
 
   /**
-   * What a `manage` box says the recipient does with others' access to the context, beside creating
-   * and deleting contexts: [everyContextLabel] on the row of every context, [contextLabel] on any
+   * What a `manage` box says the recipient does with others' access to the context, beside creating,
+   * publishing and deleting contexts: [everyContextLabel] on the row of every context, [contextLabel] on any
    * other and on a context the person creates. An app's `manage` gives access without asking each
    * time, a service's sees and withdraws it ([org.sempods.pods.oauth.flows.PodGrantManagement.setPerson]),
    * and neither reaches anyone's access where this pod serves no grant routes.
    */
   private enum class OthersAccess(val everyContextLabel: String, val contextLabel: String) {
     GIVES(
-      everyContextLabel = "Manage every context: create and delete contexts and give others access, without access to the data",
-      contextLabel = "Manage: delete this context, create and delete its sub-contexts, and give others access, without access to the data",
+      everyContextLabel = "Manage every context: create and delete contexts, make them public, and give others access, without access to the data",
+      contextLabel = "Manage: delete this context or make it public, create and delete its sub-contexts, and give others access, without access to the data",
     ),
     SEES_AND_WITHDRAWS(
-      everyContextLabel = "Manage every context: create and delete contexts, and see and withdraw others' access, without access to the data",
-      contextLabel = "Manage: delete this context, create and delete its sub-contexts, and see and withdraw others' access, without access to the data",
+      everyContextLabel = "Manage every context: create and delete contexts, make them public, and see and withdraw others' access, without access to the data",
+      contextLabel = "Manage: delete this context or make it public, create and delete its sub-contexts, and see and withdraw others' access, without access to the data",
     ),
     NONE(
-      everyContextLabel = "Manage every context: create and delete contexts, without access to the data",
-      contextLabel = "Manage: delete this context and create and delete its sub-contexts, without access to the data",
+      everyContextLabel = "Manage every context: create and delete contexts and make them public, without access to the data",
+      contextLabel = "Manage: delete this context or make it public, and create and delete its sub-contexts, without access to the data",
     ),
   }
 

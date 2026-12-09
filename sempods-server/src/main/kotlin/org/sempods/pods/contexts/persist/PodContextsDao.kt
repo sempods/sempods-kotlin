@@ -116,6 +116,24 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
     ).modifiedCount > 0L
 
   /**
+   * Replaces what a context `PUT` sets on the row [current] — [label], [description] and
+   * [isPublic] — in one write, and returns the row as stored. The key, `createdAt` and `createdBy`
+   * stay. A null [label] or [description] leaves the field out, as a row created without it.
+   *
+   * **Only while the row is still [current].** The filter names its `_id` and the three fields, so
+   * a replacement or a re-creation that landed after [current] was read is not overwritten. `null`
+   * when nothing matched; the caller then decides again on what is there now.
+   *
+   * `replaceOne` writes the whole row in the field order of [toDocument], so a label given later
+   * sits where a creation would have written it.
+   */
+  internal fun replace(current: PodContextDbo, label: String?, description: String?, isPublic: Boolean): PodContextDbo? {
+    val replacement = current.copy(label = label, description = description, isPublic = isPublic)
+    val matched = contexts.replaceOne(unchanged(current), replacement.toDocument()).matchedCount
+    return replacement.takeIf { matched > 0L }
+  }
+
+  /**
    * Fetches context rows for a pod. Pass `public = true` / `false` to restrict
    * to the matching visibility; `null` (default) returns all rows regardless of
    * the [PodContextDbo.isPublic] flag.
@@ -160,6 +178,18 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
     private fun keyFilter(podId: ObjectId, contextUri: String): Bson = Filters.and(
       Filters.eq(PodContextDboFields.podId, podId),
       Filters.eq(PodContextDboFields.contextUri, contextUri),
+    )
+
+    /**
+     * [row] as it was read. `eq` with null also matches an absent field, and `ne true` matches a row
+     * written before the flag existed, which reads as private.
+     */
+    private fun unchanged(row: PodContextDbo): Bson = Filters.and(
+      Filters.eq(PodContextDboFields.id, checkNotNull(row.id) { "a stored row has an id: ${row.contextUri}" }),
+      keyFilter(row.podId, row.contextUri),
+      Filters.eq(PodContextDboFields.label, row.label),
+      Filters.eq(PodContextDboFields.description, row.description),
+      if (row.isPublic) Filters.eq(PodContextDboFields.isPublic, true) else Filters.ne(PodContextDboFields.isPublic, true),
     )
 
     /**

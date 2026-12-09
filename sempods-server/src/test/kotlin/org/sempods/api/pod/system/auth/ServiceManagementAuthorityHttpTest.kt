@@ -80,6 +80,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     val page = openManagement(owned, service.did)
     assertEquals(200, page.statusCode, page.responseBody)
     assertTrue("Let a service manage your pod?" in page.responseBody, page.responseBody)
+    assertTrue("make a context public, so that anyone can read everything in it" in page.responseBody, "the page says it can publish a context")
     assertTrue(services.page(page).offered.isEmpty(), "no contexts to tick")
     val confirmed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet())
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)

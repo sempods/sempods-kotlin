@@ -47,6 +47,7 @@ class PodContextsManagementHttpTest : SempodsIntegrationTest() {
     val toggle = Regex("""<input[^>]*id="contextsManagementToggle"[^>]*>""").find(page.responseBody)?.value
     assertTrue(toggle != null && CONTEXTS_MANAGE_SCOPE in toggle, "the dialog offers the scope: ${page.responseBody.take(300)}")
     assertFalse("checked" in toggle, "offered, never pre-ticked: $toggle")
+    assertTrue("anyone can read everything stored in" in page.responseBody, "the dialog says it can make a context public")
 
     val tokens = approve(owned, page)
     assertNull(tokens["refresh_token"], "the authority is an hour and no more")
