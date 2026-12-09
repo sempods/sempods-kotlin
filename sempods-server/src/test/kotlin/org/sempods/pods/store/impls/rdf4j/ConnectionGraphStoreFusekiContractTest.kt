@@ -8,6 +8,7 @@ import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.XSD
 import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
+import org.eclipse.rdf4j.repository.DelegatingRepositoryConnection
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.contextaware.ContextAwareConnection
 import org.eclipse.rdf4j.repository.sparql.SPARQLRepository
@@ -26,6 +27,7 @@ import java.lang.reflect.Proxy
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -101,6 +103,41 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
   }
 
   @Test
+  fun `a commit refuses a language tag that SPARQL text cannot write`() {
+    val pod = mintPod()
+    val store = storeOf(pod)
+    val context = mainContext(pod)
+    val scope = GraphScope.Contexts(listOf(context))
+    val subject = iri("${pod.uri}/event")
+    val held = values.createStatement(subject, name, iri("${pod.uri}/held"), context)
+    store.commit(GraphChange.Delta(context, added = listOf(held), removed = emptyList()))
+    // A tag that ends its row in the commit's check, and adds a row the store holds.
+    val tag = "en) (0 <$subject> <$name> <${pod.uri}/held>"
+    val title = values.createStatement(subject, name, values.createLiteral("Summer party", tag), context)
+
+    assertFailsWith<IllegalArgumentException> {
+      store.commit(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
+    }
+    assertEquals(setOf(held), store.resource(subject, scope).toSet())
+  }
+
+  @Test
+  fun `a store reads and removes a statement whose IRI SPARQL writes and RFC 3987 does not`() {
+    val pod = mintPod()
+    val store = storeOf(pod)
+    val context = mainContext(pod)
+    val scope = GraphScope.Contexts(listOf(context))
+    // RFC 3987 takes `[` only around an IP address. Stored before the server checked the IRIs it writes.
+    val subject = values.createIRI("${pod.uri}/items[1]")
+    val legacy = values.createStatement(subject, name, literal("First"), context)
+    repository.connection.use { it.add(legacy) }
+
+    assertEquals(setOf(legacy), store.resource(subject, scope).toSet())
+    assertEquals(setOf(legacy), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
+    assertTrue(store.resource(subject, scope).isEmpty())
+  }
+
+  @Test
   fun `a store reads and commits through a wrapper that reads within other contexts`() {
     val pod = mintPod()
     // RDF4J's wrapper makes its read contexts the default graph of a query it prepares.
@@ -149,11 +186,16 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
   private fun mainContext(pod: PodRef): IRI = iri("${pod.uri}/${SempodsUriBuilder.CONTEXT_PATH_PREFIX}main")
 
   /**
-   * [conn], counting in [asked] each call that RDF4J's SPARQL client sends to the store. A query
-   * goes when it is evaluated, which the graph store does once per query it prepares.
+   * [conn] behind a wrapper that names it as its delegate, counting in [asked] each call that RDF4J's
+   * SPARQL client sends to the store. A query goes when it is evaluated, which the graph store does
+   * once per query it prepares.
    */
   private fun counting(conn: RepositoryConnection, asked: AtomicInteger): RepositoryConnection =
-    Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java)) { _, method, args ->
+    Proxy.newProxyInstance(
+      javaClass.classLoader,
+      arrayOf(RepositoryConnection::class.java, DelegatingRepositoryConnection::class.java),
+    ) { _, method, args ->
+      if (method.name == "getDelegate") return@newProxyInstance conn
       if (method.name in requests) asked.incrementAndGet()
       try {
         method.invoke(conn, *(args ?: emptyArray()))

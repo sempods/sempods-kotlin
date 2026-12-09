@@ -12,7 +12,7 @@ import org.eclipse.rdf4j.model.impl.SimpleValueFactory
  *
  * No caller input is ever raw-string-concatenated into the query:
  * - **Tokens** are passed as bound variables (`?tok0`, …) via `Query.setBinding`.
- * - **Type IRIs** and **hit IRIs** go into `VALUES` clauses via [IriSyntax.iriRef], which requires a
+ * - **Type IRIs** and **hit IRIs** go into `VALUES` clauses via [iriRef], which requires a
  *   well-formed IRI ([IriSyntax]) — an RFC 3987 IRI, which cannot contain a SPARQL `IRIREF`
  *   break-out character — and wraps it in `<…>`. They are *not* bound, because RDF4J's
  *   `BindingAssignerOptimizer` corrupts a bound variable that sits inside an `IN` / `VALUES` list
@@ -30,6 +30,12 @@ object FindQueryBuilder {
   private val vf = SimpleValueFactory.getInstance()
 
   data class BoundQuery(val sparql: String, val bindings: Map<String, Value>)
+
+  /** Render a well-formed IRI as a SPARQL `IRIREF` (`<…>`). Throws if [IriSyntax] rejects the IRI. */
+  private fun iriRef(iri: IRI): String {
+    require(IriSyntax.isWellFormed(iri)) { "IRI is not representable as a SPARQL IRIREF: ${iri.stringValue()}" }
+    return "<${iri.stringValue()}>"
+  }
 
   /**
    * Text-match `SELECT ?s ?p ?o ?g`: a resource is a hit iff **one of its literals contains all
@@ -59,7 +65,7 @@ object FindQueryBuilder {
     }.joinToString(" && ")
 
     val typeClause = if (request.types.isEmpty()) "" else {
-      val values = request.types.joinToString(" ") { IriSyntax.iriRef(it) }
+      val values = request.types.joinToString(" ") { iriRef(it) }
       "?s a ?type . VALUES ?type { $values }"
     }
 
@@ -89,7 +95,7 @@ object FindQueryBuilder {
    */
   fun expansion(hits: Collection<IRI>): BoundQuery {
     require(hits.isNotEmpty()) { "expansion requires at least one hit" }
-    val values = hits.joinToString(" ") { IriSyntax.iriRef(it) }
+    val values = hits.joinToString(" ") { iriRef(it) }
 
     val sparql = """
       PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
@@ -114,7 +120,7 @@ object FindQueryBuilder {
    */
   fun holding(hits: Collection<IRI>): BoundQuery {
     require(hits.isNotEmpty()) { "holding requires at least one hit" }
-    val values = hits.joinToString(" ") { IriSyntax.iriRef(it) }
+    val values = hits.joinToString(" ") { iriRef(it) }
 
     val sparql = """
       SELECT ?s (SAMPLE(?anyP) AS ?p) (SAMPLE(?anyO) AS ?o) ?g

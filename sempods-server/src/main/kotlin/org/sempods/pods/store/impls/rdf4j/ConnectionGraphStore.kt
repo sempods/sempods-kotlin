@@ -19,12 +19,12 @@ import org.eclipse.rdf4j.query.algebra.evaluation.ValueExprEvaluationException
 import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtil
 import org.eclipse.rdf4j.query.impl.SimpleDataset
 import org.eclipse.rdf4j.query.parser.QueryParserUtil
+import org.eclipse.rdf4j.repository.DelegatingRepositoryConnection
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.rio.helpers.NTriplesUtil
 import org.eclipse.rdf4j.sail.memory.MemoryStore
-import org.sempods.pods.IriSyntax
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
@@ -52,14 +52,16 @@ import org.sempods.spec.PodRef
  * Each SPARQL read sends its dataset with the query, so `GRAPH <iri>` in the query reaches the pod's
  * contexts alone, and the connection's default graph is never read.
  *
- * RDF4J's statement API does all of it, except over a connection that sends its queries on as text
- * ([RepositoryConnection.isQueryTextTransport]): RDF4J's `SPARQLRepository`, to a SPARQL 1.1
- * Protocol store, also behind a wrapper. There the store reads statements with SPARQL text that
- * names its graphs, because the statement API sends a read's contexts as default graphs alone and
- * loses the graph each statement is in, and reads the default graph alone when a read names no
- * context. The check a commit makes is SPARQL text too, because the statement API asks the store
- * once per statement. SPARQL text names an IRI only where [IriSyntax] allows it, and no blank node,
- * so a commit there cannot remove a statement stored before the server checked what it writes.
+ * RDF4J's statement API does all of it, except over RDF4J's SPARQL 1.1 Protocol client: the
+ * connection of a `SPARQLRepository`, also behind a wrapper that names it as its delegate
+ * ([DelegatingRepositoryConnection]). There the store reads statements with SPARQL text that names
+ * its graphs, because the statement API sends a read's contexts as default graphs alone and loses
+ * the graph each statement is in, and reads the default graph alone when a read names no context.
+ * The check a commit makes is SPARQL text too, because the statement API asks the store once per
+ * statement. SPARQL text names no blank node, and an IRI or a language tag only where SPARQL's
+ * grammar writes it as it is, so a commit there cannot remove a statement stored before the server
+ * checked what it writes. RDF4J's client to an RDF4J Server, `HTTPRepository`, keeps each
+ * statement's graph and blank node, and the store uses its statement API.
  *
  * A [commit] to a graph that is not the pod's context is refused before the store is asked.
  * Otherwise it is one `SNAPSHOT` transaction on the connection. Inside it the store is asked which
@@ -238,7 +240,7 @@ abstract class ConnectionGraphStore private constructor(
    * connection where there are none, each in its context.
    */
   private fun RepositoryConnection.statements(subject: Resource?, predicate: IRI?, contexts: Array<Resource>): Model {
-    if (!isQueryTextTransport) {
+    if (!isSparqlClient()) {
       return getStatements(subject, predicate, null, false, *contexts).use { it.toCollection(LinkedHashModel()) }
     }
     // Every named graph where there are no contexts, which RDF4J's SPARQL client reads as the default graph.
@@ -258,7 +260,7 @@ abstract class ConnectionGraphStore private constructor(
 
   /** What of [change] the store does not hold yet, and what it holds to remove. */
   private fun RepositoryConnection.netOf(change: GraphChange.Delta): CommitReceipt {
-    if (!isQueryTextTransport) {
+    if (!isSparqlClient()) {
       return CommitReceipt(
         added = change.added.filterNotTo(LinkedHashModel()) { holds(it) },
         removed = change.removed.filterTo(LinkedHashModel()) { holds(it) },
@@ -314,15 +316,34 @@ abstract class ConnectionGraphStore private constructor(
     }
   }
 
-  /** This value in SPARQL text. A query names an IRI only where [IriSyntax] allows it, and no blank node. */
+  /**
+   * This value in SPARQL text. A query names no blank node, and an IRI or a language tag only where
+   * SPARQL's grammar writes it as it is, so no value can end the term it is written in.
+   */
   private fun Value.sparql(): String = when (this) {
-    is IRI -> IriSyntax.iriRef(this)
+    is IRI -> {
+      require(fitsIriRef()) { "SPARQL text cannot write the IRI $this" }
+      "<${stringValue()}>"
+    }
     is Literal -> {
-      require(IriSyntax.isWellFormed(datatype)) { "SPARQL text cannot write the datatype of $this" }
+      require(datatype.fitsIriRef() && language.map(LANGUAGE_TAG::matches).orElse(true)) { "SPARQL text cannot write the literal $this" }
       NTriplesUtil.toNTriplesString(this)
     }
-    else -> throw IllegalArgumentException("a query cannot name the blank node $this, stored before the resource boundary")
+    else -> throw IllegalArgumentException("a query cannot name $this, a value stored before the resource boundary")
   }
+
+  /** Whether SPARQL's `IRIREF` holds this IRI as it is: without `<>"{}|^`\`, a space or a control character. */
+  private fun IRI.fitsIriRef(): Boolean = stringValue().none { it <= ' ' || it in NOT_IN_IRIREF }
+
+  /**
+   * Whether this is RDF4J's SPARQL 1.1 Protocol client, or a wrapper that names it as its delegate.
+   * Matched by name, so the server does not bring RDF4J's HTTP client to a deployment that never
+   * uses it.
+   */
+  private fun RepositoryConnection.isSparqlClient(): Boolean =
+    generateSequence(this) { (it as? DelegatingRepositoryConnection)?.delegate }.any { conn ->
+      generateSequence<Class<*>>(conn.javaClass) { it.superclass }.any { it.name == SPARQL_CLIENT }
+    }
 
   /**
    * Runs [read] on a connection with the contexts a statement read in [scope] names to RDF4J, none
@@ -380,5 +401,14 @@ abstract class ConnectionGraphStore private constructor(
 
     /** Statements one query asks the store about, which bounds the size of the query. */
     const val HELD_PER_QUERY = 500
+
+    /** RDF4J's SPARQL 1.1 Protocol client, the connection of a `SPARQLRepository`. */
+    const val SPARQL_CLIENT = "org.eclipse.rdf4j.repository.sparql.SPARQLConnection"
+
+    /** What SPARQL's `IRIREF` leaves out besides spaces and control characters. */
+    const val NOT_IN_IRIREF = "<>\"{}|^`\\"
+
+    /** SPARQL's `LANGTAG`, without its `@`. */
+    val LANGUAGE_TAG = Regex("[a-zA-Z]+(-[a-zA-Z0-9]+)*")
   }
 }

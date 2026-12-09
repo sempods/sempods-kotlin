@@ -45,10 +45,4 @@ object IriSyntax {
 
   /** Whether [iri] is an absolute RFC 3987 IRI, and so can be wrapped as a SPARQL `IRIREF` (`<…>`). */
   fun isWellFormed(iri: IRI): Boolean = isWellFormed(iri.stringValue())
-
-  /** [iri] as a SPARQL `IRIREF` (`<…>`). Throws where it is not well-formed, so it cannot leave its brackets. */
-  internal fun iriRef(iri: IRI): String {
-    require(isWellFormed(iri)) { "IRI is not representable as a SPARQL IRIREF: ${iri.stringValue()}" }
-    return "<${iri.stringValue()}>"
-  }
 }

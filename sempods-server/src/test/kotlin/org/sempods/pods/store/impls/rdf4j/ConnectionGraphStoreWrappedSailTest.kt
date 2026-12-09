@@ -25,10 +25,11 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * [ConnectionGraphStore] over a Sail behind RDF4J's [RepositoryConnectionWrapper]. The wrapper sends
- * no query on as text, so the store reads it with RDF4J's statement API, as it reads the Sail: the
- * wrapper here fails a test that asks it for a query. A Sail keeps a blank node's identity, holds an
- * IRI that SPARQL cannot write, and may infer statements.
+ * [ConnectionGraphStore] over a Sail behind RDF4J's [RepositoryConnectionWrapper]. The wrapper says
+ * it sends its queries on as text, as RDF4J's `HTTPRepository` does, yet its statement API keeps each
+ * statement's graph and blank node. So the store reads it with RDF4J's statement API, as it reads
+ * the Sail: the wrapper here fails a test that asks it for a query. A Sail keeps a blank node's
+ * identity, holds an IRI that SPARQL cannot write, and may infer statements.
  */
 class ConnectionGraphStoreWrappedSailTest {
 
@@ -94,6 +95,8 @@ class ConnectionGraphStoreWrappedSailTest {
   private fun storeOver(repository: Repository) = object : ConnectionGraphStore(pod) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
       object : RepositoryConnectionWrapper(repository, repository.connection) {
+        override fun isQueryTextTransport(): Boolean = true
+
         override fun prepareTupleQuery(ql: QueryLanguage, query: String, baseURI: String?): TupleQuery =
           fail("the store sent a query to a wrapped Sail: $query")
       }.use(block)
