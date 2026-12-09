@@ -131,6 +131,9 @@ rdf4jSailInferencer = { module = "org.eclipse.rdf4j:rdf4j-sail-inferencer", vers
 # RDF4J's SPARQL 1.1 Protocol client, the way a deployment reaches a remote store. A test runs the
 # graph store contract through it.
 rdf4jRepoSparql = { module = "org.eclipse.rdf4j:rdf4j-repository-sparql", version.ref = "rdf4j" }
+# RDF4J's connection that reads within contexts it is given. A test runs the graph store through it
+# to a SPARQL 1.1 Protocol store.
+rdf4jRepoContextaware = { module = "org.eclipse.rdf4j:rdf4j-repository-contextaware", version.ref = "rdf4j" }
 rdf4jSparqlJson = { module = "org.eclipse.rdf4j:rdf4j-queryresultio-sparqljson", version.ref = "rdf4j" }
 
 # Apache Jena Fuseki over a TDB2 dataset, embedded in a test as the SPARQL 1.1 Protocol store the

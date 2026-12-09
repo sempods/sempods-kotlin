@@ -15,12 +15,13 @@ import org.eclipse.rdf4j.query.GraphQueryResult
 import org.eclipse.rdf4j.query.Query
 import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.TupleQueryResult
+import org.eclipse.rdf4j.query.algebra.evaluation.ValueExprEvaluationException
+import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtil
 import org.eclipse.rdf4j.query.impl.SimpleDataset
 import org.eclipse.rdf4j.query.parser.QueryParserUtil
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
-import org.eclipse.rdf4j.repository.sail.SailRepositoryConnection
 import org.eclipse.rdf4j.rio.helpers.NTriplesUtil
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.sempods.pods.contexts.ContextPathRules
@@ -50,12 +51,13 @@ import org.sempods.spec.PodRef
  * Each SPARQL read sends its dataset with the query, so `GRAPH <iri>` in the query reaches the pod's
  * contexts alone, and the connection's default graph is never read.
  *
- * Over a Sail in this JVM, a `MemoryStore` say, RDF4J's statement API does all of it. Over any
- * other connection, a SPARQL 1.1 Protocol store through RDF4J's `SPARQLRepository` in quad mode say,
- * three reads are SPARQL text that names its graphs. A resource read and what a dropped context
- * held are, because there the statement API sends a read's contexts as default graphs alone and
- * loses the graph each statement is in. The check a commit makes is, because there the statement
- * API asks the store once per statement.
+ * RDF4J's statement API does all of it, except over a connection that sends its queries on as text
+ * ([RepositoryConnection.isQueryTextTransport]): RDF4J's `SPARQLRepository`, to a SPARQL 1.1
+ * Protocol store, also behind a wrapper. There three reads are SPARQL text that names its graphs. A
+ * resource read and what a dropped context held are, because there the statement API sends a read's
+ * contexts as default graphs alone and loses the graph each statement is in, and reads the default
+ * graph alone when a read names no context. The check a commit makes is, because there the
+ * statement API asks the store once per statement.
  *
  * A [commit] to a graph that is not the pod's context is refused before the store is asked.
  * Otherwise it is one `SNAPSHOT` transaction on the connection. Inside it the store is asked which
@@ -63,7 +65,10 @@ import org.sempods.spec.PodRef
  * query per 500 statements. The change goes out when the transaction commits, over SPARQL 1.1
  * Protocol as one update request. The contract holds where the store hides a request from its
  * readers until it is applied whole, and reads what was last written to it. A store that applies a
- * write later, or answers reads from a replica that lags, does not meet it.
+ * write later, or answers reads from a replica that lags, does not meet it. Over SPARQL 1.1
+ * Protocol the endpoint also answers with the statements written to it alone: RDF4J's client
+ * cannot ask it to leave out statements it infers, and a commit would take one of those for a
+ * statement it holds.
  */
 abstract class ConnectionGraphStore private constructor(
   /** `{pod}/`, or `null` where the connection holds this pod alone under contexts of any shape. */
@@ -100,17 +105,20 @@ abstract class ConnectionGraphStore private constructor(
   override fun resource(subject: IRI, scope: GraphScope): Model =
     inScope(scope, nothing = LinkedHashModel()) { conn, contexts ->
       when {
-        conn.evaluatesHere() || contexts.isEmpty() -> LinkedHashModel().also { model ->
+        conn.isQueryTextTransport -> conn.statementsAbout(subject, contexts)
+        else -> LinkedHashModel().also { model ->
           conn.getStatements(subject, null, null, false, *contexts).use { it.forEach(model::add) }
         }
-        else -> conn.statementsAbout(subject, contexts.toList())
       }
     }
 
   override fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean =
     inScope(scope, nothing = false) { conn, contexts ->
-      when (types) {
-        null -> conn.hasStatement(subject, null, null, false, *contexts)
+      when {
+        // RDF4J's SPARQL client asks the default graph alone when a read names no graph.
+        conn.isQueryTextTransport && contexts.isEmpty() ->
+          conn.statementsAbout(subject, contexts).let { held -> held.any { types == null || it.predicate == RDF.TYPE && it.`object` in types } }
+        types == null -> conn.hasStatement(subject, null, null, false, *contexts)
         // One read of the subject's types, so a commit between two checks cannot hide both.
         else -> conn.getStatements(subject, RDF.TYPE, null, false, *contexts).use { held -> held.any { it.`object` in types } }
       }
@@ -231,33 +239,29 @@ abstract class ConnectionGraphStore private constructor(
   private fun apply(conn: RepositoryConnection, change: GraphChange): CommitReceipt = when (change) {
     is GraphChange.Delta -> {
       val held = when {
-        conn.evaluatesHere() -> (change.added + change.removed).filterTo(HashSet()) { conn.holds(it) }
-        else -> conn.held(change.context, change.added + change.removed)
+        conn.isQueryTextTransport -> conn.held(change.context, change.added + change.removed)
+        else -> (change.added + change.removed).filterTo(HashSet()) { conn.holds(it) }
       }
       val removed = change.removed.filterTo(LinkedHashModel()) { it in held }
-      val added = change.added.filterNotTo(LinkedHashModel()) { it in held }
+      // A store that matches a literal by its value, as TDB2 does, finds a removal and an addition
+      // that write one value two ways in the one statement it holds. The removal goes first, so the
+      // addition goes too, or the value is gone.
+      val added = change.added.filterNotTo(LinkedHashModel()) { it in held && !(conn.isQueryTextTransport && removed.holdsAnotherFormOf(it)) }
       conn.remove(removed)
       conn.add(added)
       CommitReceipt(added = added, removed = removed)
     }
     is GraphChange.DropContext -> {
       val removed = when {
-        conn.evaluatesHere() -> LinkedHashModel().also { model ->
+        conn.isQueryTextTransport -> conn.statementsIn(change.context)
+        else -> LinkedHashModel().also { model ->
           conn.getStatements(null, null, null, false, change.context).use { it.forEach(model::add) }
         }
-        else -> conn.statementsIn(change.context)
       }
       conn.clear(change.context)
       CommitReceipt(added = LinkedHashModel(), removed = removed)
     }
   }
-
-  /**
-   * Whether RDF4J evaluates this connection here, over a Sail in this JVM. Its statement API then
-   * keeps each statement's context, and asking it once per statement costs no request. Any other
-   * connection, to a SPARQL 1.1 Protocol store say, is read with SPARQL text that names its graphs.
-   */
-  private fun RepositoryConnection.evaluatesHere(): Boolean = this is SailRepositoryConnection
 
   private fun RepositoryConnection.holds(st: Statement): Boolean =
     hasStatement(st.subject, st.predicate, st.`object`, false, st.context)
@@ -282,12 +286,14 @@ abstract class ConnectionGraphStore private constructor(
   }
 
   /**
-   * [subject]'s statements in [graphs], each in its graph. The query names the graphs itself:
-   * RDF4J's SPARQL client sends the contexts of a statement read as default graphs alone, which loses
-   * the graph each statement is in.
+   * [subject]'s statements in [graphs], or in every named graph when there are none, each in its
+   * graph. The query names the graphs itself: RDF4J's SPARQL client sends the contexts of a statement
+   * read as default graphs alone, which loses the graph each statement is in, and reads the default
+   * graph alone when there are none.
    */
-  private fun RepositoryConnection.statementsAbout(subject: IRI, graphs: Collection<Resource>): Model {
-    val query = "SELECT ?p ?o ?g WHERE { GRAPH ?g { ${subject.nt()} ?p ?o } VALUES ?g { ${graphs.joinToString(" ") { it.nt() }} } }"
+  private fun RepositoryConnection.statementsAbout(subject: IRI, graphs: Array<Resource>): Model {
+    val within = if (graphs.isEmpty()) "" else "VALUES ?g { ${graphs.joinToString(" ") { it.nt() }} }"
+    val query = "SELECT ?p ?o ?g WHERE { GRAPH ?g { ${subject.nt()} ?p ?o } $within }"
     return explicitRows(query).use { rows ->
       rows.mapTo(LinkedHashModel()) { row ->
         values.createStatement(subject, row.getValue("p") as IRI, row.getValue("o"), row.getValue("g") as IRI)
@@ -304,11 +310,29 @@ abstract class ConnectionGraphStore private constructor(
     }
 
   /**
-   * The rows of [query] over the statements written to the store, none it infers, as the statement
-   * API reads them here.
+   * The rows of [query], which names its graphs itself. It runs on the store's own dataset: a wrapper
+   * that reads within contexts, RDF4J's `ContextAwareConnection` say, would otherwise make them the
+   * default graph and leave no named graph to match. It asks for no inferred statements, which
+   * RDF4J's SPARQL client does not pass on.
    */
   private fun RepositoryConnection.explicitRows(query: String): TupleQueryResult =
-    prepareTupleQuery(QueryLanguage.SPARQL, query).apply { includeInferred = false }.evaluate()
+    prepareTupleQuery(QueryLanguage.SPARQL, query).apply {
+      dataset = SimpleDataset()
+      includeInferred = false
+    }.evaluate()
+
+  /** Whether this holds [st] with a literal object [st] writes another way: equal in value, not in form. */
+  private fun Model.holdsAnotherFormOf(st: Statement): Boolean {
+    val value = st.`object` as? Literal ?: return false
+    return filter(st.subject, st.predicate, null, st.context).any { held ->
+      val other = held.`object`
+      other is Literal && other != value && try {
+        QueryEvaluationUtil.compareLiteralsEQ(other, value)
+      } catch (e: ValueExprEvaluationException) {
+        false
+      }
+    }
+  }
 
   /** Whether a query can name this statement: its subject is an IRI, and its object an IRI or a literal. */
   private fun Statement.isNamed(): Boolean = subject is IRI && (`object` is IRI || `object` is Literal)

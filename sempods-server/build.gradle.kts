@@ -72,6 +72,7 @@ dependencies {
   implementation(libs.rdf4jModel)
   implementation(libs.rdf4jModelVocabulary)
   implementation(libs.rdf4jQueryalgebraModel)
+  implementation(libs.rdf4jQueryalgebraEvaluation)
   implementation(libs.rdf4jQueryresultioApi)
   implementation(libs.rdf4jRepoSail)
   implementation(libs.rdf4jSailApi)
@@ -132,7 +133,6 @@ dependencies {
   testImplementation(libs.jettyServer)
   testRuntimeOnly(libs.jerseyJettyHttp)
 
-  testImplementation(libs.rdf4jQueryalgebraEvaluation)
   // The test store holding many pods hands its view's statements to RDF4J's evaluation itself.
   testImplementation(libs.rdf4jCommonIterator)
   testImplementation(libs.rdf4jCommonOrder)
@@ -144,6 +144,8 @@ dependencies {
   testImplementation(libs.jenaTdb2)
   // RDF4J's RDFS inferencer, for the graph store over a Sail that infers statements.
   testImplementation(libs.rdf4jSailInferencer)
+  // RDF4J's connection that reads within given contexts, wrapped around the SPARQL client.
+  testImplementation(libs.rdf4jRepoContextaware)
   testImplementation(libs.slf4jApi)
   // sempods-spec's find examples are YAML; `src/test/resources/spec/find/README.md` says where they come from.
   testImplementation(libs.jackson3Yaml)

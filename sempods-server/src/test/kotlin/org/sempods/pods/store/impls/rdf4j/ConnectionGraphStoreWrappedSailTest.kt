@@ -4,6 +4,8 @@ import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.RDFS
+import org.eclipse.rdf4j.query.QueryLanguage
+import org.eclipse.rdf4j.query.TupleQuery
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.base.RepositoryConnectionWrapper
@@ -20,12 +22,13 @@ import org.sempods.spec.PodRef
 import java.net.URI
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
- * [ConnectionGraphStore] over a Sail behind RDF4J's [RepositoryConnectionWrapper]. The store does
- * not see the Sail, so it reads statements and checks a commit with SPARQL text, as over a SPARQL
- * 1.1 Protocol store. Unlike such a store, a Sail keeps a blank node's identity and may infer
- * statements.
+ * [ConnectionGraphStore] over a Sail behind RDF4J's [RepositoryConnectionWrapper]. The wrapper sends
+ * no query on as text, so the store reads it with RDF4J's statement API, as it reads the Sail: the
+ * wrapper here fails a test that asks it for a query. A Sail keeps a blank node's identity, holds an
+ * IRI that SPARQL cannot write, and may infer statements.
  */
 class ConnectionGraphStoreWrappedSailTest {
 
@@ -73,10 +76,26 @@ class ConnectionGraphStoreWrappedSailTest {
     assertEquals(setOf(subClass, aPlace, aThing), store.commit(GraphChange.DropContext(context)).removed.toSet())
   }
 
+  @Test
+  fun `a delta removes a statement whose IRI SPARQL cannot write`() {
+    val repository = repository(MemoryStore())
+    val store = storeOver(repository)
+    // An IRI with a space in it, stored before the server checked the IRIs it writes.
+    val legacy = values.createStatement(subject, values.createIRI("https://schema.org/sameAs"), values.createIRI("${pod.uri}/old event"), context)
+    repository.connection.use { it.add(legacy) }
+
+    assertEquals(setOf(legacy), store.resource(subject, scope).toSet())
+    assertEquals(setOf(legacy), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
+    assertTrue(store.resource(subject, scope).isEmpty())
+  }
+
   private fun repository(sail: Sail): Repository = SailRepository(sail).apply { init() }.also(repositories::add)
 
   private fun storeOver(repository: Repository) = object : ConnectionGraphStore(pod) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
-      RepositoryConnectionWrapper(repository, repository.connection).use(block)
+      object : RepositoryConnectionWrapper(repository, repository.connection) {
+        override fun prepareTupleQuery(ql: QueryLanguage, query: String, baseURI: String?): TupleQuery =
+          fail("the store sent a query to a wrapped Sail: $query")
+      }.use(block)
   }
 }

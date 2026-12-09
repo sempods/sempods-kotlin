@@ -4,10 +4,12 @@ import org.apache.jena.fuseki.main.FusekiServer
 import org.apache.jena.tdb2.TDB2Factory
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
+import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.XSD
 import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
 import org.eclipse.rdf4j.repository.RepositoryConnection
+import org.eclipse.rdf4j.repository.contextaware.ContextAwareConnection
 import org.eclipse.rdf4j.repository.sparql.SPARQLRepository
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -20,6 +22,8 @@ import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.query.impls.connections.PodConnectionsGraphStores
+import org.sempods.query.spi.PodConnections
 import org.sempods.spec.PodRef
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -126,6 +130,72 @@ class ConnectionGraphStoreFusekiContractTest : PodGraphStoresContractTest() {
     assertFalse(store.commit(GraphChange.Delta(context, added = listOf(count), removed = emptyList())).changed)
     assertEquals(1, store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(count))).removed.size)
     assertTrue(store.resource(subject, GraphScope.Contexts(listOf(context))).isEmpty())
+  }
+
+  @Test
+  fun `a commit that rewrites a literal in another lexical form of its value keeps the value`() {
+    val pod = mintPod()
+    val store = storeOf(pod)
+    val context = mainContext(pod)
+    val subject = iri("${pod.uri}/event")
+    fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
+    store.commit(GraphChange.Delta(context, added = listOf(count("1")), removed = emptyList()))
+
+    // What a resource write sends when the client spells the value it read back differently: TDB2
+    // matches both to the one statement it holds.
+    val receipt = store.commit(GraphChange.Delta(context, added = listOf(count("01")), removed = listOf(count("1"))))
+
+    assertEquals(setOf(count("01")), receipt.added.toSet())
+    assertEquals(setOf(count("1")), receipt.removed.toSet())
+    assertEquals(
+      listOf(values.createLiteral("1", XSD.INTEGER)),
+      store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` },
+    )
+  }
+
+  @Test
+  fun `a store reads and commits through a wrapper that reads within other contexts`() {
+    val pod = mintPod()
+    // RDF4J's wrapper makes its read contexts the default graph of a query it prepares.
+    val store = object : ConnectionGraphStore(pod) {
+      override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
+        ContextAwareConnection(repository, repository.connection).apply { setReadContexts(iri("urn:store:metadata")) }.use(block)
+    }
+    val context = mainContext(pod)
+    val scope = GraphScope.Contexts(listOf(context))
+    val subject = iri("${pod.uri}/event")
+    val title = values.createStatement(subject, name, literal("Summer party"), context)
+    store.commit(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
+
+    assertEquals(setOf(title), store.resource(subject, scope).toSet())
+    assertTrue(store.exists(subject, types = null, scope))
+    assertEquals(setOf(title), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(title))).removed.toSet())
+    store.commit(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
+    assertEquals(setOf(title), store.commit(GraphChange.DropContext(context)).removed.toSet())
+    assertTrue(storeOf(pod).resource(subject, scope).isEmpty())
+  }
+
+  @Test
+  fun `the PodConnections adapter reads a pod's named graphs for every context`() {
+    val pod = mintPod()
+    val context = mainContext(pod)
+    val subject = iri("${pod.uri}/event")
+    val title = values.createStatement(subject, name, literal("Summer party"), context)
+    val type = values.createStatement(subject, RDF.TYPE, iri("https://schema.org/Event"), context)
+    storeOf(pod).commit(GraphChange.Delta(context, added = listOf(title, type), removed = emptyList()))
+    @Suppress("DEPRECATION")
+    val adapter = PodConnectionsGraphStores(
+      object : PodConnections {
+        override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = repository.connection.use(block)
+      },
+    ).forPod(pod)
+
+    for (scope in listOf(GraphScope.AllContexts, GraphScope.Contexts(listOf(context)))) {
+      assertEquals(setOf(title, type), adapter.resource(subject, scope).toSet(), "$scope")
+      assertTrue(adapter.exists(subject, types = null, scope), "$scope")
+      assertTrue(adapter.exists(subject, types = setOf(iri("https://schema.org/Event")), scope), "$scope")
+      assertFalse(adapter.exists(subject, types = setOf(iri("https://schema.org/Place")), scope), "$scope")
+    }
   }
 
   private val values = SimpleValueFactory.getInstance()
