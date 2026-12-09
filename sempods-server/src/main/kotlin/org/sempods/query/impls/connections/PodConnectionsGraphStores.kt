@@ -5,6 +5,7 @@ package org.sempods.query.impls.connections
 import com.google.inject.Inject
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore.WholeConnection
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
@@ -34,7 +35,7 @@ class PodConnectionsGraphStores @Inject constructor(
   private val podConnections: PodConnections,
 ) : PodGraphStores {
 
-  override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore() {
+  override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore(WholeConnection) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = podConnections.withConnection(pod, block)
 
     override fun commit(change: GraphChange): CommitReceipt = when (change) {

@@ -253,5 +253,9 @@ class ContextPathRulesTest {
     assertFalse(ofPod("${podBase}_system/contexts/tasks#it"))
     assertFalse(ofPod("${podBase}_system/contexts/tasks?x=1"))
     assertFalse(ofPod("${podBase}_system/contexts/a//b"))
+    // A context's own operations, under `_system` (`SPS-CTX-010`), are not contexts.
+    assertFalse(ofPod("${podBase}_system/contexts/tasks/_system/shapes"))
+    assertFalse(ofPod("${podBase}_system/contexts/_system"))
+    assertTrue(ofPod("${podBase}_system/contexts/apps"))
   }
 }

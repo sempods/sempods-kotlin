@@ -21,6 +21,7 @@ import org.eclipse.rdf4j.sail.SailConnection
 import org.eclipse.rdf4j.sail.helpers.SailConnectionWrapper
 import org.eclipse.rdf4j.sail.helpers.SailWrapper
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore.WholeConnection
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
@@ -47,7 +48,7 @@ class SharedStorePodGraphStores(
   override fun forPod(pod: PodRef): PodGraphStore? {
     val contexts = graphs[pod.name] ?: return null
     val view = SailRepository(PodView(base, contexts)).apply { init() }
-    return object : ConnectionGraphStore() {
+    return object : ConnectionGraphStore(WholeConnection) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = view.connection.use(block)
       override fun commit(change: GraphChange): CommitReceipt = throw UnsupportedOperationException("the shared store serves reads only")
     }
