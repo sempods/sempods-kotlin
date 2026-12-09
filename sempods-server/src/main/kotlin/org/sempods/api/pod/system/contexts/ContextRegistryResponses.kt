@@ -1,12 +1,14 @@
 package org.sempods.api.pod.system.contexts
 
 import jakarta.ws.rs.WebApplicationException
+import jakarta.ws.rs.core.EntityTag
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.rio.RDFFormat
+import org.sempods.pods.ResourceValidator
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.contexts.ContextUriResolution
 import org.sempods.rdf.RdfWriterUtil
@@ -29,6 +31,21 @@ internal object ContextRegistryResponses {
       RegistryFormat.N_QUADS -> RdfSource.of(model).toStreamingOutput(RDFFormat.NQUADS)
       RegistryFormat.LEGACY_JSON -> legacy()
     }
+
+  /**
+   * The strong validator of a registry representation (`SPS-CTX-035`), which a read sends and a
+   * `PUT` compares `If-Match` against; `null` for the transitional envelope, which has none.
+   *
+   * Hashed over exactly the triples that go out, so it changes when membership, rights or metadata
+   * change and stays put when the graph does: the registry's view of a context is what it
+   * validates. The suffix keeps the representations apart, as `createContentTypeAwareEntityTag`
+   * does for the other routes.
+   */
+  fun tag(format: RegistryFormat, model: Model): EntityTag? = when (format) {
+    RegistryFormat.JSON_LD -> EntityTag("${ResourceValidator.compute(model)}-jsonld")
+    RegistryFormat.N_QUADS -> EntityTag("${ResourceValidator.compute(model)}-nquads")
+    RegistryFormat.LEGACY_JSON -> null
+  }
 
   /**
    * What the transitional envelope owes on its own. `Cache-Control` and `Vary` belong to the whole

@@ -16,7 +16,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * What [PodContextsDao] stores, lists and deletes.
+ * What [PodContextsDao] stores, replaces, lists and deletes.
  *
  * **Two of these are about the collection's history**: rows written before `isPublic` existed are
  * still on disk, the decoder defaults them to private, and the *query* does not agree with the
@@ -130,6 +130,61 @@ class PodContextsDaoTest : SempodsIntegrationTest() {
     assertEquals(1, contextsDao.fetchByPod(probePodId).size)
     // Same URI, different pod: the unique index is composite, and the second row is legitimate.
     assertNotNull(contextsDao.create(otherPodId, eventsUri, null, null, null))
+  }
+
+  @Test
+  fun `a replacement sets the three fields a PUT sets, keeps the rest and writes in the order a create does`() {
+    val created = assertNotNull(contextsDao.create(probePodId, eventsUri, "Events", null, "https://id.sempods.org/e/abc"))
+
+    val replaced = assertNotNull(contextsDao.replace(created, label = null, description = "Planned", isPublic = true))
+
+    val read = assertNotNull(contextsDao.fetchByContextUri(probePodId, eventsUri))
+    assertEquals(replaced, read)
+    assertNull(read.label, "an omitted label is cleared")
+    assertEquals("Planned", read.description)
+    assertTrue(read.isPublic)
+    assertEquals(created.id, read.id)
+    assertEquals(created.createdAt, read.createdAt)
+    assertEquals(created.createdBy, read.createdBy)
+    // A description given only now sits where a create puts it.
+    val stored = assertNotNull(db.getCollection(SempodsCollections.CONTEXTS).find(Document(PodContextDboFields.id, created.id)).first())
+    assertEquals(
+      listOf(
+        PodContextDboFields.id,
+        PodContextDboFields.podId,
+        PodContextDboFields.contextUri,
+        PodContextDboFields.description,
+        PodContextDboFields.isPublic,
+        PodContextDboFields.createdAt,
+        PodContextDboFields.createdBy,
+      ),
+      stored.keys.toList(),
+    )
+  }
+
+  @Test
+  fun `a replacement lands only on the row it was read as`() {
+    val read = assertNotNull(contextsDao.create(probePodId, eventsUri, "Events", null, null))
+    assertNotNull(contextsDao.replace(read, label = "First", description = null, isPublic = false))
+
+    assertNull(contextsDao.replace(read, label = "Second", description = null, isPublic = true), "the row changed after it was read")
+    assertEquals("First", assertNotNull(contextsDao.fetchByContextUri(probePodId, eventsUri)).label)
+
+    // Deleted and created again: the same key, another row.
+    contextsDao.delete(probePodId, eventsUri)
+    val recreated = assertNotNull(contextsDao.create(probePodId, eventsUri, "First", null, null))
+    assertNull(contextsDao.replace(read.copy(label = "First"), label = "Third", description = null, isPublic = false))
+    assertEquals(recreated, contextsDao.fetchByContextUri(probePodId, eventsUri))
+  }
+
+  @Test
+  fun `a row written before isPublic existed is replaced as the private row it reads as`() {
+    preIsPublicRow(eventsUri)
+    val read = assertNotNull(contextsDao.fetchByContextUri(probePodId, eventsUri))
+
+    val replaced = assertNotNull(contextsDao.replace(read, label = "Events", description = null, isPublic = true))
+
+    assertEquals(replaced, contextsDao.fetchByContextUri(probePodId, eventsUri))
   }
 
   @Test

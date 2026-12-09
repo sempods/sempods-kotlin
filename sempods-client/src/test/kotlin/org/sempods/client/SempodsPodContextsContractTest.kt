@@ -131,17 +131,66 @@ class SempodsPodContextsContractTest : MockPodTest() {
     assertEquals(null, put.url.encodedQuery)
     assertEquals("application/json", put.headers["Content-Type"]?.substringBefore(';'))
     assertEquals("application/ld+json", put.headers["Accept"])
+    assertEquals("*", put.headers["If-None-Match"], "a creation never alters a context that exists")
+    assertNull(put.headers["If-Match"])
     assertEquals("""{"label":"Tasks","public":false}""", String(put.body!!))
     assertEquals(201, created.status)
     assertEquals(location, created.headers["Location"])
     assertEquals("\"c2\"", created.headers["ETag"])
     assertContentEquals(description.toByteArray(), created.body)
+    assertEquals(
+      setOf("accept", "content-type", "if-none-match"),
+      server.retrieveRecordedRequests(request()).single().headersBeyondTransport(),
+    )
 
+    // One that exists answers without a body, and 200 is not a creation's answer any more.
     server.reset()
-    answer(200, description)
-    assertEquals(200, contexts().create(tasks, SempodsContextCreate.fields(), SempodsGraphFormat.N_QUADS).status)
+    answer(412, "precondition failed")
+    val existing = contexts().create(tasks, SempodsContextCreate.fields(), SempodsGraphFormat.N_QUADS)
+    assertEquals(412, existing.status)
+    assertNull(existing.body)
     assertEquals("application/n-quads", sent.last().headers["Accept"])
     assertEquals("{}", String(sent.last().body!!))
+    server.reset()
+    answer(200, description)
+    assertEquals(200, assertThrows<SempodsStatusException> { contexts().create(tasks) }.status)
+  }
+
+  @Test
+  fun `a replacement puts its fields at the context IRI under the entity tag it is given`() {
+    answer(200, description)
+
+    val replaced = contexts().replace(tasks, SempodsContextCreate.fields().withLabel("Tasks").withPublic(true), "\"c2\"")
+
+    val put = sent.single()
+    assertEquals("PUT", put.method)
+    assertEquals("/alice/_system/contexts/apps/example/tasks", put.url.encodedPath)
+    assertEquals(null, put.url.encodedQuery)
+    assertEquals("\"c2\"", put.headers["If-Match"])
+    assertNull(put.headers["If-None-Match"])
+    assertEquals("application/ld+json", put.headers["Accept"])
+    assertEquals("""{"label":"Tasks","public":true}""", String(put.body!!))
+    assertEquals(200, replaced.status)
+    assertContentEquals(description.toByteArray(), replaced.body)
+    assertEquals(
+      setOf("accept", "content-type", "if-match"),
+      server.retrieveRecordedRequests(request()).single().headersBeyondTransport(),
+    )
+
+    // A condition that does not hold, an absent context included, answers without a body.
+    server.reset()
+    answer(412, "precondition failed")
+    val stale = contexts().replace(tasks, SempodsContextCreate.fields(), "*", SempodsGraphFormat.N_QUADS)
+    assertEquals(412, stale.status)
+    assertNull(stale.body)
+    assertEquals("*", sent.last().headers["If-Match"])
+    assertEquals("application/n-quads", sent.last().headers["Accept"])
+    // A replacement creates nothing, so 201 is not one of its answers.
+    server.reset()
+    answer(201, description)
+    assertEquals(201, assertThrows<SempodsStatusException> { contexts().replace(tasks, SempodsContextCreate.fields(), "*") }.status)
+
+    assertThrows<IllegalArgumentException> { contexts().replace(tasks, SempodsContextCreate.fields(), " ") }
   }
 
   @Test
@@ -231,6 +280,7 @@ class SempodsPodContextsContractTest : MockPodTest() {
     answer(200, description)
 
     assertThrows<IllegalArgumentException> { contexts().create(named) }
+    assertThrows<IllegalArgumentException> { contexts().replace(named, SempodsContextCreate.fields(), "*") }
     assertThrows<IllegalArgumentException> { contexts().getText(named) }
     assertThrows<IllegalArgumentException> { contexts().getBytes(named, SempodsGraphFormat.N_QUADS) }
     assertThrows<IllegalArgumentException> { contexts().delete(named) }
@@ -260,7 +310,7 @@ class SempodsPodContextsContractTest : MockPodTest() {
 
     contexts(gateway).listText()
     contexts(gateway).getText(tasks)
-    contexts(gateway).create(tasks)
+    contexts(gateway).replace(tasks, SempodsContextCreate.fields(), "*")
     contexts(SempodsRequestAuth.apiKeyHeader("X-Api-Key", "k-1")).listText()
 
     assertEquals(listOf("Bearer t-1", "Bearer t-1", "Bearer t-1", null), sent.map { it.headers["Authorization"] })

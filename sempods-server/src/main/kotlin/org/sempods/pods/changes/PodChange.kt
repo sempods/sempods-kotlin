@@ -77,9 +77,9 @@ data class ResourceChange(
  *
  * **Scope — resource *data* only.** This models the RDF statement changes, derived purely from the
  * store's committed delta. It deliberately does NOT model the **context lifecycle as an entity**:
- * creating a context, flipping its public flag, or deleting a context registry row (with the grant
- * revocations that go with it) happen in `PodFacade`/`PodContextsDao` outside the
- * dispatch. The data side of a context removal *is* visible here — the stripped statements arrive as
+ * creating a context, replacing its label, description or public flag, or deleting a context
+ * registry row (with the grant revocations that go with it) happen in `PodFacade`/`PodContextsDao`
+ * outside the dispatch. The data side of a context removal *is* visible here — the stripped statements arrive as
  * `removed` with their graph — but "context ctxA was deleted, 3 grants revoked" is not.
  *
  * The split is intentional: data changes are **delta-derived** (from the commit's receipt),
@@ -90,8 +90,8 @@ data class ResourceChange(
  *   visibility-aware index), add a sibling `ContextChange` event type
  *   (`context, op: CREATED | VISIBILITY_CHANGED | REMOVED, public`, plus revoked grants/tokens for a
  *   faithful audit trail) emitted from `PodFacade.createContext` / `setContextPublic` /
- *   `removeContext`, and widen the listener SPI (e.g. a sealed change hierarchy) to carry both. Do
- *   not build the events before that consumer exists.
+ *   `replaceContext` / `removeContext`, and widen the listener SPI (e.g. a sealed change
+ *   hierarchy) to carry both. Do not build the events before that consumer exists.
  *
  * @property podId the pod this set belongs to, as the opaque [PodId] every seam names a pod by.
  * @property resources one [ResourceChange] per affected resource (a single transaction —

@@ -175,21 +175,26 @@ internal class ResourceOperations(
   fun pathOf(iri: String): String = address.path(iri)
 
   /**
-   * A `PUT` of [path] with [content] as [mediaType], asking for [accept].
+   * A `PUT` of [path] with [content] as [mediaType], asking for [accept], sent with [ifMatch] and
+   * [ifNoneMatch] as they are given; null sends none.
    *
-   * Neither a target context nor a condition: the context registry is the one route that is written
-   * to without naming a context — the write *is* the context (SPS-CTX-015).
+   * No target context: the context registry is the one route that is written to without naming a
+   * context — the write *is* the context (SPS-CTX-015).
    */
   fun putAt(
     path: String,
     content: SempodsContent,
     mediaType: String,
     accept: String,
+    ifMatch: String?,
+    ifNoneMatch: String?,
     answers: Set<Int>,
   ): SempodsResponse<ByteArray> {
     val request = session.newRequest("PUT", path)
       .header("Accept", accept)
       .put(content.requestBody(mediaType.toMediaType()))
+    ifMatch?.let { request.header("If-Match", it) }
+    ifNoneMatch?.let { request.header("If-None-Match", it) }
     return exchange.run(request.build(), answers, BodyReading.BYTES)
   }
 

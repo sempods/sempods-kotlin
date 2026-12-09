@@ -69,7 +69,7 @@ and a local HTTP fixture.
 | `resources()` | Read or update an IRI inside the pod |
 | `subjects()` | Read statements about any subject IRI, such as an external WebID |
 | `slots()` | Add or remove the values of one predicate |
-| `contexts()` | List or export contexts; create one with the required authority |
+| `contexts()` | List or export contexts; create, replace or delete one with the required authority |
 | `sparql()` | Run SELECT, ASK, CONSTRUCT or DESCRIBE |
 | `find()` | Search for resources by text, as an RDF graph of the hits |
 | `metadata()` | Check existence or last modification |
