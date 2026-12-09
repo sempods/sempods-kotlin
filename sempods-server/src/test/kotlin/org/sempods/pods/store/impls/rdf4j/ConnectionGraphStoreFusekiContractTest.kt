@@ -12,29 +12,19 @@ import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.contextaware.ContextAwareConnection
 import org.eclipse.rdf4j.repository.sparql.SPARQLRepository
 import org.junit.jupiter.api.AfterAll
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.sempods.SempodsUriBuilder
-import org.sempods.pods.contexts.ContextPathRules
-import org.sempods.pods.store.PodGraphStoresContractTest
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
-import org.sempods.pods.store.spi.PodGraphStore
-import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.query.impls.connections.PodConnectionsGraphStores
 import org.sempods.query.spi.PodConnections
 import org.sempods.spec.PodRef
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
-import java.net.URI
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -42,62 +32,19 @@ import kotlin.test.assertTrue
 /**
  * The graph store contract against [ConnectionGraphStore] over a SPARQL 1.1 Protocol store, reached
  * the way a deployment reaches a remote one: RDF4J's [SPARQLRepository] in quad mode, against Apache
- * Jena Fuseki over a TDB2 dataset, both in this JVM. The dataset holds every pod. Its default graph
- * is not the union of the named graphs, and it holds a statement of no pod, as on a store that
- * tenants share.
+ * Jena Fuseki over a TDB2 dataset that holds every pod, both in this JVM. Its default graph is not
+ * the union of the named graphs.
  *
  * TDB2 keeps the dataset in a directory: TDB2 in memory lets a reader see a write request half
  * applied, which TDB2 on disk does not.
  */
-class ConnectionGraphStoreFusekiContractTest : PodGraphStoresContractTest() {
-
-  private val repository = fusekiRepository()
-
-  private val pods = ConcurrentHashMap.newKeySet<String>()
-
-  override val stores: PodGraphStores = object : PodGraphStores {
-    override fun forPod(pod: PodRef): PodGraphStore? = if (pod.name in pods) storeOf(pod) else null
-
-    override fun create(pod: PodRef) {
-      pods.add(pod.name)
-    }
-
-    override fun drop(pod: PodRef) {
-      repository.connection.use { conn ->
-        val graphs = conn.contextIDs.use { ids ->
-          ids.filterIsInstance<IRI>().filter { ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
-        }
-        // `clear()` without a context clears every graph of the store.
-        if (graphs.isNotEmpty()) conn.clear(*graphs.toTypedArray())
-      }
-      pods.remove(pod.name)
-    }
-  }
-
-  private fun storeOf(pod: PodRef): PodGraphStore = object : ConnectionGraphStore(pod) {
-    override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-  }
-
-  override fun mintPod(): PodRef {
-    val name = "kit-${UUID.randomUUID()}"
-    return PodRef(uri = URI("https://pods.test/$name"), name = name, owner = "https://id.test/owner")
-  }
-
-  override fun registerPod(pod: PodRef) = Unit
-
-  @AfterEach
-  fun shutDown() {
-    repository.shutDown()
-  }
+class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fusekiRepository()) {
 
   @Test
   fun `a commit asks the store once per 500 statements it checks, and once to write`() {
     val pod = mintPod()
     val asked = AtomicInteger()
-    val store = object : ConnectionGraphStore(pod) {
-      override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
-        repository.connection.use { block(counting(it, asked)) }
-    }
+    val store = storeOf(pod) { counting(it, asked) }
     val context = mainContext(pod)
     fun statements(text: String) = (0 until 1000).map { i ->
       values.createStatement(iri("${pod.uri}/r$i"), name, literal("$text $i"), context)
@@ -157,10 +104,7 @@ class ConnectionGraphStoreFusekiContractTest : PodGraphStoresContractTest() {
   fun `a store reads and commits through a wrapper that reads within other contexts`() {
     val pod = mintPod()
     // RDF4J's wrapper makes its read contexts the default graph of a query it prepares.
-    val store = object : ConnectionGraphStore(pod) {
-      override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
-        ContextAwareConnection(repository, repository.connection).apply { setReadContexts(iri("urn:store:metadata")) }.use(block)
-    }
+    val store = storeOf(pod) { ContextAwareConnection(repository, it).apply { setReadContexts(iri("urn:store:metadata")) } }
     val context = mainContext(pod)
     val scope = GraphScope.Contexts(listOf(context))
     val subject = iri("${pod.uri}/event")
@@ -225,7 +169,6 @@ class ConnectionGraphStoreFusekiContractTest : PodGraphStoresContractTest() {
 
   companion object {
     private lateinit var fuseki: FusekiServer
-    private lateinit var directory: Path
 
     /** A quad-mode client of the shared dataset, as a deployment builds one. */
     fun fusekiRepository(): SPARQLRepository {
@@ -238,32 +181,19 @@ class ConnectionGraphStoreFusekiContractTest : PodGraphStoresContractTest() {
 
     @JvmStatic
     @BeforeAll
-    fun startFuseki() {
-      directory = Files.createTempDirectory("fuseki-tdb2")
+    fun startFuseki(@TempDir directory: Path) {
       fuseki = FusekiServer.create()
         .port(0)
         .loopback(true)
         .add("/pods", TDB2Factory.connectDataset(directory.toString()), true)
         .build()
         .start()
-      val seed = fusekiRepository()
-      try {
-        seed.connection.use { conn ->
-          val subject = iri("urn:store:pods")
-          conn.add(subject, iri("urn:store:count"), literal(0))
-          conn.add(subject, iri("urn:store:count"), literal(0), iri("urn:store:metadata"))
-        }
-      } finally {
-        seed.shutDown()
-      }
     }
 
     @JvmStatic
     @AfterAll
-    @OptIn(ExperimentalPathApi::class)
     fun stopFuseki() {
       fuseki.stop()
-      directory.deleteRecursively()
     }
   }
 }
