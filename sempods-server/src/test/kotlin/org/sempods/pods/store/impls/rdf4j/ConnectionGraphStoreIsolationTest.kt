@@ -19,9 +19,11 @@ import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.store.spi.SparqlRead
 import org.sempods.query.SparqlQueryService
 import org.sempods.spec.PodRef
+import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
 import java.net.URI
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -116,6 +118,9 @@ class ConnectionGraphStoreIsolationTest {
       setOf<Value>(literal("Alice's, private")),
       alice.column("SELECT ?o FROM <$bobNotes> FROM NAMED <$alicePrivate> WHERE { GRAPH ?g { <$shared> ?p ?o } }", "o"),
     )
+    // A side the pod's filter leaves empty stays empty: RDF4J does not fill it from the query.
+    assertTrue(alice.column("SELECT ?o FROM <$bobNotes> FROM NAMED <$alicePrivate> WHERE { <$shared> ?p ?o }", "o").isEmpty())
+    assertTrue(alice.column("SELECT ?o FROM <$aliceNotes> FROM NAMED <$bobNotes> WHERE { GRAPH ?g { <$shared> ?p ?o } }", "o").isEmpty())
     assertFalse(alice.ask("ASK { GRAPH <$bobNotes> { ?s ?p ?o } }"))
     assertFalse(alice.ask("ASK { GRAPH <$metadata> { ?s ?p ?o } }"))
     assertEquals(0, alice.construct("CONSTRUCT { ?s ?p ?o } FROM <$bobNotes> WHERE { ?s ?p ?o }"))
@@ -132,21 +137,40 @@ class ConnectionGraphStoreIsolationTest {
     val untouched = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java)) { _, method, _ ->
       if (method.name == "close") null else throw AssertionError("the store was asked: ${method.name}")
     } as RepositoryConnection
+    val taken = AtomicInteger()
     val carol = object : ConnectionGraphStore(carolPod) {
-      override fun <T> withConnection(block: (RepositoryConnection) -> T): T = untouched.use(block)
+      override fun <T> withConnection(block: (RepositoryConnection) -> T): T {
+        taken.incrementAndGet()
+        return untouched.use(block)
+      }
       override fun podContexts(conn: RepositoryConnection): Set<IRI> = emptySet()
     }
-    val bobs = GraphScope.Contexts(listOf(bobNotes))
-
-    for (scope in listOf(all, bobs)) {
+    fun readsNothing(scope: GraphScope) {
       assertTrue(carol.resource(shared, scope).isEmpty())
       assertFalse(carol.exists(shared, types = null, scope = scope))
       assertEquals(0, carol.count("SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }", scope))
       assertEquals(setOf<Value>(literal("1", XSD.INTEGER)), carol.column("SELECT ?x WHERE { BIND(1 AS ?x) }", "x", scope), "a row that needs no graph")
       assertFalse(carol.ask("ASK { ?s ?p ?o }", scope))
     }
+
+    readsNothing(GraphScope.Contexts(listOf(bobNotes)))
     assertTrue(carol.referencing(shared, bobNotes).isEmpty())
+    assertEquals(0, taken.get(), "a scope that names no context of the pod takes no connection")
+
+    readsNothing(all)
     assertTrue(carol.column("SELECT ?o FROM <$bobNotes> WHERE { ?s ?p ?o }", "o").isEmpty())
+  }
+
+  @Test
+  fun `a subclass names its pod, from Java too`() {
+    // `internal` is public in bytecode, so a constructor that took nothing would be the one a Java
+    // subclass calling no `super(…)` gets: the whole connection, every pod's graphs included.
+    val constructors = ConnectionGraphStore::class.java.declaredConstructors.filterNot { Modifier.isPrivate(it.modifiers) || it.isSynthetic }
+
+    assertEquals(
+      setOf(listOf(PodRef::class.java), listOf(ConnectionGraphStore.WholeConnection::class.java)),
+      constructors.mapTo(HashSet()) { it.parameterTypes.toList() },
+    )
   }
 
   @Test
@@ -187,6 +211,13 @@ class ConnectionGraphStoreIsolationTest {
 
     assertEquals(setOf(aliceNotes), listing.resource(shared, all).contexts())
     assertEquals(setOf<Value>(aliceNotes), listing.column("SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }", "g"))
+    // A query's own dataset narrows within the listing: the unlisted `alicePrivate` stays out of reach.
+    assertTrue(listing.column("SELECT ?o FROM <$alicePrivate> WHERE { <$shared> ?p ?o }", "o").isEmpty())
+    assertTrue(listing.column("SELECT ?o FROM NAMED <$alicePrivate> WHERE { GRAPH ?g { <$shared> ?p ?o } }", "o").isEmpty())
+    assertEquals(
+      setOf<Value>(literal("Alice's")),
+      listing.column("SELECT ?o FROM <$aliceNotes> FROM <$alicePrivate> WHERE { <$shared> <$name> ?o }", "o"),
+    )
   }
 
   @Test

@@ -5,6 +5,7 @@ import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.changes.PodChangeSet
 import org.sempods.pods.changes.ResourceChange
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore.WholeConnection
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.eclipse.rdf4j.common.transaction.IsolationLevels
@@ -40,7 +41,7 @@ internal class InMemoryPodRepository(
   private val podName: String,
   private val rdfRepository: Repository,
   private val podChangeDispatcher: PodChangeDispatcher,
-) : ConnectionGraphStore() {
+) : ConnectionGraphStore(WholeConnection) {
 
   /**
    * Serializes a commit with its dispatch and its compensation. The pod layer's write block already

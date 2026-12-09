@@ -33,19 +33,19 @@ import org.sempods.spec.PodRef
 
 /**
  * [PodGraphStore] of one pod over an RDF4J connection: a repository per pod, or one that holds many
- * pods, a shared SPARQL store say. A subclass names the connection in [withConnection]. Each context
- * is a graph of the connection, under its own IRI.
+ * pods. A subclass names the connection in [withConnection]. Each context is a graph of the
+ * connection, under its own IRI.
  *
  * The pod's contexts are the graphs under `{pod}/_system/contexts/`
  * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004)),
  * so the pod's IRI alone keeps it apart from every other pod the connection holds
  * ([ContextPathRules.isContextOf]). Every read stays within the pod's contexts:
  * - [GraphScope.AllContexts] reads the contexts [podContexts] lists. A query's own `FROM` and
- *   `FROM NAMED` narrow within the pod: a graph they name that is not the pod's is dropped.
+ *   `FROM NAMED` narrow within those: a graph they name that is not among them is dropped.
  * - [GraphScope.Contexts] reads those of its contexts that are the pod's, and becomes the query's
  *   `Dataset`, which RDF4J lets win over the query's own dataset clause.
- * - A read that reaches no context of the pod does not ask the store. A SPARQL read answers as an
- *   empty store would.
+ * - A read that reaches no context of the pod reads nothing from the store, and one whose scope
+ *   names no context of the pod takes no connection. A SPARQL read answers as an empty store would.
  *
  * Each SPARQL read sends its dataset with the query, so `GRAPH <iri>` in the query reaches the pod's
  * contexts alone, and the connection's default graph is never read.
@@ -77,9 +77,13 @@ abstract class ConnectionGraphStore private constructor(
    * A store over a connection that holds one pod alone, under contexts of any shape:
    * [GraphScope.AllContexts] reads the whole connection, and a commit may name any context. For the
    * server's in-memory store and the 0.3 adapter, whose tests and seeds still write contexts outside
-   * the namespace.
+   * the namespace. It takes [WholeConnection] rather than nothing, so a Java subclass whose
+   * constructor calls no `super(…)` does not land here.
    */
-  internal constructor() : this(podBaseUrl = null)
+  internal constructor(@Suppress("UNUSED_PARAMETER") whole: WholeConnection) : this(podBaseUrl = null)
+
+  /** Names the store over a connection that holds one pod alone. */
+  internal object WholeConnection
 
   /** Runs [block] with a connection to the pod's statements, and closes it when [block] returns. */
   protected abstract fun <T> withConnection(block: (RepositoryConnection) -> T): T
@@ -93,8 +97,8 @@ abstract class ConnectionGraphStore private constructor(
   protected open fun podContexts(conn: RepositoryConnection): Set<IRI> =
     conn.contextIDs.use { ids -> ids.filterIsInstance<IRI>().ofPod() }
 
-  override fun resource(subject: IRI, scope: GraphScope): Model = withConnection { conn ->
-    conn.inScope(scope, nothing = LinkedHashModel()) { contexts ->
+  override fun resource(subject: IRI, scope: GraphScope): Model =
+    inScope(scope, nothing = LinkedHashModel()) { conn, contexts ->
       when {
         conn.evaluatesHere() || contexts.isEmpty() -> LinkedHashModel().also { model ->
           conn.getStatements(subject, null, null, false, *contexts).use { it.forEach(model::add) }
@@ -102,39 +106,31 @@ abstract class ConnectionGraphStore private constructor(
         else -> conn.statementsAbout(subject, contexts.toList())
       }
     }
-  }
 
-  override fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean = withConnection { conn ->
-    conn.inScope(scope, nothing = false) { contexts ->
+  override fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean =
+    inScope(scope, nothing = false) { conn, contexts ->
       when (types) {
         null -> conn.hasStatement(subject, null, null, false, *contexts)
         // One read of the subject's types, so a commit between two checks cannot hide both.
         else -> conn.getStatements(subject, RDF.TYPE, null, false, *contexts).use { held -> held.any { it.`object` in types } }
       }
     }
-  }
 
-  override fun referencing(target: IRI, context: IRI): Set<IRI> = withConnection { conn ->
-    conn.inScope(GraphScope.Contexts(listOf(context)), nothing = emptySet()) { contexts ->
+  override fun referencing(target: IRI, context: IRI): Set<IRI> =
+    inScope(GraphScope.Contexts(listOf(context)), nothing = emptySet()) { conn, contexts ->
       conn.getStatements(null, null, target, false, *contexts).use { statements ->
         statements.filter { it.predicate != RDF.TYPE }.mapNotNullTo(mutableSetOf()) { it.subject as? IRI }
       }
     }
-  }
 
   override fun <T> select(query: SparqlRead, scope: GraphScope, result: (TupleQueryResult) -> T): T =
-    withConnection { conn ->
-      conn.queryIn(query, scope, { it.prepareTupleQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate().use(result) }
-    }
+    queryIn(query, scope, { it.prepareTupleQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate().use(result) }
 
-  override fun ask(query: SparqlRead, scope: GraphScope): Boolean = withConnection { conn ->
-    conn.queryIn(query, scope, { it.prepareBooleanQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate() }
-  }
+  override fun ask(query: SparqlRead, scope: GraphScope): Boolean =
+    queryIn(query, scope, { it.prepareBooleanQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate() }
 
   override fun <T> construct(query: SparqlRead, scope: GraphScope, result: (GraphQueryResult) -> T): T =
-    withConnection { conn ->
-      conn.queryIn(query, scope, { it.prepareGraphQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate().use(result) }
-    }
+    queryIn(query, scope, { it.prepareGraphQuery(QueryLanguage.SPARQL, query.text) }) { it.evaluate().use(result) }
 
   override fun commit(change: GraphChange): CommitReceipt {
     require(change.context.isOfPod()) { "${change.context} is not a context of this pod" }
@@ -174,7 +170,10 @@ abstract class ConnectionGraphStore private constructor(
       podBaseUrl == null -> Reach.Connection
       else -> when (val clause = query?.let(::datasetClause)) {
         null -> podContexts(conn).ofPod().let { graphs(it, it) }
-        else -> graphs(clause.defaultGraphs.ofPod(), clause.namedGraphs.ofPod())
+        else -> {
+          val listed = podContexts(conn).ofPod()
+          graphs(clause.defaultGraphs.filterTo(LinkedHashSet()) { it in listed }, clause.namedGraphs.filterTo(LinkedHashSet()) { it in listed })
+        }
       }
     }
   }
@@ -183,6 +182,9 @@ abstract class ConnectionGraphStore private constructor(
     if (defaultGraphs.isEmpty() && namedGraphs.isEmpty()) Reach.NoGraph else Reach.Graphs(defaultGraphs, namedGraphs)
 
   private fun IRI.isOfPod(): Boolean = podBaseUrl == null || ContextPathRules.isContextOf(podBaseUrl, stringValue())
+
+  /** Whether this scope names its contexts and none of them is the pod's, which needs no connection to tell. */
+  private fun GraphScope.namesNoContextOfPod(): Boolean = this is GraphScope.Contexts && contexts.none { it.isOfPod() }
 
   private fun Collection<IRI>.ofPod(): Set<IRI> = filterTo(LinkedHashSet()) { it.isOfPod() }
 
@@ -213,6 +215,9 @@ abstract class ConnectionGraphStore private constructor(
         val dataset = SimpleDataset()
         defaultGraphs.forEach(dataset::addDefaultGraph)
         namedGraphs.forEach(dataset::addNamedGraph)
+        // Otherwise RDF4J fills a side left empty here from the query's own `FROM` or `FROM NAMED`,
+        // which may name a graph of another pod.
+        dataset.isExplicitReadDataset = true
         return dataset
       }
     }
@@ -311,30 +316,43 @@ abstract class ConnectionGraphStore private constructor(
   private fun Value.nt(): String = NTriplesUtil.toNTriplesString(this)
 
   /**
-   * Runs [read] with the contexts a statement read in [scope] names to RDF4J, none for the whole
-   * connection, or answers [nothing] when [scope] reaches no graph.
+   * Runs [read] on a connection with the contexts a statement read in [scope] names to RDF4J, none
+   * for the whole connection, or answers [nothing] when [scope] reaches no graph. A scope that names
+   * no context of the pod takes no connection.
    */
-  private inline fun <T> RepositoryConnection.inScope(scope: GraphScope, nothing: T, read: (Array<Resource>) -> T): T =
-    when (val reach = reach(this, scope, query = null)) {
-      Reach.Connection -> read(emptyArray())
-      Reach.NoGraph -> nothing
-      is Reach.Graphs -> read((reach.defaultGraphs + reach.namedGraphs).toTypedArray())
+  private inline fun <T> inScope(scope: GraphScope, nothing: T, crossinline read: (RepositoryConnection, Array<Resource>) -> T): T =
+    if (scope.namesNoContextOfPod()) {
+      nothing
+    } else {
+      withConnection { conn ->
+        when (val reach = reach(conn, scope, query = null)) {
+          Reach.Connection -> read(conn, emptyArray())
+          Reach.NoGraph -> nothing
+          is Reach.Graphs -> read(conn, (reach.defaultGraphs + reach.namedGraphs).toTypedArray())
+        }
+      }
     }
 
   /**
    * Prepares [query] with [prepareOn] on what [scope] reaches and hands it to [evaluate]. A scope
-   * that reaches no graph runs it on an empty repository, so its result has the query's shape and
-   * no rows.
+   * that reaches no graph evaluates it against an empty repository, so it answers as an empty store
+   * would: no statement matches, and a `BIND` or an aggregate still yields its row. A scope that
+   * names no context of the pod takes no connection.
    */
-  private inline fun <Q : Query, T> RepositoryConnection.queryIn(
+  private inline fun <Q : Query, T> queryIn(
     query: SparqlRead,
     scope: GraphScope,
-    prepareOn: (RepositoryConnection) -> Q,
-    evaluate: (Q) -> T,
-  ): T = when (val reach = reach(this, scope, query.text)) {
-    Reach.Connection -> evaluate(prepareOn(this).limitedTo(query, within = null))
-    Reach.NoGraph -> nothingAtAll.connection.use { empty -> evaluate(prepareOn(empty).limitedTo(query, within = null)) }
-    is Reach.Graphs -> evaluate(prepareOn(this).limitedTo(query, reach.dataset()))
+    crossinline prepareOn: (RepositoryConnection) -> Q,
+    crossinline evaluate: (Q) -> T,
+  ): T {
+    if (scope.namesNoContextOfPod()) return nothingAtAll.connection.use { empty -> evaluate(prepareOn(empty).limitedTo(query, within = null)) }
+    return withConnection { conn ->
+      when (val reach = reach(conn, scope, query.text)) {
+        Reach.Connection -> evaluate(prepareOn(conn).limitedTo(query, within = null))
+        Reach.NoGraph -> nothingAtAll.connection.use { empty -> evaluate(prepareOn(empty).limitedTo(query, within = null)) }
+        is Reach.Graphs -> evaluate(prepareOn(conn).limitedTo(query, reach.dataset()))
+      }
+    }
   }
 
   /** [query]'s time limit and bindings, and [within] as its dataset unless that is `null`. */
@@ -346,7 +364,7 @@ abstract class ConnectionGraphStore private constructor(
   }
 
   private companion object {
-    /** Where a read that reaches no graph runs: never written, so every query finds nothing. */
+    /** Where a read that reaches no graph runs: never written, so a query answers as over an empty store. */
     val nothingAtAll: Repository by lazy { SailRepository(MemoryStore()).apply { init() } }
 
     val values: SimpleValueFactory = SimpleValueFactory.getInstance()
