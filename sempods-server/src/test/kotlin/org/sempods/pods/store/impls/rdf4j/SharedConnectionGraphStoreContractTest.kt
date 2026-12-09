@@ -7,6 +7,7 @@ import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
+import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.store.PodGraphStoresContractTest
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
@@ -17,8 +18,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The graph store contract against [SharedConnectionGraphStore] over one `MemoryStore` that holds
- * every pod, each context a graph under the pod's IRI. Statements of no pod sit beside them, in the
- * default graph and in a graph of their own.
+ * every pod, each context a graph under `{pod}/_system/contexts/`. Statements of no pod sit beside
+ * them, in the default graph and in a graph of their own.
  */
 class SharedConnectionGraphStoreContractTest : PodGraphStoresContractTest() {
 
@@ -42,7 +43,9 @@ class SharedConnectionGraphStoreContractTest : PodGraphStoresContractTest() {
 
     override fun drop(pod: PodRef) {
       repository.connection.use { conn ->
-        val graphs = conn.contextIDs.use { ids -> ids.filterIsInstance<IRI>().filter { it.isOf(pod) } }
+        val graphs = conn.contextIDs.use { ids ->
+          ids.filterIsInstance<IRI>().filter { ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
+        }
         // `clear()` without a context clears every graph of the store.
         if (graphs.isNotEmpty()) conn.clear(*graphs.toTypedArray())
       }
@@ -50,12 +53,9 @@ class SharedConnectionGraphStoreContractTest : PodGraphStoresContractTest() {
     }
   }
 
-  private fun storeOf(pod: PodRef): PodGraphStore = object : SharedConnectionGraphStore() {
+  private fun storeOf(pod: PodRef): PodGraphStore = object : SharedConnectionGraphStore(pod) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-    override fun isPodContext(context: IRI): Boolean = context.isOf(pod)
   }
-
-  private fun IRI.isOf(pod: PodRef): Boolean = stringValue().startsWith("${pod.uri}/")
 
   override fun mintPod(): PodRef {
     val name = "kit-${UUID.randomUUID()}"

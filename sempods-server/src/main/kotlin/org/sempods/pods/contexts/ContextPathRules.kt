@@ -188,6 +188,23 @@ object ContextPathRules {
   }
 
   /**
+   * Whether [iri] is a context IRI of the pod at [podBaseUrl] (which must end in `/`), as a store
+   * holding many pods names its graphs: written under `<podBaseUrl>_system/contexts/`
+   * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004)),
+   * with a path [addressabilityProblem] accepts, taken literally.
+   *
+   * Stricter than [reservedSubjectReason], which keeps a write away from every spelling of the
+   * namespace. Here only the canonical spelling counts, because a context is its canonical IRI
+   * ([`SPS-CTX-002`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-002)).
+   * And a path a store could resolve into another pod's, `../../bob/_system/contexts/notes` say,
+   * is not a context at all.
+   */
+  fun isContextOf(podBaseUrl: String, iri: String): Boolean {
+    val namespace = "$podBaseUrl$CONTEXT_PATH_PREFIX"
+    return iri.startsWith(namespace) && addressabilityProblem(podBaseUrl, iri.removePrefix(namespace)) == null
+  }
+
+  /**
    * Why a write may not add statements about [subject], or `null` when it may.
    *
    * Refused: the catalogue IRI `<podBaseUrl>_system/contexts` and every IRI under

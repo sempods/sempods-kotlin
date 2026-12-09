@@ -132,9 +132,8 @@ class SharedConnectionGraphStoreTest {
     val untouched = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java)) { _, method, _ ->
       if (method.name == "close") null else throw AssertionError("the store was asked: ${method.name}")
     } as RepositoryConnection
-    val carol = object : SharedConnectionGraphStore() {
+    val carol = object : SharedConnectionGraphStore(carolPod) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = untouched.use(block)
-      override fun isPodContext(context: IRI): Boolean = context.stringValue().startsWith("${carolPod.uri}/")
       override fun podContexts(conn: RepositoryConnection): Set<IRI> = emptySet()
     }
     val bobs = GraphScope.Contexts(listOf(bobNotes))
@@ -164,6 +163,33 @@ class SharedConnectionGraphStoreTest {
   }
 
   @Test
+  fun `only a graph under the pod's context namespace, spelled canonically, is a context of the pod`() {
+    val beside = iri("${alicePod.uri}/notes")
+    val respelled = iri("HTTPS://pods.test/alice/_system/contexts/notes")
+    val escaping = iri("${alicePod.uri}/_system/contexts/../../bob/_system/contexts/notes")
+    val strays = listOf(beside, respelled, escaping)
+    repository.connection.use { conn -> strays.forEach { conn.add(shared, name, literal("in $it"), it) } }
+
+    assertEquals(setOf(aliceNotes, alicePrivate), alice.resource(shared, all).contexts())
+    assertTrue(alice.resource(shared, GraphScope.Contexts(strays)).isEmpty())
+    assertTrue(alice.column("SELECT ?o FROM <$beside> FROM <$escaping> WHERE { <$shared> ?p ?o }", "o").isEmpty())
+    for (graph in strays) {
+      assertFailsWith<IllegalArgumentException> { alice.commit(GraphChange.DropContext(graph)) }
+    }
+  }
+
+  @Test
+  fun `a listing of contexts that names other graphs is read as the pod's contexts alone`() {
+    val listing = object : SharedConnectionGraphStore(alicePod) {
+      override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
+      override fun podContexts(conn: RepositoryConnection): Set<IRI> = setOf(aliceNotes, bobNotes, metadata)
+    }
+
+    assertEquals(setOf(aliceNotes), listing.resource(shared, all).contexts())
+    assertEquals(setOf<Value>(aliceNotes), listing.column("SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }", "g"))
+  }
+
+  @Test
   fun `the SPARQL service reads a pod of a shared repository through the store`() {
     val service = SparqlQueryService(stores)
 
@@ -173,9 +199,8 @@ class SharedConnectionGraphStoreTest {
     assertFalse(service.executeBoolean(pod = bobPod, query = "ASK { <$shared> a <$event> }", scope = all))
   }
 
-  private fun storeOf(pod: PodRef): PodGraphStore = object : SharedConnectionGraphStore() {
+  private fun storeOf(pod: PodRef): PodGraphStore = object : SharedConnectionGraphStore(pod) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-    override fun isPodContext(context: IRI): Boolean = context.stringValue().startsWith("${pod.uri}/")
   }
 
   private fun context(pod: PodRef, name: String): IRI = iri("${pod.uri}/_system/contexts/$name")
