@@ -4,6 +4,7 @@ import com.google.inject.Guice
 import com.google.inject.Injector
 import org.sempods.auth.api.webid.webIdEndpoint
 import org.sempods.auth.persist.WebIdProfileDao
+import org.sempods.commons.config.Env
 import io.ktor.server.application.*
 import io.ktor.server.plugins.calllogging.*
 import io.ktor.server.testing.*
@@ -12,7 +13,7 @@ import java.util.*
 /**
  * Base class for sempods-auth integration tests.
  *
- * Uses a real Guice injector, real MongoDB (sempods-auth-test database),
+ * Uses a real Guice injector, real MongoDB (the database the build names for this module),
  * and a real Ktor application — no mocking.
  *
  * Tests are designed to run in parallel: each test generates unique hashes
@@ -25,7 +26,8 @@ abstract class SempodsAuthIntegrationTest {
     val testConfig = SempodsAuthConfig(
       port = 8091,
       mongoUrl = "mongodb://localhost:27018",
-      mongoDbName = "sempods-auth-test",
+      // Set by the build. The fallback is for a run outside Gradle.
+      mongoDbName = Env.get("MONGODB_DB_NAME", default = "sempods-auth-test"),
       idBaseUrl = "https://id.sempods.org",
     )
 
