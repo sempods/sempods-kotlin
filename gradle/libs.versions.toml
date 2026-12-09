@@ -125,6 +125,9 @@ rdf4jRioTurtle = { module = "org.eclipse.rdf4j:rdf4j-rio-turtle", version.ref = 
 hasmacJsonLd = "no.hasmac:hasmac-json-ld:0.10.2"
 rdf4jRepoSail = { module = "org.eclipse.rdf4j:rdf4j-repository-sail", version.ref = "rdf4j" }
 rdf4jSailMemory = { module = "org.eclipse.rdf4j:rdf4j-sail-memory", version.ref = "rdf4j" }
+# RDF4J's RDFS inferencer. A test checks that the graph store reads and checks only the statements
+# written to a store, none it infers.
+rdf4jSailInferencer = { module = "org.eclipse.rdf4j:rdf4j-sail-inferencer", version.ref = "rdf4j" }
 # RDF4J's SPARQL 1.1 Protocol client, the way a deployment reaches a remote store. A test runs the
 # graph store contract through it.
 rdf4jRepoSparql = { module = "org.eclipse.rdf4j:rdf4j-repository-sparql", version.ref = "rdf4j" }

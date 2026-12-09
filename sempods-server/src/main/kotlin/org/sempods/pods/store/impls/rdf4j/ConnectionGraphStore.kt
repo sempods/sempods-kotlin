@@ -261,15 +261,15 @@ abstract class ConnectionGraphStore private constructor(
    * Which of [statements], all in [context], the store holds: one query per [HELD_PER_QUERY]
    * statements rather than one per statement. Each answer names a statement by its position, so a
    * store that holds a literal in another lexical form of the same value, and matches it, answers for
-   * the statement as the change wrote it. A statement with a blank node is never held here: a blank
-   * node read back over SPARQL does not name the stored one, and no commit adds one.
+   * the statement as the change wrote it. A statement a query cannot name, a blank node stored before
+   * the resource boundary say, is asked through the statement API, as before.
    */
   private fun RepositoryConnection.held(context: IRI, statements: Collection<Statement>): Set<Statement> {
-    val held = HashSet<Statement>()
-    statements.filter { it.isNamed() }.chunked(HELD_PER_QUERY).forEach { chunk ->
+    val (named, unnamed) = statements.partition { it.isNamed() }
+    val held = unnamed.filterTo(HashSet()) { holds(it) }
+    named.chunked(HELD_PER_QUERY).forEach { chunk ->
       val rows = chunk.withIndex().joinToString(" ") { (i, st) -> "($i ${st.subject.nt()} ${st.predicate.nt()} ${st.`object`.nt()})" }
-      val query = "SELECT ?i WHERE { VALUES (?i ?s ?p ?o) { $rows } GRAPH ${context.nt()} { ?s ?p ?o } }"
-      prepareTupleQuery(QueryLanguage.SPARQL, query).evaluate().use { result ->
+      explicitRows("SELECT ?i WHERE { VALUES (?i ?s ?p ?o) { $rows } GRAPH ${context.nt()} { ?s ?p ?o } }").use { result ->
         result.forEach { row -> held.add(chunk[(row.getValue("i") as Literal).intValue()]) }
       }
     }
@@ -283,7 +283,7 @@ abstract class ConnectionGraphStore private constructor(
    */
   private fun RepositoryConnection.statementsAbout(subject: IRI, graphs: Collection<Resource>): Model {
     val query = "SELECT ?p ?o ?g WHERE { GRAPH ?g { ${subject.nt()} ?p ?o } VALUES ?g { ${graphs.joinToString(" ") { it.nt() }} } }"
-    return prepareTupleQuery(QueryLanguage.SPARQL, query).evaluate().use { rows ->
+    return explicitRows(query).use { rows ->
       rows.mapTo(LinkedHashModel()) { row ->
         values.createStatement(subject, row.getValue("p") as IRI, row.getValue("o"), row.getValue("g") as IRI)
       }
@@ -292,11 +292,18 @@ abstract class ConnectionGraphStore private constructor(
 
   /** Every statement in [context], in [context]. */
   private fun RepositoryConnection.statementsIn(context: IRI): Model =
-    prepareTupleQuery(QueryLanguage.SPARQL, "SELECT ?s ?p ?o WHERE { GRAPH ${context.nt()} { ?s ?p ?o } }").evaluate().use { rows ->
+    explicitRows("SELECT ?s ?p ?o WHERE { GRAPH ${context.nt()} { ?s ?p ?o } }").use { rows ->
       rows.mapTo(LinkedHashModel()) { row ->
         values.createStatement(row.getValue("s") as Resource, row.getValue("p") as IRI, row.getValue("o"), context)
       }
     }
+
+  /**
+   * The rows of [query] over the statements written to the store, none it infers, as the statement
+   * API reads them here.
+   */
+  private fun RepositoryConnection.explicitRows(query: String): TupleQueryResult =
+    prepareTupleQuery(QueryLanguage.SPARQL, query).apply { includeInferred = false }.evaluate()
 
   /** Whether a query can name this statement: its subject is an IRI, and its object an IRI or a literal. */
   private fun Statement.isNamed(): Boolean = subject is IRI && (`object` is IRI || `object` is Literal)
