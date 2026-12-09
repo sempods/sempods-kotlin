@@ -542,6 +542,11 @@ subprojects {
     // running Jetty, an RDF4J store, a Mongo driver pool and up to four Netty mock servers.
     maxHeapSize = "2g"
 
+    // The task's own temporary directory as the JVM's `java.io.tmpdir`. Why: `docs/testing.md`
+    // §"Running in parallel". Through a provider, because reading `temporaryDir` creates the
+    // directory: read at execution, it exists even after a `clean` in the same invocation.
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Djava.io.tmpdir=${temporaryDir.absolutePath}") })
+
     testLogging {
       events("passed", "skipped", "failed")
       exceptionFormat = TestExceptionFormat.FULL
