@@ -2,10 +2,13 @@ package org.sempods.pods.store.impls.rdf4j
 
 import org.eclipse.rdf4j.common.transaction.IsolationLevels
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
+import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.query.Dataset
 import org.eclipse.rdf4j.query.GraphQueryResult
@@ -17,6 +20,8 @@ import org.eclipse.rdf4j.query.parser.QueryParserUtil
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
+import org.eclipse.rdf4j.repository.sail.SailRepositoryConnection
+import org.eclipse.rdf4j.rio.helpers.NTriplesUtil
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.store.spi.CommitReceipt
@@ -45,11 +50,20 @@ import org.sempods.spec.PodRef
  * Each SPARQL read sends its dataset with the query, so `GRAPH <iri>` in the query reaches the pod's
  * contexts alone, and the connection's default graph is never read.
  *
+ * Over a Sail in this JVM, a `MemoryStore` say, RDF4J's statement API does all of it. Over any
+ * other connection, a SPARQL 1.1 Protocol store through RDF4J's `SPARQLRepository` in quad mode say,
+ * three reads are SPARQL text that names its graphs. A resource read and what a dropped context
+ * held are, because there the statement API sends a read's contexts as default graphs alone and
+ * loses the graph each statement is in. The check a commit makes is, because there the statement
+ * API asks the store once per statement.
+ *
  * A [commit] to a graph that is not the pod's context is refused before the store is asked.
- * Otherwise it is one `SNAPSHOT` transaction on the connection, so a reader sees it whole or not at
- * all. Inside it the store checks each statement of a delta against what it holds, which makes the
- * receipt net against the store. The contract holds where the repository keeps that isolation; a
- * repository that applies a transaction later, or on another replica, does not meet it.
+ * Otherwise it is one `SNAPSHOT` transaction on the connection. Inside it the store is asked which
+ * statements of a delta it holds, so the receipt is net against the store: over SPARQL text, one
+ * query per 500 statements. The change goes out when the transaction commits, over SPARQL 1.1
+ * Protocol as one update request. The contract holds where the store hides a request from its
+ * readers until it is applied whole, and reads what was last written to it. A store that applies a
+ * write later, or answers reads from a replica that lags, does not meet it.
  */
 abstract class ConnectionGraphStore private constructor(
   /** `{pod}/`, or `null` where the connection holds this pod alone under contexts of any shape. */
@@ -81,8 +95,11 @@ abstract class ConnectionGraphStore private constructor(
 
   override fun resource(subject: IRI, scope: GraphScope): Model = withConnection { conn ->
     conn.inScope(scope, nothing = LinkedHashModel()) { contexts ->
-      LinkedHashModel().also { model ->
-        conn.getStatements(subject, null, null, false, *contexts).use { it.forEach(model::add) }
+      when {
+        conn.evaluatesHere() || contexts.isEmpty() -> LinkedHashModel().also { model ->
+          conn.getStatements(subject, null, null, false, *contexts).use { it.forEach(model::add) }
+        }
+        else -> conn.statementsAbout(subject, contexts.toList())
       }
     }
   }
@@ -201,25 +218,90 @@ abstract class ConnectionGraphStore private constructor(
     }
   }
 
-  /** Applies [change] inside [conn]'s open transaction and answers what it changed. */
+  /**
+   * Applies [change] inside [conn]'s open transaction and answers what it changed. The writes go
+   * through the connection's transaction, which a SPARQL 1.1 Protocol connection keeps until
+   * [commit] and then sends as one request, so a rollback still discards them.
+   */
   private fun apply(conn: RepositoryConnection, change: GraphChange): CommitReceipt = when (change) {
     is GraphChange.Delta -> {
-      val removed = change.removed.filterTo(LinkedHashModel()) { conn.holds(it) }
-      val added = change.added.filterNotTo(LinkedHashModel()) { conn.holds(it) }
+      val held = when {
+        conn.evaluatesHere() -> (change.added + change.removed).filterTo(HashSet()) { conn.holds(it) }
+        else -> conn.held(change.context, change.added + change.removed)
+      }
+      val removed = change.removed.filterTo(LinkedHashModel()) { it in held }
+      val added = change.added.filterNotTo(LinkedHashModel()) { it in held }
       conn.remove(removed)
       conn.add(added)
       CommitReceipt(added = added, removed = removed)
     }
     is GraphChange.DropContext -> {
-      val removed = LinkedHashModel()
-      conn.getStatements(null, null, null, false, change.context).use { it.forEach(removed::add) }
+      val removed = when {
+        conn.evaluatesHere() -> LinkedHashModel().also { model ->
+          conn.getStatements(null, null, null, false, change.context).use { it.forEach(model::add) }
+        }
+        else -> conn.statementsIn(change.context)
+      }
       conn.clear(change.context)
       CommitReceipt(added = LinkedHashModel(), removed = removed)
     }
   }
 
+  /**
+   * Whether RDF4J evaluates this connection here, over a Sail in this JVM. Its statement API then
+   * keeps each statement's context, and asking it once per statement costs no request. Any other
+   * connection, to a SPARQL 1.1 Protocol store say, is read with SPARQL text that names its graphs.
+   */
+  private fun RepositoryConnection.evaluatesHere(): Boolean = this is SailRepositoryConnection
+
   private fun RepositoryConnection.holds(st: Statement): Boolean =
     hasStatement(st.subject, st.predicate, st.`object`, false, st.context)
+
+  /**
+   * Which of [statements], all in [context], the store holds: one query per [HELD_PER_QUERY]
+   * statements rather than one per statement. Each answer names a statement by its position, so a
+   * store that holds a literal in another lexical form of the same value, and matches it, answers for
+   * the statement as the change wrote it. A statement with a blank node is never held here: a blank
+   * node read back over SPARQL does not name the stored one, and no commit adds one.
+   */
+  private fun RepositoryConnection.held(context: IRI, statements: Collection<Statement>): Set<Statement> {
+    val held = HashSet<Statement>()
+    statements.filter { it.isNamed() }.chunked(HELD_PER_QUERY).forEach { chunk ->
+      val rows = chunk.withIndex().joinToString(" ") { (i, st) -> "($i ${st.subject.nt()} ${st.predicate.nt()} ${st.`object`.nt()})" }
+      val query = "SELECT ?i WHERE { VALUES (?i ?s ?p ?o) { $rows } GRAPH ${context.nt()} { ?s ?p ?o } }"
+      prepareTupleQuery(QueryLanguage.SPARQL, query).evaluate().use { result ->
+        result.forEach { row -> held.add(chunk[(row.getValue("i") as Literal).intValue()]) }
+      }
+    }
+    return held
+  }
+
+  /**
+   * [subject]'s statements in [graphs], each in its graph. The query names the graphs itself:
+   * RDF4J's SPARQL client sends the contexts of a statement read as default graphs alone, which loses
+   * the graph each statement is in.
+   */
+  private fun RepositoryConnection.statementsAbout(subject: IRI, graphs: Collection<Resource>): Model {
+    val query = "SELECT ?p ?o ?g WHERE { GRAPH ?g { ${subject.nt()} ?p ?o } VALUES ?g { ${graphs.joinToString(" ") { it.nt() }} } }"
+    return prepareTupleQuery(QueryLanguage.SPARQL, query).evaluate().use { rows ->
+      rows.mapTo(LinkedHashModel()) { row ->
+        values.createStatement(subject, row.getValue("p") as IRI, row.getValue("o"), row.getValue("g") as IRI)
+      }
+    }
+  }
+
+  /** Every statement in [context], in [context]. */
+  private fun RepositoryConnection.statementsIn(context: IRI): Model =
+    prepareTupleQuery(QueryLanguage.SPARQL, "SELECT ?s ?p ?o WHERE { GRAPH ${context.nt()} { ?s ?p ?o } }").evaluate().use { rows ->
+      rows.mapTo(LinkedHashModel()) { row ->
+        values.createStatement(row.getValue("s") as Resource, row.getValue("p") as IRI, row.getValue("o"), context)
+      }
+    }
+
+  /** Whether a query can name this statement: its subject is an IRI, and its object an IRI or a literal. */
+  private fun Statement.isNamed(): Boolean = subject is IRI && (`object` is IRI || `object` is Literal)
+
+  private fun Value.nt(): String = NTriplesUtil.toNTriplesString(this)
 
   /**
    * Runs [read] with the contexts a statement read in [scope] names to RDF4J, none for the whole
@@ -259,5 +341,10 @@ abstract class ConnectionGraphStore private constructor(
   private companion object {
     /** Where a read that reaches no graph runs: never written, so every query finds nothing. */
     val nothingAtAll: Repository by lazy { SailRepository(MemoryStore()).apply { init() } }
+
+    val values: SimpleValueFactory = SimpleValueFactory.getInstance()
+
+    /** Statements one query asks the store about, which bounds the size of the query. */
+    const val HELD_PER_QUERY = 500
   }
 }

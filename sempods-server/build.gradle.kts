@@ -136,6 +136,12 @@ dependencies {
   // The test store holding many pods hands its view's statements to RDF4J's evaluation itself.
   testImplementation(libs.rdf4jCommonIterator)
   testImplementation(libs.rdf4jCommonOrder)
+  // The graph store contract over a SPARQL 1.1 Protocol store: RDF4J's client against Fuseki and
+  // TDB2, both in the test JVM.
+  testImplementation(libs.rdf4jRepoSparql)
+  testImplementation(libs.jenaArq)
+  testImplementation(libs.jenaFusekiMain)
+  testImplementation(libs.jenaTdb2)
   testImplementation(libs.slf4jApi)
   // sempods-spec's find examples are YAML; `src/test/resources/spec/find/README.md` says where they come from.
   testImplementation(libs.jackson3Yaml)

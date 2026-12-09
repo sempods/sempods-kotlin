@@ -27,7 +27,10 @@ import org.eclipse.rdf4j.query.TupleQueryResult
  */
 interface PodGraphStore {
 
-  /** The statements with [subject] as their subject in [scope]; empty when there are none. */
+  /**
+   * The statements with [subject] as their subject in [scope], each in its context; empty when there
+   * are none. A statement held in two contexts is there twice.
+   */
   fun resource(subject: IRI, scope: GraphScope): Model
 
   /**
