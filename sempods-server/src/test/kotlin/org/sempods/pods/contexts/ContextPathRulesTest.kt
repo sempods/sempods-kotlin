@@ -3,6 +3,7 @@ package org.sempods.pods.contexts
 import org.junit.jupiter.api.Test
 import org.sempods.client.SempodsPodBaseVectors
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -227,5 +228,34 @@ class ContextPathRulesTest {
     ordinary("https://example.org/alice/_system/contexts/tasks")
     ordinary("did:web:bob.example")
     ordinary("urn:isbn:0451450523")
+  }
+
+  // ─── isContextOf: which graphs of a shared store are the pod's ────────────
+
+  @Test
+  fun `a context of the pod is a canonical, addressable IRI under its context namespace`() {
+    val ofPod = { iri: String -> ContextPathRules.isContextOf(podBase, iri) }
+
+    assertTrue(ofPod("${podBase}_system/contexts/tasks"))
+    assertTrue(ofPod("${podBase}_system/contexts/apps/notes/public"))
+    // Beside the namespace, in another pod, or the catalogue itself.
+    assertFalse(ofPod("${podBase}notes/tasks"))
+    assertFalse(ofPod("https://sempods.org/bob/_system/contexts/tasks"))
+    assertFalse(ofPod("https://sempods.org/alice-archive/_system/contexts/tasks"))
+    assertFalse(ofPod("${podBase}_system/contexts"))
+    assertFalse(ofPod("${podBase}_system/contexts/"))
+    // Another spelling of the namespace, which a store keeps apart from the canonical one.
+    assertFalse(ofPod("HTTPS://sempods.org/alice/_system/contexts/tasks"))
+    assertFalse(ofPod("https://sempods.org/alice/%5Fsystem/contexts/tasks"))
+    // A path a store could resolve into another pod's context, or no context could have.
+    assertFalse(ofPod("${podBase}_system/contexts/../../bob/_system/contexts/tasks"))
+    assertFalse(ofPod("${podBase}_system/contexts/a%2F..%2F..%2Fbob"))
+    assertFalse(ofPod("${podBase}_system/contexts/tasks#it"))
+    assertFalse(ofPod("${podBase}_system/contexts/tasks?x=1"))
+    assertFalse(ofPod("${podBase}_system/contexts/a//b"))
+    // A context's own operations, under `_system` (`SPS-CTX-010`), are not contexts.
+    assertFalse(ofPod("${podBase}_system/contexts/tasks/_system/shapes"))
+    assertFalse(ofPod("${podBase}_system/contexts/_system"))
+    assertTrue(ofPod("${podBase}_system/contexts/apps"))
   }
 }

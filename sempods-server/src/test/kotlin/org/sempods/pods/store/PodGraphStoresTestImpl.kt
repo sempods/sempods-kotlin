@@ -3,6 +3,7 @@ package org.sempods.pods.store
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore.WholeConnection
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
@@ -59,7 +60,7 @@ class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
   companion object {
 
     /** A store that reads and commits in [repository], which holds one pod. */
-    fun storeOver(repository: Repository): PodGraphStore = object : ConnectionGraphStore() {
+    fun storeOver(repository: Repository): PodGraphStore = object : ConnectionGraphStore(WholeConnection) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
     }
   }

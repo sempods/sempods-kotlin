@@ -188,6 +188,27 @@ object ContextPathRules {
   }
 
   /**
+   * Whether [iri] is a context IRI of the pod at [podBaseUrl] (which must end in `/`), as a graph
+   * store names its graphs: written under `<podBaseUrl>_system/contexts/`
+   * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004)),
+   * with a path [addressabilityProblem] accepts, taken literally, and without a [RESERVED_SEGMENT]
+   * ([`SPS-CTX-010`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-010)):
+   * `<context-iri>/_system/<operation>` is an operation of a context, not a context.
+   *
+   * Stricter than [reservedSubjectReason], which keeps a write away from every spelling of the
+   * namespace. Here only the canonical spelling counts, because a context is its canonical IRI
+   * ([`SPS-CTX-002`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-002)).
+   * And a path a store could resolve into another pod's, `../../bob/_system/contexts/notes` say,
+   * is not a context at all.
+   */
+  fun isContextOf(podBaseUrl: String, iri: String): Boolean {
+    val namespace = "$podBaseUrl$CONTEXT_PATH_PREFIX"
+    val path = iri.removePrefix(namespace)
+    return iri.startsWith(namespace) && addressabilityProblem(podBaseUrl, path) == null &&
+      path.split('/').none { it == RESERVED_SEGMENT }
+  }
+
+  /**
    * Why a write may not add statements about [subject], or `null` when it may.
    *
    * Refused: the catalogue IRI `<podBaseUrl>_system/contexts` and every IRI under
