@@ -1,6 +1,6 @@
 # sempods-context-management
 
-Context creation and deletion for the sempods pod server: the specification's optional
+Creating, replacing and deleting contexts for the sempods pod server: the specification's optional
 [`context-management` module](https://github.com/sempods/sempods-spec/blob/main/spec/modules/context-management.md).
 It adds `PUT` and `DELETE` on `{pod}/_system/contexts/{path}`; the server keeps the catalogue and
 the descriptions on the same path.

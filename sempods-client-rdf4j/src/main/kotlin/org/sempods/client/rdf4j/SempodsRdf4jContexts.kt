@@ -17,7 +17,8 @@ import java.io.IOException
 
 /**
  * [SempodsPodContexts] with a [Model] for the registry's answers — the catalogue, one context's
- * description, the description a creation answers with — and for everything in one context.
+ * description, the description a creation or a replacement answers with — and for everything in
+ * one context.
  *
  * ```java
  * Model catalogue = rdf.contexts().listModel().getBody();
@@ -73,7 +74,10 @@ class SempodsRdf4jContexts private constructor(
     return answer.map { Rdf4jCodec.readNQuads(it, answer.url) }
   }
 
-  /** Creates the context [contextUri], or finds it, and reads the description the pod answers with. */
+  /**
+   * Creates the context [contextUri] and reads the description the pod answers with: `201`, or `412`
+   * without a model for one that was there already ([SempodsPodContexts.create]).
+   */
   @JvmOverloads
   @Throws(IOException::class)
   fun create(
@@ -81,6 +85,19 @@ class SempodsRdf4jContexts private constructor(
     body: SempodsContextCreate = SempodsContextCreate.fields(),
   ): SempodsResponse<Model> {
     val answer = core.create(contextUri, body, SempodsGraphFormat.N_QUADS)
+    return answer.map { Rdf4jCodec.readNQuads(it, answer.url) }
+  }
+
+  /**
+   * Replaces the label, description and visibility of [contextUri] with those of [body], under
+   * [ifMatch], and reads the description the pod answers with: `200`, or `412` without a model where
+   * [ifMatch] does not hold ([SempodsPodContexts.replace]).
+   *
+   * A tag for [ifMatch] comes from [getModel], which reads N-Quads as this call does.
+   */
+  @Throws(IOException::class)
+  fun replace(contextUri: String, body: SempodsContextCreate, ifMatch: String): SempodsResponse<Model> {
+    val answer = core.replace(contextUri, body, ifMatch, SempodsGraphFormat.N_QUADS)
     return answer.map { Rdf4jCodec.readNQuads(it, answer.url) }
   }
 

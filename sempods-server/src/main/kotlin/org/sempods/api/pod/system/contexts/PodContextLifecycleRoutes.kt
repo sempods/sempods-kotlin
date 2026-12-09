@@ -5,10 +5,13 @@ import com.fasterxml.jackson.annotation.JsonProperty
 import com.google.inject.Inject
 import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.core.Response
+import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.util.Values
 import org.sempods.ExperimentalSempodsServerApi
 import org.sempods.SempodsConfig
 import org.sempods.api.PodBearerRoutes
+import org.sempods.api.pod.resources.RepresentationTags
+import org.sempods.api.pod.resources.WriteConditions
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.contexts.persist.PodContextDbo
@@ -20,7 +23,7 @@ import org.sempods.pods.oauth.flows.PodOwnerAuthorityCheck
 import java.net.URI
 
 /**
- * The context lifecycle as two checked operations, [create] and [remove], for the routes of the
+ * The context lifecycle as two checked operations, [put] and [remove], for the routes of the
  * spec's optional `context-management` module in `:sempods-context-management`.
  *
  * **Why the decisions stay here.** Who may manage a context is this implementation's grant model —
@@ -43,45 +46,74 @@ class PodContextLifecycleRoutes @Inject internal constructor(
 ) {
 
   /**
-   * Creates the context [contextPath] names on [pod], or finds it existing: `201` or `200` with its
-   * registry description in the representation [accept] selects (`SPS-CTX-015`, `SPS-CTX-016`,
-   * `SPS-CTX-037`). An existing context is a no-op: field-level updates are out of scope here.
+   * Creates the context [contextPath] names on [pod], or replaces the [label], [description] and
+   * [public] of the one registered there: `201` or `200` with its registry description in the
+   * representation [accept] selects (`SPS-CTX-015`, `SPS-CTX-016`, `SPS-CTX-037`). A replacement
+   * clears what the request leaves out, makes the context private without [public]
+   * (`SPS-CTX-027`), and leaves its statements and the grants anchored at it alone.
    *
-   * The checks, in order: `406` for an [accept] nothing here satisfies, so no context comes into
-   * existence for an answer nobody can read; `404` for an unknown pod; `400` for a path that cannot
-   * be a context; then [caller], authenticated by the route; `403` without the authority, whether
-   * the context exists or not (`SPS-CORE-018`); and `400` for a name the rules refuse, on creation
-   * only (`SPS-CTX-009`, `SPS-CTX-012`, `SPS-CTX-014`).
+   * The checks, in order: `406` for an [accept] nothing here satisfies, so nothing changes for an
+   * answer nobody can read; `404` for an unknown pod; `400` for a path that cannot be a context;
+   * then [caller], authenticated by the route; `403` without the authority, whether the context
+   * exists or not (`SPS-CORE-018`); `400` for a name the rules refuse, on creation only
+   * (`SPS-CTX-009`, `SPS-CTX-012`, `SPS-CTX-014`); and `412` where [conditions] do not hold.
+   *
+   * **[conditions] are evaluated as RFC 9110 §13 says** (sempods-spec#181), against the strong
+   * validator of the representation [accept] selects ([ContextRegistryResponses.tag]), so a tag
+   * read as JSON-LD does not match an N-Quads request. The tag of a compressed read matches too
+   * ([RepresentationTags.withCompressed]). `If-None-Match: *` creates only, and
+   * `If-Match: *` replaces only. Authorization comes first, so `412` tells nothing to a caller who
+   * may not manage the context.
+   *
+   * **The write lands on the row the conditions were evaluated against.** A replacement names the
+   * row it read ([PodFacade.replaceContext]), and a creation loses to a row created first. Where
+   * another request got in between, the request is authorized and decided again on what is there
+   * now, a few times before it gives up with `500`.
    */
-  fun create(
+  fun put(
     pod: String,
     contextPath: String,
     label: String?,
     description: String?,
     public: Boolean,
     accept: String?,
+    conditions: WriteConditions,
     caller: () -> SempodsCredentials,
   ): Response {
     val format = ContextRegistryNegotiation.select(accept) ?: return ContextRegistryResponses.notAcceptable()
     val contextUri = contextUri(pod, contextPath)
-    val createdBy = authorize(pod, contextUri, caller())
-    ContextPathRules.rejectionReason(ContextPathRules.normalize(contextPath))?.let { throw ContextRegistryResponses.badContextPath(it) }
-    podFacade.findContext(pod, contextUri)?.let { return description(status = 200, row = it, format = format, pod = pod) }
+    val newLabel = label?.trim()?.ifBlank { null }
+    val newDescription = description?.trim()?.ifBlank { null }
 
-    val created = podFacade.registerContext(
-      podName = pod,
-      contextUri = contextUri,
-      label = label?.trim()?.ifBlank { null },
-      description = description?.trim()?.ifBlank { null },
-      public = public,
-      createdBy = createdBy,
+    repeat(WRITE_ATTEMPTS) {
+      // Authorized on every attempt: a deletion that got in first took the grants anchored at the context.
+      val createdBy = authorize(pod, contextUri, caller())
+      val current = podFacade.findContext(pod, contextUri)
+      if (current == null) {
+        ContextPathRules.rejectionReason(ContextPathRules.normalize(contextPath))?.let { throw ContextRegistryResponses.badContextPath(it) }
+      }
+      conditions.requireHold(
+        current = RepresentationTags.withCompressed(listOfNotNull(current?.let { ContextRegistryResponses.tag(format, registryModel(it, pod)) })),
+        exists = current != null,
+      )
+      if (current == null) {
+        podFacade.registerContext(
+          podName = pod,
+          contextUri = contextUri,
+          label = newLabel,
+          description = newDescription,
+          public = public,
+          createdBy = createdBy,
+        )?.let { return description(status = 201, row = it, format = format, pod = pod) }
+      } else {
+        podFacade.replaceContext(current = current, label = newLabel, description = newDescription, public = public)
+          ?.let { return description(status = 200, row = it, format = format, pod = pod) }
+      }
+      // Another request created, replaced or deleted the context between the lookup and the write.
+    }
+    throw WebApplicationException(
+      Response.status(500).entity("the context $contextUri kept changing; send the request again").type("text/plain").build()
     )
-    if (created != null) return description(status = 201, row = created, format = format, pod = pod)
-    // Another caller created the same row between the lookup and the insert. PUT is idempotent and
-    // the caller's post-condition holds, so this is the same 200 an existing row answers.
-    val won = podFacade.findContext(pod, contextUri)
-      ?: throw WebApplicationException(Response.status(500).entity("unexpected create failure for $contextUri").type("text/plain").build())
-    return description(status = 200, row = won, format = format, pod = pod)
   }
 
   /**
@@ -105,7 +137,9 @@ class PodContextLifecycleRoutes @Inject internal constructor(
   }
 
   /**
-   * Authorizes creating or deleting [contextUri] and returns the subject to record as its creator.
+   * Authorizes creating, replacing or deleting [contextUri] and returns the subject to record as its
+   * creator. Making a context public or private is a replacement and needs nothing more
+   * (`SPS-CTX-019`).
    *
    * Two allow paths, both read off the same pod access token:
    * 1. The owner's own authority, through a bearer carrying [CONTEXTS_MANAGE_SCOPE] whose recorded
@@ -115,8 +149,8 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    * 2. A `manage` grant reaching [contextUri] — on it, on an ancestor by the slash-delimited rule, or
    *    on the context namespace — a service client, or an app the owner or another person delegated
    *    it to, as far as that person still holds it ([PodManageReach]). It needs no write grant:
-   *    deleting a context is administration, not a write into it (`SPS-CTX-019`). The grant routes
-   *    ask the same.
+   *    replacing or deleting a context is administration, not a write into it (`SPS-CTX-019`). The
+   *    grant routes ask the same.
    *
    * **Ownership alone is neither.** A bearer whose `sub` owns the pod is an application holding
    * what was approved for it (`SPS-GRANT-011`, `SPS-GRANT-013`); an app approved for one context
@@ -148,14 +182,21 @@ class PodContextLifecycleRoutes @Inject internal constructor(
 
   private fun podBaseUrl(pod: String): String = "${config.apiBaseUrl}${pod}/"
 
-  /** A created or existing context, as its registry description (`SPS-CTX-037`). */
+  private companion object {
+    /** How often a `PUT` is decided again after another request changed the context first. */
+    const val WRITE_ATTEMPTS = 3
+  }
+
+  private fun registryModel(row: PodContextDbo, pod: String): Model =
+    PodContextRegistryRdf.describe(row = row, podBaseUrl = podBaseUrl(pod))
+
+  /** A created or replaced context, as its registry description (`SPS-CTX-037`). */
   private fun description(status: Int, row: PodContextDbo, format: RegistryFormat, pod: String): Response {
-    val model = PodContextRegistryRdf.describe(row = row, podBaseUrl = podBaseUrl(pod))
     val builder = Response.status(status)
-      .entity(ContextRegistryResponses.entity(format, model, Values.iri(row.contextUri)) { row.toPutResponse() })
+      .entity(ContextRegistryResponses.entity(format, registryModel(row, pod), Values.iri(row.contextUri)) { row.toPutResponse() })
       .type(format.contentType)
-    // No `ETag` here: `SPS-CTX-037` gives a write no validator, and a tag would invite an `If-Match`
-    // this route does not evaluate.
+    // No `ETag` here: the stored state differs from the request body, and RFC 9110 §9.3.4 gives
+    // such a write no validator (`SPS-CTX-037`). A client reads the context for its next `If-Match`.
     return ContextRegistryResponses.deprecationHeaders(builder, format).build()
   }
 
@@ -169,7 +210,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
 }
 
 /**
- * The transitional `application/json` answer to a context `PUT`: the created or existing context's
+ * The transitional `application/json` answer to a context `PUT`: the created or replaced context's
  * metadata. Goes with [#184](https://github.com/sempods/sempods-kotlin/issues/184) like the
  * listing's envelopes.
  */

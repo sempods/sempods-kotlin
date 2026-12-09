@@ -118,10 +118,9 @@ class AdminPodsEndpoint @Inject internal constructor(
    * The owner is checked before the pod is looked up, so a request naming an owner no pod can have
    * is a 400 whether or not the pod exists.
    *
-   * Idempotent, like every `PUT` in this codebase (cf.
-   * [org.sempods.api.pod.system.contexts.PodContextLifecycleRoutes.create]): an existing pod yields
-   * 200 `alreadyExists` and its stored owner is **not** overwritten — this route creates pods, it
-   * does not transfer ownership. A fresh pod yields 201 `created`.
+   * Idempotent: an existing pod yields 200 `alreadyExists` and its stored owner is **not**
+   * overwritten — this route creates pods, it does not transfer ownership. A fresh pod yields 201
+   * `created`.
    *
    * `managementClient` registers that `did:web` service on the fresh pod, holding the authority to
    * manage it for the owner. It is written before the pod's row, so a pod exists only with it

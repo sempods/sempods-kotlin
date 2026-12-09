@@ -17,16 +17,18 @@ import org.sempods.api.pod.system.contexts.PodContextLifecycleRoutes
 import org.sempods.pods.grants.SempodsCredentials
 
 /**
- * Context creation and deletion, the spec's optional `context-management` module
+ * Creating, replacing and deleting a context, the spec's optional `context-management` module
  * (sempods-spec `spec/modules/context-management.md`):
  *
- * - `PUT    {pod}/_system/contexts/{path...}` — create a context, or find it existing.
+ * - `PUT    {pod}/_system/contexts/{path...}` — create a context, or replace its label,
+ *   description and visibility, under `If-Match` or `If-None-Match` where the caller sends one.
  * - `DELETE {pod}/_system/contexts/{path...}` — delete it, with everything that hangs on it.
  *
  * The reads at the same path are the core's (`PodContextsEndpoint`); Jersey serves both classes on
- * one path. Who may create or delete a context, the naming rules on creation and what deleting one
- * removes are the server's, run as one checked operation each ([PodContextLifecycleRoutes]): they
- * are its grant model and its cascade. What is here is the wire surface.
+ * one path. Who may change a context, the naming rules on creation, when a condition is evaluated
+ * and what deleting one removes are the server's, run as one checked operation each
+ * ([PodContextLifecycleRoutes]): they are its grant model and its cascade. What is here is the
+ * wire surface.
  */
 @Path("{pod}/_system/contexts")
 @Consumes(MediaType.APPLICATION_JSON)
@@ -45,13 +47,14 @@ class PodContextLifecycleEndpoint @Inject constructor(
     @Context requestContext: ContainerRequestContext,
   ): Response {
     val fields = body ?: PutPodContextRequest()
-    return routes.create(
+    return routes.put(
       pod = pod,
       contextPath = contextPath,
       label = fields.label,
       description = fields.description,
       public = fields.public,
       accept = httpHeaders.getHeaderString(HttpHeaders.ACCEPT),
+      conditions = writeConditions(requestContext),
     ) { caller(pod, requestContext) }
   }
 
@@ -68,15 +71,19 @@ class PodContextLifecycleEndpoint @Inject constructor(
     authenticate(pod, requestContext).also { requireAuthenticatedOrThrow(it) }
 }
 
-/** The body of a context `PUT`; the body is optional. */
+/**
+ * The body of a context `PUT`, which is optional. It is the whole of what a `PUT` sets: a member it
+ * leaves out is cleared on a context that exists (`SPS-CTX-016`).
+ */
 data class PutPodContextRequest(
   val label: String? = null,
   val description: String? = null,
   /**
-   * Marks the context anonymously readable on creation. Defaults to `false` (private).
+   * Makes the context anonymously readable. Defaults to `false` (private).
    *
-   * The default is the contract, not a convenience: `SPS-CTX-027` requires an absent flag to create
-   * a private context, a request with no body at all included.
+   * The default is the contract, not a convenience: `SPS-CTX-027` requires an absent flag to leave
+   * the context private, whether the `PUT` creates or replaces it, a request with no body at all
+   * included.
    */
   val public: Boolean = false,
 )

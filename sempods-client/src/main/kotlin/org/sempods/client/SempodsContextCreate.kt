@@ -1,16 +1,16 @@
 package org.sempods.client
 
 /**
- * What a context is created with (SPS-CTX-015): the specification's `ContextCreate` members, or JSON
- * the caller encoded.
+ * What a context is created or replaced with (SPS-CTX-015): the specification's `ContextCreate`
+ * members, or JSON the caller encoded.
  *
  * ```java
  * pod.contexts().create(iri, SempodsContextCreate.fields().withLabel("Tasks").withPublic(true));
- * pod.contexts().create(iri, SempodsContextCreate.json("{\"label\":\"Tasks\"}"));
+ * pod.contexts().replace(iri, SempodsContextCreate.json("{\"label\":\"Tasks\"}"), etag);
  * ```
  *
- * The body stays JSON while the answer is RDF: creating a context says what to register, and the
- * registry then describes what it holds (SPS-CTX-037).
+ * The body stays JSON while the answer is RDF: a `PUT` says what to register, and the registry then
+ * describes what it holds (SPS-CTX-037).
  */
 sealed class SempodsContextCreate {
 
@@ -20,8 +20,8 @@ sealed class SempodsContextCreate {
 
   /**
    * `label`, `description` and `public`, in that order, each sent only when it is set: null leaves the
-   * member out, and an empty string is sent as it is. A context created without `public` is private
-   * (SPS-CTX-027, SPS-CTX-030).
+   * member out, and an empty string is sent as it is. A context created or replaced without `public`
+   * is private (SPS-CTX-027, SPS-CTX-030), and a replacement clears a member left out.
    */
   class Fields private constructor(
     private val label: String?,
@@ -59,7 +59,7 @@ sealed class SempodsContextCreate {
 
   companion object {
 
-    /** No members yet: `{}`, which creates a private context without label or description. */
+    /** No members yet: `{}`, which makes a private context without label or description. */
     @JvmStatic
     fun fields(): Fields = Fields.of(label = null, description = null, public = null)
 

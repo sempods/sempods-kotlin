@@ -33,11 +33,12 @@ const val OFFLINE_ACCESS_SCOPE = "offline_access"
 const val SERVICE_CLIENTS_MANAGE_SCOPE = "service-clients:manage"
 
 /**
- * OAuth scope literal by which a program asks to create and delete any context on this pod — the
- * owner's own authority over the registry (`SPS-CTX-019`), handed to one program for one hour.
+ * OAuth scope literal by which a program asks to create, replace and delete any context on this
+ * pod — the owner's own authority over the registry (`SPS-CTX-019`), handed to one program for one
+ * hour.
  *
- * Without it a bearer is an application whatever its `sub` names, and creates or deletes only what
- * a `manage` grant reaches (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
+ * Without it a bearer is an application whatever its `sub` names, and creates, replaces or deletes
+ * only what a `manage` grant reaches (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
  * context must not delete the rest of the pod because the person behind its token owns it. The
  * second of [PodScopeValidator.privilegedFeatureScopes]; it reaches no data.
  */
