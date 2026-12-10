@@ -18,7 +18,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * A literal whose language tag is not a well-formed BCP 47 tag answers `400` naming the tag, in every
+ * A literal whose language tag a pod does not store answers `400` naming the tag, in every
  * write that adds statements: resource `PUT` and `PATCH`, slot `PUT` and `POST`. The rule is
  * [org.sempods.pods.ResourceBoundary.languageTagRejectionReason]. In a JSON-LD body the JSON-LD
  * processor applies the same rule and names it in its own words.
@@ -91,7 +91,7 @@ class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
     send("PUT", resourceUrl(pod, subject, context), token, """{"@id":"$subject","$schemaName":{"@value":"the note","@language":"$tag"}}""")
 
   @Test
-  fun `every write with a language tag outside BCP 47 answers 400, and the resource stays as it was`() {
+  fun `every write with a language tag a pod does not store answers 400, and the resource stays as it was`() {
     val pod = sempodsTestFactory.newPod()
     val tasks = registerContext(pod, "tasks")
     val token = mintScopedToken(pod.name, listOf("$tasks#read", "$tasks#write"))
@@ -99,19 +99,21 @@ class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
     assertEquals(201, putNote(pod, subject, tasks, token, "en").statusCode)
     val before = get(resourceUrl(pod, subject, tasks), token).responseBody
 
-    // `en-GB-oed` is one of the irregular tags BCP 47 keeps for compatibility. The last would end its
-    // term in SPARQL text, which a SPARQL 1.1 Protocol store is written with.
-    listOf("en_US", "abcdefghi", "en-", "en-GB-oed", "en) (0 <$subject> <$schemaName> <urn:held>").forEach { tag ->
+    // `en-GB-oed` is one of the irregular tags BCP 47 keeps for compatibility, and Unicode folds `İ`
+    // to an ASCII `i`. The last would end its term in SPARQL text, which a SPARQL 1.1 Protocol store
+    // is written with.
+    listOf("en_US", "abcdefghi", "en-", "en-GB-oed", "İt", "en) (0 <$subject> <$schemaName> <urn:held>").forEach { tag ->
       additions(pod, subject, tasks, token, tag).forEach { (label, response) ->
         assertEquals(400, response.statusCode, "$label @$tag: ${response.responseBody}")
         assertTrue(response.responseBody.contains("'$tag'"), "$label names the tag: ${response.responseBody}")
       }
     }
     // The N-Quads parser takes any tag of letters, digits and hyphens.
-    listOf("abcdefghi", "en-GB-oed").forEach { tag ->
+    // `en-ſx` too: after its first letter, the parser takes any Unicode letter.
+    listOf("abcdefghi", "en-GB-oed", "en-ſx").forEach { tag ->
       val nquads = send("PUT", resourceUrl(pod, subject, tasks), token, "<$subject> <$schemaName> \"a note\"@$tag .\n", "application/n-quads")
       assertEquals(400, nquads.statusCode, "N-Quads @$tag: ${nquads.responseBody}")
-      assertTrue(nquads.responseBody.contains("'$tag' is not a well-formed BCP 47 language tag"), "N-Quads names the tag: ${nquads.responseBody}")
+      assertTrue(nquads.responseBody.contains("'$tag' is not a language tag a pod stores"), "N-Quads names the tag: ${nquads.responseBody}")
     }
     assertEquals(before, get(resourceUrl(pod, subject, tasks), token).responseBody)
   }

@@ -57,9 +57,9 @@ interface PodGraphStore {
    * ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)), and every read that starts
    * after the commit returns sees its change.
    *
-   * A store that keeps literals by value, or that finds a statement of a [GraphChange.Delta]
-   * already there or already gone, answers with what it actually changed: the receipt is net
-   * against the store, whatever the delta said.
+   * A store that finds a statement of a [GraphChange.Delta] already there or already gone answers
+   * with what it actually changed: the receipt is net against the store, whatever the delta said.
+   * A store that matches literals by value counts only as far as [CommitReceipt] says.
    */
   fun commit(change: GraphChange): CommitReceipt
 }

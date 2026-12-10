@@ -108,13 +108,7 @@ abstract class ConnectionGraphStore private constructor(
     inScope(scope, nothing = LinkedHashModel()) { conn, contexts -> conn.statements(subject, predicate = null, contexts) }
 
   override fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean =
-    inScope(scope, nothing = false) { conn, contexts ->
-      when (types) {
-        null -> conn.holdsAny(subject, contexts)
-        // One read of the subject's types, so a commit between two checks cannot hide both.
-        else -> conn.statements(subject, RDF.TYPE, contexts).any { it.`object` in types }
-      }
-    }
+    types?.isEmpty() != true && inScope(scope, nothing = false) { conn, contexts -> conn.holdsAny(subject, types, contexts) }
 
   override fun referencing(target: IRI, context: IRI): Set<IRI> =
     inScope(GraphScope.Contexts(listOf(context)), nothing = emptySet()) { conn, contexts ->
@@ -257,10 +251,24 @@ abstract class ConnectionGraphStore private constructor(
     }
   }
 
-  /** Whether [subject] has a statement in [contexts], or on the whole connection where there are none. Reads one at most. */
-  private fun RepositoryConnection.holdsAny(subject: Resource, contexts: Array<Resource>): Boolean {
-    if (!isSparqlClient()) return hasStatement(subject, null, null, false, *contexts)
-    return explicitRows("SELECT ?g WHERE { ${graphsOf(contexts)} GRAPH ?g { ${subject.sparql()} ?p ?o } } LIMIT 1").use { it.hasNext() }
+  /**
+   * Whether [subject] has a statement in [contexts], or on the whole connection where there are
+   * none, and an `rdf:type` in [types] where they are given. One read that stops at the first match,
+   * so a commit between two checks cannot hide both of two types.
+   */
+  private fun RepositoryConnection.holdsAny(subject: Resource, types: Set<IRI>?, contexts: Array<Resource>): Boolean {
+    if (!isSparqlClient()) {
+      return if (types == null) {
+        hasStatement(subject, null, null, false, *contexts)
+      } else {
+        getStatements(subject, RDF.TYPE, null, false, *contexts).use { statements -> statements.any { it.`object` in types } }
+      }
+    }
+    val pattern = when (types) {
+      null -> "${subject.sparql()} ?p ?o"
+      else -> "VALUES ?t { ${types.joinToString(" ") { it.sparql() }} } ${subject.sparql()} ${RDF.TYPE.sparql()} ?t"
+    }
+    return explicitRows("SELECT ?g WHERE { ${graphsOf(contexts)} GRAPH ?g { $pattern } } LIMIT 1").use { it.hasNext() }
   }
 
   /**

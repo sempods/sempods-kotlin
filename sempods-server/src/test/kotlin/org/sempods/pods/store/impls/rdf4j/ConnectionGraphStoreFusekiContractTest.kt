@@ -212,11 +212,29 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
    * once per query it prepares.
    */
   @Test
-  fun `exists asks the store for one statement of the subject`() {
+  fun `a commit that adds two spellings of one value names both, and the store holds one`() {
+    val pod = mintPod()
+    val store = storeOf(pod)
+    val context = mainContext(pod)
+    val subject = iri("${pod.uri}/event")
+    fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
+
+    val receipt = store.commit(GraphChange.Delta(context, added = listOf(count("1"), count("01")), removed = emptyList()))
+
+    // The count CommitReceipt allows a store that matches literals by value.
+    assertEquals(setOf(count("1"), count("01")), receipt.added.toSet())
+    assertEquals(listOf(values.createLiteral("1", XSD.INTEGER)), store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` })
+  }
+
+  @Test
+  fun `exists asks the store for one statement of the subject, or of one of its types`() {
     val pod = mintPod()
     val context = mainContext(pod)
     val subject = iri("${pod.uri}/event")
-    storeOf(pod).commit(GraphChange.Delta(context, added = (0 until 50).map { values.createStatement(subject, name, literal("name $it"), context) }, removed = emptyList()))
+    val types = (0 until 50).map { values.createStatement(subject, RDF.TYPE, iri("https://schema.org/T$it"), context) } +
+      values.createStatement(subject, RDF.TYPE, iri("https://schema.org/Event"), context)
+    val names = (0 until 50).map { values.createStatement(subject, name, literal("name $it"), context) }
+    storeOf(pod).commit(GraphChange.Delta(context, added = types + names, removed = emptyList()))
     val queries = mutableListOf<String>()
     val store = storeOf(pod) { conn ->
       Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java, DelegatingRepositoryConnection::class.java)) { _, method, args ->
@@ -230,11 +248,17 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
       } as RepositoryConnection
     }
 
-    assertTrue(store.exists(subject, types = null, GraphScope.Contexts(listOf(context))))
-    assertFalse(store.exists(iri("${pod.uri}/nothing"), types = null, GraphScope.Contexts(listOf(context))))
+    val scope = GraphScope.Contexts(listOf(context))
+    assertTrue(store.exists(subject, types = null, scope))
+    assertFalse(store.exists(iri("${pod.uri}/nothing"), types = null, scope))
+    assertTrue(store.exists(subject, types = setOf(iri("https://schema.org/Thing"), iri("https://schema.org/Event")), scope))
+    assertFalse(store.exists(subject, types = setOf(iri("https://schema.org/Place")), scope))
 
-    assertEquals(2, queries.size, queries.toString())
+    assertEquals(4, queries.size, queries.toString())
     assertTrue(queries.all { it.trimEnd().endsWith("LIMIT 1") }, "each asks for one row: $queries")
+    // An empty set of types matches nothing, and asks nothing.
+    assertFalse(store.exists(subject, types = emptySet(), scope))
+    assertEquals(4, queries.size, queries.toString())
   }
 
   private fun counting(conn: RepositoryConnection, asked: AtomicInteger): RepositoryConnection =

@@ -68,19 +68,25 @@ object ResourceBoundary {
    * JSON-LD, and a merge patch keeps it.
    */
   fun languageTagRejectionReason(tag: String): String? =
-    if (LANGUAGE_TAG.matches(tag)) null else "'$tag' is not a well-formed BCP 47 language tag"
+    if (LANGUAGE_TAG.matches(tag)) null else "'$tag' is not a language tag a pod stores (RFC 5646 langtag or privateuse)"
 
-  /** RFC 5646 §2.1 `langtag / privateuse`, in any case. */
-  private val LANGUAGE_TAG = Regex(
-    "(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})" + // language, with up to three extended subtags
-      "(?:-[a-z]{4})?" + // script
-      "(?:-(?:[a-z]{2}|[0-9]{3}))?" + // region
-      "(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*" + // variants
-      "(?:-[0-9a-wyz](?:-[a-z0-9]{2,8})+)*" + // extensions
-      "(?:-x(?:-[a-z0-9]{1,8})+)?" + // private use
-      "|x(?:-[a-z0-9]{1,8})+",
-    RegexOption.IGNORE_CASE,
-  )
+  /**
+   * RFC 5646 §2.1 `langtag / privateuse`, in either case. Its letters and digits are ASCII, which
+   * Kotlin's `IGNORE_CASE` is not: it takes `İ` for an `i`.
+   */
+  private val LANGUAGE_TAG = run {
+    val alpha = "[a-zA-Z]"
+    val alphanum = "[a-zA-Z0-9]"
+    Regex(
+      "(?:$alpha{2,3}(?:-$alpha{3}){0,3}|$alpha{4,8})" + // language, with up to three extended subtags
+        "(?:-$alpha{4})?" + // script
+        "(?:-(?:$alpha{2}|[0-9]{3}))?" + // region
+        "(?:-(?:$alphanum{5,8}|[0-9]$alphanum{3}))*" + // variants
+        "(?:-[0-9a-wyzA-WYZ](?:-$alphanum{2,8})+)*" + // extensions
+        "(?:-[xX](?:-$alphanum{1,8})+)?" + // private use
+        "|[xX](?:-$alphanum{1,8})+",
+    )
+  }
 
   private fun iris(st: Statement): List<IRI> = listOfNotNull(
     st.subject as? IRI,

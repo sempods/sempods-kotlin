@@ -16,7 +16,7 @@ import kotlin.test.assertFailsWith
 /**
  * The resource boundary invariant: a model may only carry statements about the resource itself,
  * blank nodes are forbidden (pod data is fully IRI/literal-valued), every IRI passes
- * [IriSyntax], and every language tag is one RFC 5646's grammar writes.
+ * [IriSyntax], and every language tag is a tag or a private use tag by RFC 5646's grammar.
  */
 class ResourceBoundaryTest {
 
@@ -100,6 +100,8 @@ class ResourceBoundaryTest {
   private val refusedTags = listOf(
     "", "en_US", "abcdefghi", "en-", "en--US", "a-DE", "de-419-DE", "en-a", "en-x", "x",
     "en-GB-oed", "i-klingon", "sgn-BE-FR",
+    // Letters that Unicode folds to ASCII ones: `İ`, the Kelvin sign, the long s.
+    "İt", "\u212Aa", "ſa", "en-ſx",
   )
 
   @Test
