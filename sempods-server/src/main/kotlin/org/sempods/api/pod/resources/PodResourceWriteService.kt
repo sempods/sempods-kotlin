@@ -224,7 +224,10 @@ class PodResourceWriteService @Inject constructor(
       ?: MediaType.APPLICATION_JSON
     return try {
       when (mediaType) {
-        "application/json", "application/ld+json" -> RdfWriterUtil.readJsonLd(body)
+        "application/json", "application/ld+json" -> {
+          rejectMalformedLanguageTags(body)
+          RdfWriterUtil.readJsonLd(body)
+        }
         RDFFormat.NQUADS.defaultMIMEType -> RdfWriterUtil.readNQuads(body.byteInputStream())
         else -> throw WebApplicationException(
           Response.status(415).entity("unsupported content type '$mediaType'").type(MediaType.TEXT_PLAIN).build()
@@ -279,12 +282,16 @@ class PodResourceWriteService @Inject constructor(
           .build()
       )
     }
-    // ResourceBoundary refuses the same IRIs as a 500; here they are the caller's 400. Subjects and
-    // contexts are compared with the request's own IRIs below, which already passed.
+    // ResourceBoundary refuses the same IRIs and language tags as a 500; here they are the caller's
+    // 400. Subjects and contexts are compared with the request's own IRIs below, which already passed.
     model.forEach { stmt ->
       rejectMalformedIri(stmt.predicate.stringValue())
       (stmt.`object` as? IRI)?.let { rejectMalformedIri(it.stringValue()) }
-      (stmt.`object` as? Literal)?.let { rejectMalformedIri(it.datatype.stringValue()) }
+      (stmt.`object` as? Literal)?.let { literal ->
+        rejectMalformedIri(literal.datatype.stringValue())
+        // The N-Quads parser takes any tag of letters, digits and hyphens.
+        literal.language.orElse(null)?.let(ResourceBoundary::languageTagRejectionReason)?.let { throw badRequest(it) }
+      }
     }
     // Before the foreign-subject check, so a nested subject is refused for the namespace too.
     subjects.forEach { rejectReservedSubject(credentials, it.stringValue()) }
@@ -406,6 +413,32 @@ class PodResourceWriteService @Inject constructor(
 
   private fun rejectMalformedIri(iri: String) {
     IriSyntax.rejectionReason(iri)?.let { throw badRequest(it) }
+  }
+
+  /**
+   * Refuses a JSON-LD body that sets a language tag outside BCP 47 anywhere, a `@context` included.
+   * The JSON-LD processor drops such a value without a word, and the rest of the body would be
+   * stored without it. A body that is no JSON is left to the JSON-LD parser to refuse.
+   */
+  private fun rejectMalformedLanguageTags(body: String) {
+    fun walk(node: JsonNode) {
+      when {
+        node.isObject -> node.properties().forEach { (key, value) ->
+          if (key == "@language" && value.isString) {
+            ResourceBoundary.languageTagRejectionReason(value.asString())?.let { throw badRequest(it) }
+          }
+          // A JSON literal's value is data, whatever keys it has.
+          if (key != "@value") walk(value)
+        }
+        node.isArray -> node.forEach(::walk)
+      }
+    }
+    val root = try {
+      objectMapper.readTree(body)
+    } catch (_: Exception) {
+      return
+    }
+    root?.let(::walk)
   }
 
   private fun rejectReservedSubject(credentials: SempodsCredentials, subject: String) {

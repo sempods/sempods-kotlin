@@ -7,6 +7,7 @@ import org.sempods.api.pod.resources.PodContextWriteAuthorizer
 import org.sempods.api.pod.resources.RepresentationTags
 import org.sempods.api.pod.resources.WriteConditions
 import org.sempods.pods.PodFacade
+import org.sempods.pods.ResourceBoundary
 import org.sempods.pods.contexts.ContextPathRules
 import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.core.MediaType
@@ -292,7 +293,10 @@ class PodSlotWriteService @Inject constructor(
         else -> throw badRequest("\"@value\" must be a string, number, or boolean")
       }
       return when {
-        language != null -> Values.literal(literalString, language)
+        language != null -> {
+          ResourceBoundary.languageTagRejectionReason(language)?.let { throw badRequest(it) }
+          Values.literal(literalString, language)
+        }
         datatype != null -> try {
           Values.literal(literalString, Values.iri(datatype))
         } catch (e: Exception) {

@@ -122,8 +122,9 @@ violation with 400; the in-process write path has two backstops:
   stored before the rule can go.
 - `PodFacade` holds what a write **adds** to `ResourceBoundary`: the resource's own subject, and
   every IRI — subject, predicate, object, a literal's datatype, the context — an absolute RFC 3987
-  IRI (`IriSyntax`). What a write removes is not judged, so a statement stored before a rule can
-  always be removed and does not block a write beside it. `PodFacadeBoundaryTest` covers both.
+  IRI (`IriSyntax`), and a literal's language tag a well-formed BCP 47 tag. What a write removes is
+  not judged, so a statement stored before a rule can always be removed and does not block a write
+  beside it. `PodFacadeBoundaryTest` covers both.
 
 This is the de-facto state — the canonical JSON-LD CRUD API cannot express anonymous nested
 objects — made explicit; external RDF carrying blank nodes would be skolemized at the import

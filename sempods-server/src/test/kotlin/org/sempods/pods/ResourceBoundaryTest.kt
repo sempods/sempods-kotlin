@@ -9,8 +9,8 @@ import kotlin.test.assertFailsWith
 
 /**
  * The resource boundary invariant: a model may only carry statements about the resource itself,
- * blank nodes are forbidden (pod data is fully IRI/literal-valued), and every IRI passes
- * [IriSyntax].
+ * blank nodes are forbidden (pod data is fully IRI/literal-valued), every IRI passes
+ * [IriSyntax], and every language tag is a well-formed BCP 47 tag.
  */
 class ResourceBoundaryTest {
 
@@ -63,6 +63,15 @@ class ResourceBoundaryTest {
       add(Values.bnode(), name, Values.literal("nested"), context)
     }
     assertFailsWith<IllegalArgumentException> { ResourceBoundary.requireWithinBoundary(resource, model) }
+  }
+
+  @Test
+  fun `a language tag outside BCP 47 is rejected, and a well-formed one passes`() {
+    // `Values.literal` would refuse it itself; the lax factory is how a parser hands it over.
+    val vf = SimpleValueFactory.getInstance()
+    val malformed = LinkedHashModel().apply { add(resource, name, vf.createLiteral("x", "en_US"), context) }
+    assertFailsWith<IllegalArgumentException> { ResourceBoundary.requireWithinBoundary(resource, malformed) }
+    ResourceBoundary.requireWithinBoundary(resource, LinkedHashModel().apply { add(resource, name, vf.createLiteral("x", "de-CH-1996"), context) })
   }
 
   @Test

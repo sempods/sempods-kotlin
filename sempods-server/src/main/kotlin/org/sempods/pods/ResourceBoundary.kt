@@ -5,6 +5,7 @@ import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.Value
+import org.eclipse.rdf4j.model.util.Literals
 
 /**
  * Resource boundary invariant for the write-through store: a resource's model may only contain
@@ -26,7 +27,8 @@ object ResourceBoundary {
    * Enforce the boundary on [model], the statements a write adds to [resourceIri]: every statement
    * must have [resourceIri] as subject and an IRI or a literal as object ([isStorableValue]), and
    * every IRI in it — subject, predicate, object, a literal's datatype, the context — must pass
-   * [IriSyntax]. An in-process write backstop, mirrored at the HTTP layer.
+   * [IriSyntax], and a literal's language tag [languageTagRejectionReason]. An in-process write
+   * backstop, mirrored at the HTTP layer.
    *
    * [PodFacade] passes what a write adds and nothing else, so a statement stored before a rule can
    * be removed, and a write beside it is not refused for it.
@@ -47,6 +49,9 @@ object ResourceBoundary {
           throw IllegalArgumentException("Model for resource '$resourceIri' contains an IRI a pod may not store: $reason")
         }
       }
+      (st.`object` as? Literal)?.language?.orElse(null)?.let(::languageTagRejectionReason)?.let { reason ->
+        throw IllegalArgumentException("Model for resource '$resourceIri' contains a literal a pod may not store: $reason")
+      }
     }
   }
 
@@ -55,6 +60,13 @@ object ResourceBoundary {
    * neither is an RDF 1.2 triple term, which an N-Quads body can carry.
    */
   internal fun isStorableValue(value: Value): Boolean = value is IRI || value is Literal
+
+  /**
+   * Why [tag] is not a well-formed BCP 47 language tag, which RDF asks of a literal's, as a message
+   * naming it — or null when it is one.
+   */
+  fun languageTagRejectionReason(tag: String): String? =
+    if (Literals.isValidLanguageTag(tag)) null else "'$tag' is not a well-formed BCP 47 language tag"
 
   private fun iris(st: Statement): List<IRI> = listOfNotNull(
     st.subject as? IRI,
