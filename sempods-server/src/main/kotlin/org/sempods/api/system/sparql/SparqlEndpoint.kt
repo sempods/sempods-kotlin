@@ -12,8 +12,9 @@ import jakarta.ws.rs.core.*
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.io.InputStream
 import java.net.URI
+import org.sempods.commons.jaxrs.ResponseBreakOff
 import org.sempods.commons.logging.LogSafeText
-import org.sempods.rdf.stream.toStreamingOutput
+import org.sempods.rdf.stream.write
 
 @Path("{pod}/_system/sparql")
 class SparqlEndpoint @Inject constructor(
@@ -88,8 +89,7 @@ class SparqlEndpoint @Inject constructor(
             .build()
         }
         val write = sparqlQueryService.tupleWriter(pod = credentials.pod, query = sparqlQuery, scope = checkNotNull(scope))
-        val entity = StreamingOutput { out -> write(out) }
-        Response.ok(entity).type("application/sparql-results+json").build()
+        Response.ok(HeldBackResult(breakOff = ResponseBreakOff.of(requestContext), result = write)).type("application/sparql-results+json").build()
       }
 
       SparqlQueryService.ReadQueryType.BOOLEAN -> {
@@ -122,9 +122,8 @@ class SparqlEndpoint @Inject constructor(
             .type(graphResult.contentType)
             .build()
         }
-        val entity = sparqlQueryService.graphSource(pod = credentials.pod, query = sparqlQuery, scope = checkNotNull(scope))
-          .toStreamingOutput(graphResult.rdfFormat)
-        Response.ok(entity).type(graphResult.contentType).build()
+        val source = sparqlQueryService.graphSource(pod = credentials.pod, query = sparqlQuery, scope = checkNotNull(scope))
+        Response.ok(HeldBackResult(breakOff = ResponseBreakOff.of(requestContext)) { out -> source.write(graphResult.rdfFormat, out) }).type(graphResult.contentType).build()
       }
     }
   }

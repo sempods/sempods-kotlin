@@ -18,6 +18,7 @@ import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.query.MalformedQueryException
+import org.eclipse.rdf4j.query.QueryInterruptedException
 import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.algebra.Service
 import org.eclipse.rdf4j.query.algebra.TupleExpr
@@ -54,6 +55,9 @@ import java.time.Duration
  * The store comes from [PodGraphStores]; the validation, the time limit and the scope stay here,
  * whichever store is behind it. A scope that reads nothing never reaches a store: a caller answers
  * it with the `…OnEmptyStore` methods.
+ *
+ * A read that runs into the time limit fails with [SparqlExecutionBoundException], wherever the
+ * result is being read when it does: in these methods, or in the writer and source they hand back.
  */
 class SparqlQueryService @Inject constructor(
   private val stores: PodGraphStores,
@@ -114,12 +118,14 @@ class SparqlQueryService @Inject constructor(
   fun tupleWriter(pod: PodRef, query: String, scope: GraphScope): (OutputStream) -> Unit {
     val store = storeOf(pod)
     return { out ->
-      store.select(read(query), scope) { res -> QueryResultIO.writeTuple(res, TupleQueryResultFormat.JSON, out) }
+      bounded { store.select(read(query), scope) { res -> QueryResultIO.writeTuple(res, TupleQueryResultFormat.JSON, out) } }
     }
   }
 
-  fun executeBoolean(pod: PodRef, query: String, scope: GraphScope): Boolean =
-    storeOf(pod).ask(read(query), scope)
+  fun executeBoolean(pod: PodRef, query: String, scope: GraphScope): Boolean {
+    val store = storeOf(pod)
+    return bounded { store.ask(read(query), scope) }
+  }
 
   /**
    * A CONSTRUCT/DESCRIBE as an [RdfSource]. The pod's store is picked now, as for [tupleWriter];
@@ -129,7 +135,7 @@ class SparqlQueryService @Inject constructor(
   fun graphSource(pod: PodRef, query: String, scope: GraphScope): RdfSource {
     val store = storeOf(pod)
     return RdfSource { handler ->
-      store.construct(read(query), scope) { res -> res.forEach(handler::handleStatement) }
+      bounded { store.construct(read(query), scope) { res -> res.forEach(handler::handleStatement) } }
     }
   }
 
@@ -158,8 +164,10 @@ class SparqlQueryService @Inject constructor(
     query: String,
     scope: GraphScope,
     bindings: Map<String, Value> = emptyMap(),
-  ): Model =
-    storeOf(pod).construct(read(query, bindings), scope) { res -> res.toCollection(LinkedHashModel()) }
+  ): Model {
+    val store = storeOf(pod)
+    return bounded { store.construct(read(query, bindings), scope) { res -> res.toCollection(LinkedHashModel()) } }
+  }
 
   /**
    * Execute a `SELECT ?s ?p ?o ?g` and assemble the rows into a **quad** [Model] — each statement
@@ -173,26 +181,38 @@ class SparqlQueryService @Inject constructor(
     query: String,
     scope: GraphScope,
     bindings: Map<String, Value> = emptyMap(),
-  ): Model =
-    storeOf(pod).select(read(query, bindings), scope) { res ->
-      val model = LinkedHashModel()
-      res.forEach { row ->
-        val s = row.getValue("s") as? Resource
-        val p = row.getValue("p") as? IRI
-        val o = row.getValue("o")
-        val g = row.getValue("g") as? Resource
-        if (s != null && p != null && o != null && g != null) {
-          model.add(vf.createStatement(s, p, o, g))
+  ): Model {
+    val store = storeOf(pod)
+    return bounded {
+      store.select(read(query, bindings), scope) { res ->
+        val model = LinkedHashModel()
+        res.forEach { row ->
+          val s = row.getValue("s") as? Resource
+          val p = row.getValue("p") as? IRI
+          val o = row.getValue("o")
+          val g = row.getValue("g") as? Resource
+          if (s != null && p != null && o != null && g != null) {
+            model.add(vf.createStatement(s, p, o, g))
+          }
         }
+        model
       }
-      model
     }
+  }
 
   private fun storeOf(pod: PodRef): PodGraphStore =
     stores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
 
   private fun read(query: String, bindings: Map<String, Value> = emptyMap()) =
     SparqlRead(text = query, timeout = MAX_EXECUTION_TIME, bindings = bindings)
+
+  /** [block], with a read that ran into the time limit failing as [SparqlExecutionBoundException]. */
+  private inline fun <T> bounded(block: () -> T): T =
+    try {
+      block()
+    } catch (e: QueryInterruptedException) {
+      throw SparqlExecutionBoundException(MAX_EXECUTION_TIME, e)
+    }
 
   fun executeTupleAsJsonOnEmptyStore(query: String): String {
     val out = ByteArrayOutputStream()
@@ -235,7 +255,7 @@ class SparqlQueryService @Inject constructor(
     val repo = SailRepository(MemoryStore())
     repo.init()
     return try {
-      repo.connection.use(block)
+      bounded { repo.connection.use(block) }
     } finally {
       repo.shutDown()
     }
