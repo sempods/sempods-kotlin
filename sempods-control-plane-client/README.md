@@ -2,8 +2,8 @@
 
 [Client family](../sempods-client/README.md) · [Service access](../sempods-server/docs/auth/service-clients.md)
 
-Use `org.sempods:sempods-control-plane-client` to create or delete pods, list an owner's pods and
-provision service clients over [Host provisioning](../sempods-server/docs/host-provisioning.md). It runs on
+Use `org.sempods:sempods-control-plane-client` to create, name or delete pods, list an owner's pods
+and provision service clients over [Host provisioning](../sempods-server/docs/host-provisioning.md). It runs on
 **Java 21+**. Ordinary applications use the pod client.
 
 Construct `SempodsControlPlaneClient` with a `SempodsSession` targeting the **server root** and
@@ -38,6 +38,14 @@ SempodsResponse<CreatePodResult> created =
 
 The service then [manages the pod](../sempods-server/docs/auth/service-clients.md#managing-a-pod-as-a-service)
 with no consent screen. An existing pod is left as it is.
+
+To name the pod as you create it, add a display name and a description. `null` leaves one out:
+
+<!-- doc-example: consumer-probe/control-plane/src/test/java/org/sempods/probe/controlplane/ControlPlaneFromJavaTest.java#create-with-name -->
+```java
+SempodsResponse<CreatePodResult> created =
+    admin.createPod("alice", ownerWebId, "did:web:console.example", "Owner Console", "Notes", null);
+```
 
 For an existing `alice` pod, provision a backend called `notes-app`:
 
@@ -76,6 +84,19 @@ boolean gone = deleted.getStatus() == 204;
 created again under the name. Read it again with `admin.pod` to learn who owns it now. `404` means
 no pod has the name. [Deleting a pod](../sempods-server/docs/host-provisioning.md#deleting-a-pod)
 lists the answers.
+
+To rename or describe a pod for its owner, pass the owner you checked in the same way. `null` keeps
+a value and an empty string clears it; the answer is the pod afterwards:
+
+<!-- doc-example: consumer-probe/control-plane/src/test/java/org/sempods/probe/controlplane/ControlPlaneFromJavaTest.java#update-for-owner -->
+```java
+SempodsResponse<OwnedPod> updated = admin.updatePod("alice", checkedOwner, "Notes", "");
+OwnedPod pod = updated.getBody();
+```
+
+`412` and `404` mean what they mean for a delete, and nothing was changed.
+[Naming and describing a pod](../sempods-server/docs/host-provisioning.md#naming-and-describing-a-pod)
+lists the limits.
 
 [SempodsControlPlaneClient](src/main/kotlin/org/sempods/controlplane/SempodsControlPlaneClient.kt)
 defines all operations and outcomes. [Provisioning](../sempods-server/docs/host-provisioning.md#provisioning-over-the-admin-surface)

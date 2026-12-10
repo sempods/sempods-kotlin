@@ -6,6 +6,7 @@ import okhttp3.Request
 import org.sempods.client.SempodsContent
 import org.sempods.client.SempodsExchange
 import org.sempods.client.SempodsPodBase
+import org.sempods.client.SempodsRepeatable
 import org.sempods.client.SempodsRequestAuth
 import org.sempods.client.SempodsResponse
 import org.sempods.client.SempodsSession
@@ -14,7 +15,7 @@ import java.net.URI
 
 /**
  * HTTP client for a sempods server's **host-level admin surface** — `{server}/_system/admin/pods/…`:
- * pod lifecycle, the pods of an owner, and app provisioning.
+ * pod lifecycle, a pod's display name and description, the pods of an owner, and app provisioning.
  *
  * **This surface is not part of the pod specification and is not meant to become part of it.** A
  * pod's contract is what `:sempods-client` speaks: a graph, an addressing scheme and a
@@ -89,6 +90,20 @@ class SempodsControlPlaneClient(
     create(podName, body = ControlPlaneJson.podOwnerEmail(ownerEmail))
 
   /**
+   * As the email form, and names and describes the new pod: [displayName] and [description] are
+   * what [updatePod] would set, and a null or blank one leaves the pod without it. An existing pod
+   * keeps both as they are, as it keeps its owner; [updatePod] changes them.
+   */
+  @Throws(IOException::class)
+  fun createPod(
+    podName: String,
+    ownerEmail: String,
+    displayName: String?,
+    description: String?,
+  ): SempodsResponse<CreatePodResult> =
+    create(podName, body = ControlPlaneJson.podOwnerEmail(ownerEmail, displayName, description))
+
+  /**
    * `PUT {server}/_system/admin/pods/{pod}` — creates [podName] owned by [ownerWebId], for a caller
    * that signed its user in at the identity service and holds a WebID and no email.
    *
@@ -118,6 +133,33 @@ class SempodsControlPlaneClient(
     managementClientName: String?,
   ): SempodsResponse<CreatePodResult> =
     create(podName, body = ControlPlaneJson.podOwnerWebId(ownerWebId, managementClient, managementClientName))
+
+  /**
+   * The WebID form with everything a creation can carry: the management service where
+   * [managementClient] is not null, as the form above registers it, and [displayName] and
+   * [description] as the email form takes them. [managementClientName] names a [managementClient]
+   * and goes nowhere without one.
+   *
+   * @throws IllegalArgumentException for a [managementClientName] without a [managementClient];
+   *   nothing is sent.
+   */
+  @Throws(IOException::class)
+  fun createPod(
+    podName: String,
+    ownerWebId: URI,
+    managementClient: String?,
+    managementClientName: String?,
+    displayName: String?,
+    description: String?,
+  ): SempodsResponse<CreatePodResult> {
+    require(managementClient != null || managementClientName == null) {
+      "managementClientName names a managementClient, and none is given."
+    }
+    return create(
+      podName,
+      body = ControlPlaneJson.podOwnerWebId(ownerWebId, managementClient, managementClientName, displayName, description),
+    )
+  }
 
   private fun create(podName: String, body: String): SempodsResponse<CreatePodResult> {
     val request = pods("PUT", podName)
@@ -171,6 +213,45 @@ class SempodsControlPlaneClient(
   }
 
   /**
+   * `PATCH {server}/_system/admin/pods/{pod}?owner=…` — names and describes [podName] while
+   * [expectedOwner] owns it, and answers the pod as it is afterwards.
+   *
+   * Each of [displayName] and [description] is kept where it is null, cleared where it is blank,
+   * and set otherwise, trimmed by the server. How long each may be is the server's
+   * `sempods-server/docs/host-provisioning.md` §"Naming and describing a pod"; a longer one is a
+   * `400`, arriving as a `SempodsStatusException`.
+   *
+   * [expectedOwner] is a precondition as in [deletePod], so **three answers are listed**: `200` with
+   * the pod, `412` where the pod has another owner, `404` where no pod has the name. The last two
+   * arrive with a null body, and in both nothing was changed.
+   *
+   * Marked [SempodsRepeatable], so a client [org.sempods.client.SempodsOkHttp] configured sends it
+   * once more after a lost connection: it sets values, so a second delivery leaves what the first
+   * did.
+   *
+   * @throws IllegalArgumentException for a blank [expectedOwner], or where both values are null;
+   *   nothing is sent.
+   */
+  @Throws(IOException::class)
+  fun updatePod(
+    podName: String,
+    expectedOwner: String,
+    displayName: String?,
+    description: String?,
+  ): SempodsResponse<OwnedPod> {
+    require(expectedOwner.isNotBlank()) { "expectedOwner must name a WebID." }
+    require(displayName != null || description != null) { "displayName or description must be given." }
+    val built = pods("PATCH", podName)
+      .header("Accept", APPLICATION_JSON)
+      .patch(SempodsContent.of(ControlPlaneJson.podPatch(displayName, description)).requestBody(MERGE_PATCH_JSON.toMediaType()))
+      .build()
+    val url = built.url.newBuilder().addQueryParameter(OWNER, expectedOwner).build()
+    val request = SempodsRepeatable.mark(built.newBuilder().url(url)).build()
+
+    return exchange.text(request, 200, 404, 412).map { ControlPlaneJson.hostedPod(it) }
+  }
+
+  /**
    * `GET {server}/_system/admin/pods/{pod}` — the authorized existence check, `200` for a pod the
    * server knows and `404` for one it does not.
    *
@@ -189,8 +270,9 @@ class SempodsControlPlaneClient(
     exchange.bytes(pods("GET", podName).header("Accept", APPLICATION_JSON).build(), 200, 404)
 
   /**
-   * `GET {server}/_system/admin/pods/{pod}` — the pod and its stored owner, so that a caller can
-   * confirm who owns an existing pod before it records that pod for a user.
+   * `GET {server}/_system/admin/pods/{pod}` — the pod, its display name and description, and its
+   * stored owner, so that a caller can confirm who owns an existing pod before it records that pod
+   * for a user.
    *
    * Answers as [podExists] does: a `404` is an answer with a null body, a refusal stays an exception.
    * An answer without its `pod` or `owner` is a `SempodsDecodingException`.
@@ -275,18 +357,26 @@ class SempodsControlPlaneClient(
     const val OWNER = "owner"
 
     const val APPLICATION_JSON = "application/json"
+
+    /** RFC 7396's media type, which names what a `PATCH` body means. */
+    const val MERGE_PATCH_JSON = "application/merge-patch+json"
   }
 }
 
 /**
- * A pod as [SempodsControlPlaneClient.pod] and [SempodsControlPlaneClient.podsOwnedBy] read it.
- * [displayName] is null for a pod without a label; [owner] is the WebID the pod is stored under, in
- * its stored `https` form also when the call named the URN twin. A later `PUT` never changes it.
+ * A pod as [SempodsControlPlaneClient.pod], [SempodsControlPlaneClient.podsOwnedBy] and
+ * [SempodsControlPlaneClient.updatePod] read it. [displayName] is null for a pod without a label,
+ * and [description] for one without a description; the pod's metadata publishes them as `name` and
+ * `description`. [owner] is the WebID the pod is stored under, in its stored `https` form also when
+ * the call named the URN twin. A later `PUT` never changes it.
+ *
+ * [description] is last because it came last, so a three-argument construction still compiles.
  */
-data class OwnedPod(
+data class OwnedPod @JvmOverloads constructor(
   val pod: String,
   val displayName: String?,
   val owner: String,
+  val description: String? = null,
 )
 
 /** Outcome of [SempodsControlPlaneClient.createPod] — `PUT` answers 201 for a fresh pod and 200 for one that was already there. */

@@ -32,7 +32,8 @@ internal data class PodDbo(
    * Human-readable label for the pod. Surfaced as `name` in the RFC 9728
    * protected-resource metadata so SDK consumers can render a sensible
    * `PodConnection.displayName` without falling back to the hostname.
-   * Optional — null means clients should derive a label themselves.
+   * Optional — null means clients should derive a label themselves. The control plane sets it when
+   * it creates the pod and changes it later (`AdminPodsEndpoint`).
    *
    * Null and empty are different states on the wire: a row that never carried a label has no
    * field at all, while clearing one stores `""`.
@@ -55,6 +56,16 @@ internal data class PodDbo(
    * loaded and the pod is tracked from then on, so nothing has to be backfilled.
    */
   val resourceRowCount: Long? = null,
+
+  /**
+   * What the pod is for, in the owner's words. Published as `description` in the RFC 9728
+   * protected-resource metadata, beside [displayName], and null and empty are different states in
+   * the same way: a row without the field has no description, and clearing one stores `""`.
+   *
+   * Last because it came last: a row written before it existed has no such field, and reads as one
+   * without a description, so nothing was migrated.
+   */
+  val description: String? = null,
 
 )
 

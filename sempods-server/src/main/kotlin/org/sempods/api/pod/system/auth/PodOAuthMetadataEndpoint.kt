@@ -133,8 +133,8 @@ internal fun buildProtectedResourceMetadata(
   served: ServedModules,
 ): Response {
   val podBaseUrl = "$apiBaseUrl${pod.name}"
-  // sempods extensions on top of RFC 9728 §3: optional `name` and always-present
-  // `public_contexts` count. Consumers that don't know these fields ignore them.
+  // sempods extensions on top of RFC 9728 §3: optional `name` and `description`, and the
+  // always-present `public_contexts` count. Consumers that don't know these fields ignore them.
   // `public_contexts` is a count, not the URI list, so a pod does not have to leak
   // its public-context topology to advertise that it has any.
   val body = linkedMapOf<String, Any>(
@@ -145,6 +145,7 @@ internal fun buildProtectedResourceMetadata(
     "public_contexts" to publicContextsCount,
   )
   pod.displayName?.takeIf { it.isNotBlank() }?.let { body["name"] = it }
+  pod.description?.takeIf { it.isNotBlank() }?.let { body["description"] = it }
   return Response.ok(body).build()
 }
 

@@ -69,12 +69,27 @@ class PodDao internal constructor(
 
   /**
    * The same, under an [id] the caller minted, so rows keyed by it can be written first; and with
-   * [serviceClientEpoch] already counted where such a row took one ([nextServiceClientEpoch]).
+   * [serviceClientEpoch] already counted where such a row took one ([nextServiceClientEpoch]). A
+   * null [displayName] or [description] leaves the field out, as on a pod that never had one.
    */
-  internal fun insert(name: String, owner: String, id: ObjectId, serviceClientEpoch: Long?): PodDbo {
+  internal fun insert(
+    name: String,
+    owner: String,
+    id: ObjectId,
+    serviceClientEpoch: Long?,
+    displayName: String? = null,
+    description: String? = null,
+  ): PodDbo {
     SempodsUriBuilder.checkPodName(name)
     webIdUriDeriver.requireEmailBasedWebId(owner)
-    val dbo = PodDbo(id = id, name = name, owner = owner, resourceRowCount = 0L)
+    val dbo = PodDbo(
+      id = id,
+      name = name,
+      owner = owner,
+      displayName = displayName,
+      resourceRowCount = 0L,
+      description = description,
+    )
     pods.insertOne(dbo.toDocument().putNotNull(PodDboFields.serviceClientEpoch, serviceClientEpoch))
     return dbo
   }
@@ -105,14 +120,28 @@ class PodDao internal constructor(
   }
 
   /**
-   * Sets the human-readable display name advertised in the pod's RFC 9728
-   * protected-resource metadata. Pass a blank string to clear it.
+   * Sets [PodDbo.displayName] and [PodDbo.description], the two texts the pod's RFC 9728
+   * protected-resource metadata advertises, in one update, and returns the row as it is afterwards,
+   * or null where there is none. A null argument keeps the stored value; `""` clears it, and the
+   * field stays with an empty string in it.
+   *
+   * @throws IllegalArgumentException where both are null: there is nothing to set.
    */
-  internal fun setDisplayName(podId: ObjectId, displayName: String) {
-    pods.updateOne(
-      Filters.eq(PodDboFields.id, podId),
-      Updates.set(PodDboFields.displayName, displayName),
+  internal fun setDisplayNameAndDescription(
+    podId: ObjectId,
+    displayName: String? = null,
+    description: String? = null,
+  ): PodDbo? {
+    val updates = listOfNotNull(
+      displayName?.let { Updates.set(PodDboFields.displayName, it) },
+      description?.let { Updates.set(PodDboFields.description, it) },
     )
+    require(updates.isNotEmpty()) { "nothing to set" }
+    return pods.findOneAndUpdate(
+      Filters.eq(PodDboFields.id, podId),
+      Updates.combine(updates),
+      FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
+    )?.toDbo()
   }
 
   internal fun fetchByName(name: String): PodDbo? =
@@ -247,8 +276,8 @@ class PodDao internal constructor(
      * The field order Morphia wrote, kept because a row that differs from its neighbours only in
      * order reads differently in a dump. Pinned by that wire-format test.
      *
-     * `resourceRowCount` came after Morphia and is therefore written last: appending leaves every
-     * field a stored row already carries exactly where it is.
+     * `resourceRowCount` and then `description` came after Morphia and are therefore written last:
+     * appending leaves every field a stored row already carries exactly where it is.
      */
     private fun PodDbo.toDocument(): Document = Document()
       .putNotNull(PodDboFields.id, id)
@@ -257,6 +286,7 @@ class PodDao internal constructor(
       .putNotNull(PodDboFields.displayName, displayName)
       .putInstant(PodDboFields.lastModifiedAt, lastModifiedAt)
       .putNotNull(PodDboFields.resourceRowCount, resourceRowCount)
+      .putNotNull(PodDboFields.description, description)
 
     private fun Document.toDbo(): PodDbo = PodDbo(
       id = getObjectId(PodDboFields.id),
@@ -277,6 +307,9 @@ class PodDao internal constructor(
       // throws on an Int32: everything writing this field writes an Int64, but a row that stops
       // mapping stops resolving, and this is the collection every other one is keyed by.
       resourceRowCount = (get(PodDboFields.resourceRowCount) as? Number)?.toLong(),
+      // As `displayName`: absent on a row without one, every row written before the field existed
+      // among them, and `""` once cleared.
+      description = getString(PodDboFields.description),
     )
   }
 }

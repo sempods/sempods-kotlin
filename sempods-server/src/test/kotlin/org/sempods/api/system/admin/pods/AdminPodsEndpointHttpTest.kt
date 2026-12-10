@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
 
 /**
  * Pod lifecycle over the host-level admin surface:
- * `PUT` / `GET` / `DELETE /_system/admin/pods/{pod}`, and the listing by owner,
+ * `PUT` / `GET` / `PATCH` / `DELETE /_system/admin/pods/{pod}`, and the listing by owner,
  * `GET /_system/admin/pods?owner=…`.
  *
  * Also the wire-level contract of the [org.sempods.admin.AdminAuthorizer] seam (A0) — 401 without
@@ -81,6 +81,28 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
       .addHeader("Authorization", adminBearer)
       .execute()
 
+  private fun patch(
+    pod: String,
+    body: String,
+    owner: String? = null,
+    authorization: String? = adminBearer,
+    contentType: String = "application/merge-patch+json",
+  ): TestHttpResponse =
+    http.prepare("PATCH", podUrl(pod))
+      .addHeader("Content-Type", contentType)
+      .apply { owner?.let { addQueryParam("owner", it) } }
+      .apply { authorization?.let { addHeader("Authorization", it) } }
+      .setBody(body)
+      .execute()
+
+  /** The pod's protected-resource metadata, which needs no credential. */
+  private fun metadataOf(pod: String): Map<String, Any?> {
+    val answer = http.prepareGet("${SempodsModule.config.apiBaseUrl}$pod/.well-known/oauth-protected-resource").execute()
+    assertEquals(200, answer.statusCode, "body=${answer.responseBody}")
+    @Suppress("UNCHECKED_CAST")
+    return objectMapper.readValue(answer.responseBody, Map::class.java) as Map<String, Any?>
+  }
+
   private fun list(owners: List<String>, authorization: String? = adminBearer): TestHttpResponse =
     http.prepareGet("${SempodsModule.config.apiBaseUrl}_system/admin/pods")
       .apply { owners.forEach { addQueryParam("owner", it) } }
@@ -125,7 +147,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
   fun `a pod found through the URN twin names the WebID it is stored under`() = withSetup {
     val owner = newOwnerWebId()
     val pod = newPodOwnedBy(owner)
-    podDao.setDisplayName(checkNotNull(podDao.fetchByName(pod)?.id), "Notes")
+    podDao.setDisplayNameAndDescription(checkNotNull(podDao.fetchByName(pod)?.id), displayName = "Notes")
 
     val listed = checkNotNull(adminAs().podsOwnedBy(listOf(WebIdUriDeriver.URN_EMAIL_PREFIX + owner.substringAfterLast('/'))).body)
 
@@ -310,7 +332,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     assertFalse(objectMapper.readTree(raw.responseBody).has("displayName"), "no label, no displayName: ${raw.responseBody}")
     assertEquals(OwnedPod(pod = pod, displayName = null, owner = owner), admin.pod(pod).body)
 
-    podDao.setDisplayName(checkNotNull(podDao.fetchByName(pod)?.id), "Notes")
+    podDao.setDisplayNameAndDescription(checkNotNull(podDao.fetchByName(pod)?.id), displayName = "Notes")
     val labelled = assertNotNull(admin.pod(pod).body)
     assertEquals(OwnedPod(pod = pod, displayName = "Notes", owner = owner), labelled)
     assertEquals(listOf(labelled), admin.podsOwnedBy(listOf(owner)).body)
@@ -440,6 +462,157 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `PATCH names and describes a pod, and GET, the listing and the metadata answer both`() = withSetup {
+    val owner = newOwnerWebId()
+    val pod = newPodOwnedBy(owner)
+    val admin = adminAs()
+
+    val changed = admin.updatePod(pod, expectedOwner = owner, displayName = "  Notes  ", description = "Where I keep notes.")
+
+    assertEquals(200, changed.status)
+    val expected = OwnedPod(pod = pod, displayName = "Notes", owner = owner, description = "Where I keep notes.")
+    assertEquals(expected, changed.body, "the answer is the pod afterwards, its values trimmed")
+    assertEquals(expected, admin.pod(pod).body)
+    assertEquals(listOf(expected), admin.podsOwnedBy(listOf(owner)).body)
+    val metadata = metadataOf(pod)
+    assertEquals("Notes", metadata["name"])
+    assertEquals("Where I keep notes.", metadata["description"])
+  }
+
+  @Test
+  fun `PATCH changes the value it names and leaves the other`() = withSetup {
+    val owner = newOwnerWebId()
+    val pod = newPodOwnedBy(owner)
+    val admin = adminAs()
+    admin.updatePod(pod, expectedOwner = owner, displayName = "Notes", description = "Where I keep notes.")
+
+    assertEquals(
+      OwnedPod(pod = pod, displayName = "Journal", owner = owner, description = "Where I keep notes."),
+      admin.updatePod(pod, expectedOwner = owner, displayName = "Journal", description = null).body,
+    )
+    assertEquals(
+      OwnedPod(pod = pod, displayName = "Journal", owner = owner, description = "Day by day."),
+      admin.updatePod(pod, expectedOwner = owner, displayName = null, description = "Day by day.").body,
+    )
+  }
+
+  @Test
+  fun `null and a blank string clear a value, and the metadata drops it`() {
+    val owner = newOwnerWebId()
+    val pod = newPodOwnedBy(owner)
+    assertEquals(200, patch(pod, """{"displayName":"Notes","description":"Where I keep notes."}""").statusCode)
+
+    val cleared = patch(pod, """{"displayName":null}""")
+    assertEquals(200, cleared.statusCode, "body=${cleared.responseBody}")
+    assertFalse(objectMapper.readTree(cleared.responseBody).has("displayName"), "cleared: ${cleared.responseBody}")
+    assertEquals("Where I keep notes.", cleared.field("description"))
+    assertNull(metadataOf(pod)["name"])
+
+    val blank = patch(pod, """{"description":"   "}""")
+    assertEquals(200, blank.statusCode, "body=${blank.responseBody}")
+    assertFalse(objectMapper.readTree(blank.responseBody).has("description"), "cleared: ${blank.responseBody}")
+    assertNull(metadataOf(pod)["description"])
+
+    // A cleared value is stored as an empty string, as a cleared name always was.
+    val stored = assertNotNull(podDao.fetchByName(pod))
+    assertEquals("", stored.displayName)
+    assertEquals("", stored.description)
+  }
+
+  @Test
+  fun `PATCH takes a body sent as plain JSON too`() {
+    val pod = newPodOwnedBy(newOwnerWebId())
+
+    val changed = patch(pod, """{"displayName":"Notes"}""", contentType = "application/json")
+
+    assertEquals(200, changed.statusCode, "body=${changed.responseBody}")
+    assertEquals("Notes", changed.field("displayName"))
+  }
+
+  @Test
+  fun `PATCH answers 404 for an unknown pod and 412 for an owner that does not own it`() = withSetup {
+    val owner = newOwnerWebId()
+    val pod = newPodOwnedBy(owner)
+    val admin = adminAs()
+
+    val unknown = admin.updatePod("pod-${randomId()}", expectedOwner = owner, displayName = "Notes", description = null)
+    assertEquals(404, unknown.status)
+    assertNull(unknown.body)
+    assertEquals(404, patch("pod-${randomId()}", """{"displayName":"Notes"}""").statusCode, "without an owner as well")
+
+    val notTheirs = admin.updatePod(pod, expectedOwner = newOwnerWebId(), displayName = "Notes", description = null)
+    assertEquals(412, notTheirs.status)
+    assertNull(notTheirs.body)
+    assertNull(assertNotNull(podDao.fetchByName(pod)).displayName, "a refused PATCH changes nothing")
+
+    // The URN twin names the same owner, as on DELETE.
+    val twin = WebIdUriDeriver.URN_EMAIL_PREFIX + owner.substringAfterLast('/')
+    assertEquals(200, admin.updatePod(pod, expectedOwner = twin, displayName = "Notes", description = null).status)
+    assertEquals(400, patch(pod, """{"displayName":"Notes"}""", owner = "not an iri").statusCode)
+  }
+
+  @Test
+  fun `an empty body, a member it does not take and a value over its limit are a 400`() {
+    val pod = newPodOwnedBy(newOwnerWebId())
+
+    assertEquals(400, patch(pod, "").statusCode)
+    assertEquals(400, patch(pod, "{}").statusCode)
+    assertEquals(400, patch(pod, "[]").statusCode)
+    assertEquals(400, patch(pod, "not json").statusCode)
+    assertEquals(400, patch(pod, """{"name":"Notes"}""").statusCode)
+    assertEquals(400, patch(pod, """{"displayName":"Notes","owner":"https://id.example/e/1"}""").statusCode)
+    assertEquals(400, patch(pod, """{"displayName":5}""").statusCode)
+    assertEquals(400, patch(pod, """{"displayName":"${"n".repeat(101)}"}""").statusCode)
+    assertEquals(400, patch(pod, """{"description":"${"d".repeat(1001)}"}""").statusCode)
+    val stored = assertNotNull(podDao.fetchByName(pod))
+    assertNull(stored.displayName, "no refused PATCH may have written: $stored")
+    assertNull(stored.description, "no refused PATCH may have written: $stored")
+
+    // The limit counts characters after trimming, a character outside the BMP as one.
+    assertEquals(200, patch(pod, """{"displayName":"  ${"\uD83D\uDCD3".repeat(100)}  "}""").statusCode)
+    assertEquals(200, patch(pod, """{"description":"${"d".repeat(1000)}"}""").statusCode)
+  }
+
+  @Test
+  fun `a creating PUT stores a name and a description, and one that finds the pod leaves them`() = withSetup {
+    val pod = newPodName()
+    val ownerWebId = URI(newOwnerWebId())
+    val admin = adminAs()
+
+    val created = admin.createPod(
+      pod,
+      ownerWebId,
+      managementClient = null,
+      managementClientName = null,
+      displayName = " Notes ",
+      description = "Where I keep notes.",
+    )
+    assertEquals(CreatePodResult.created, created.body)
+    val expected = OwnedPod(pod = pod, displayName = "Notes", owner = ownerWebId.toString(), description = "Where I keep notes.")
+    assertEquals(expected, admin.pod(pod).body)
+
+    val again = admin.createPod(pod, ownerWebId, managementClient = null, managementClientName = null, displayName = "Other", description = "  ")
+    assertEquals(CreatePodResult.alreadyExists, again.body)
+    assertEquals(expected, admin.pod(pod).body, "an existing pod keeps its name and description")
+
+    val byEmail = newPodName()
+    assertEquals(CreatePodResult.created, admin.createPod(byEmail, "owner-${randomId()}@test.com", "Journal", "  ").body)
+    val stored = assertNotNull(podDao.fetchByName(byEmail))
+    assertEquals("Journal", stored.displayName)
+    assertNull(stored.description, "a blank description at creation is none, not a cleared one")
+  }
+
+  @Test
+  fun `a creating PUT with a value over its limit is a 400 and creates nothing`() {
+    val pod = newPodName()
+    val owner = "owner-${randomId()}@test.com"
+
+    assertEquals(400, put(pod, """{"ownerEmail":"$owner","displayName":"${"n".repeat(101)}"}""").statusCode)
+    assertEquals(400, put(pod, """{"ownerEmail":"$owner","description":"${"d".repeat(1001)}"}""").statusCode)
+    assertNull(podDao.fetchByName(pod), "no pod may be created by a rejected request")
+  }
+
+  @Test
   fun `every lifecycle route requires an admin credential`() {
     val pod = sempodsTestFactory.newPod()
     val body = """{"ownerEmail":"x-${randomId()}@test.com"}"""
@@ -450,6 +623,8 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(401, get(pod.name, authorization = "Bearer sc_wrong").statusCode)
     assertEquals(401, list(listOf(pod.owner), authorization = null).statusCode)
     assertEquals(401, list(listOf(pod.owner), authorization = "Bearer sc_wrong").statusCode)
+    assertEquals(401, patch(pod.name, """{"displayName":"Notes"}""", authorization = null).statusCode)
+    assertEquals(401, patch(pod.name, """{"displayName":"Notes"}""", authorization = "Bearer sc_wrong").statusCode)
     assertEquals(401, delete(pod.name, authorization = null).statusCode)
     val wrong = delete(pod.name, authorization = "Bearer sc_wrong")
     assertEquals(401, wrong.statusCode)
@@ -459,6 +634,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     )
 
     assertTrue(podAccess.exists(pod.name), "an unauthorized DELETE must not have run")
+    assertNull(assertNotNull(podDao.fetchByName(pod.name)).displayName, "an unauthorized PATCH must not have run")
   }
 
   @Test
@@ -473,6 +649,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
       assertEquals(503, put(pod.name, body).statusCode)
       assertEquals(503, get(pod.name).statusCode)
       assertEquals(503, list(listOf(pod.owner)).statusCode)
+      assertEquals(503, patch(pod.name, """{"displayName":"Notes"}""").statusCode)
       assertEquals(503, delete(pod.name).statusCode)
     }
 

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.mockserver.matchers.Times
+import org.mockserver.model.HttpError
 import org.mockserver.model.HttpRequest
 import org.mockserver.model.HttpRequest.request
 import org.mockserver.model.HttpResponse.response
@@ -66,6 +68,58 @@ class SempodsControlPlaneClientHttpTest : MockPodTest() {
 
     assertEquals(CreatePodResult.created, answer.body)
     assertEquals("""{"ownerWebId":"$OWNER_WEB_ID"}""", body(sent("PUT")))
+  }
+
+  @Test
+  fun `createPod sends a name and a description where the caller gives them`() {
+    server
+      .`when`(request().withMethod("PUT"))
+      .respond(response().withStatusCode(201))
+
+    controlPlane.createPod(podName = "alice", ownerEmail = "alice@example.com", displayName = "Notes", description = null)
+    controlPlane.createPod(
+      podName = "bob",
+      ownerWebId = URI(OWNER_WEB_ID),
+      managementClient = "did:web:console.example",
+      managementClientName = "Owner Console",
+      displayName = null,
+      description = "Where I keep notes.",
+    )
+    controlPlane.createPod(
+      podName = "carol",
+      ownerWebId = URI(OWNER_WEB_ID),
+      managementClient = null,
+      managementClientName = null,
+      displayName = "Journal",
+      description = null,
+    )
+
+    assertEquals(
+      listOf(
+        """{"ownerEmail":"alice@example.com","displayName":"Notes"}""",
+        """{"ownerWebId":"$OWNER_WEB_ID","managementClient":"did:web:console.example","managementClientName":"Owner Console","description":"Where I keep notes."}""",
+        """{"ownerWebId":"$OWNER_WEB_ID","displayName":"Journal"}""",
+      ),
+      server.retrieveRecordedRequests(request().withMethod("PUT")).map { body(it) },
+    )
+  }
+
+  @Test
+  fun `createPod refuses a management client name without a management client and sends nothing`() {
+    server.`when`(request()).respond(response().withStatusCode(201))
+
+    assertThrows<IllegalArgumentException> {
+      controlPlane.createPod(
+        podName = "alice",
+        ownerWebId = URI(OWNER_WEB_ID),
+        managementClient = null,
+        managementClientName = "Owner Console",
+        displayName = "Notes",
+        description = null,
+      )
+    }
+
+    assertEquals(0, server.retrieveRecordedRequests(request()).size, "nothing left this client")
   }
 
   @Test
@@ -215,6 +269,116 @@ class SempodsControlPlaneClientHttpTest : MockPodTest() {
     }
 
     assertEquals(0, server.retrieveRecordedRequests(request()).size, "nothing left this client")
+  }
+
+  // ─── updatePod ────────────────────────────────────────────────────────────────
+
+  @Test
+  fun `updatePod PATCHes a merge patch for the expected owner and reads the pod it answers`() {
+    server
+      .`when`(request().withMethod("PATCH").withPath("/_system/admin/pods/alice"))
+      .respond(
+        response().withStatusCode(200).withContentType(MediaType.APPLICATION_JSON).withBody(
+          """{"pod":"alice","exists":true,"displayName":"Notes","owner":"$OWNER_WEB_ID","description":"Where I keep notes."}""",
+        ),
+      )
+    val owner = "https://id.example/e/a b?c&d"
+
+    val answer = controlPlane.updatePod("alice", expectedOwner = owner, displayName = "Notes", description = "Where I keep notes.")
+
+    assertEquals(200, answer.status)
+    assertEquals(
+      OwnedPod(pod = "alice", displayName = "Notes", owner = OWNER_WEB_ID, description = "Where I keep notes."),
+      answer.body,
+    )
+    val sent = sent("PATCH")
+    assertEquals("Bearer $ADMIN_SECRET", sent.getFirstHeader("Authorization"))
+    assertEquals("application/merge-patch+json", sent.getFirstHeader("Content-Type"))
+    assertEquals("application/json", sent.getFirstHeader("Accept"))
+    assertEquals(
+      listOf(owner),
+      sent.queryStringParameterList.filter { it.name.value == "owner" }.flatMap { it.values.map { value -> value.value } },
+      "decoded back to what was passed",
+    )
+    assertEquals("""{"displayName":"Notes","description":"Where I keep notes."}""", body(sent))
+  }
+
+  @Test
+  fun `updatePod sends a kept value as no member and a cleared one as null`() {
+    server
+      .`when`(request().withMethod("PATCH"))
+      .respond(
+        response().withStatusCode(200).withContentType(MediaType.APPLICATION_JSON)
+          .withBody("""{"pod":"alice","exists":true,"owner":"$OWNER_WEB_ID"}"""),
+      )
+
+    controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = "Notes", description = null)
+    controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = "", description = null)
+    controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = null, description = "  ")
+
+    assertEquals(
+      listOf("""{"displayName":"Notes"}""", """{"displayName":null}""", """{"description":null}"""),
+      server.retrieveRecordedRequests(request().withMethod("PATCH")).map { body(it) },
+    )
+  }
+
+  @Test
+  fun `updatePod answers 412 and 404 as answers`() {
+    listOf(412, 404).forEach { status ->
+      server.reset()
+      server
+        .`when`(request().withMethod("PATCH").withPath("/_system/admin/pods/alice"))
+        .respond(response().withStatusCode(status).withBody("""{"error":"refused"}"""))
+
+      val answer = controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = "Notes", description = null)
+
+      assertEquals(status, answer.status)
+      assertNull(answer.body, "a listed status outside 2xx answers with no body")
+    }
+  }
+
+  @Test
+  fun `updatePod throws a 400 with its status`() {
+    server
+      .`when`(request().withMethod("PATCH"))
+      .respond(response().withStatusCode(400).withBody("""{"error":"displayName must be at most 100 characters"}"""))
+
+    val refused = assertThrows<SempodsStatusException> {
+      controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = "n".repeat(101), description = null)
+    }
+    assertEquals(400, refused.status)
+  }
+
+  @Test
+  fun `updatePod refuses a blank owner and a patch that changes nothing, and sends nothing`() {
+    server.`when`(request()).respond(response().withStatusCode(200))
+
+    listOf("", " ").forEach { blank ->
+      assertThrows<IllegalArgumentException>("owner '$blank'") {
+        controlPlane.updatePod("alice", expectedOwner = blank, displayName = "Notes", description = null)
+      }
+    }
+    assertThrows<IllegalArgumentException> {
+      controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = null, description = null)
+    }
+
+    assertEquals(0, server.retrieveRecordedRequests(request()).size, "nothing left this client")
+  }
+
+  @Test
+  fun `updatePod is sent once more after a connection lost before any answer`() {
+    server.`when`(request().withMethod("PATCH"), Times.once()).error(HttpError.error().withDropConnection(true))
+    server
+      .`when`(request().withMethod("PATCH"))
+      .respond(
+        response().withStatusCode(200).withContentType(MediaType.APPLICATION_JSON)
+          .withBody("""{"pod":"alice","exists":true,"displayName":"Notes","owner":"$OWNER_WEB_ID"}"""),
+      )
+
+    val answer = controlPlane.updatePod("alice", expectedOwner = OWNER_WEB_ID, displayName = "Notes", description = null)
+
+    assertEquals("Notes", answer.body?.displayName)
+    assertEquals(2, server.retrieveRecordedRequests(request().withMethod("PATCH")).size)
   }
 
   // ─── podExists ────────────────────────────────────────────────────────────────

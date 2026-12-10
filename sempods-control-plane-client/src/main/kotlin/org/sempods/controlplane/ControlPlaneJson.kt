@@ -20,20 +20,56 @@ internal object ControlPlaneJson {
 
   private val mapper = JsonMapper.builder().build()
 
-  /** The body of `PUT {server}/_system/admin/pods/{pod}` naming the owner by email. */
-  fun podOwnerEmail(ownerEmail: String): String =
-    mapper.writeValueAsString(mapper.createObjectNode().put("ownerEmail", ownerEmail))
+  /**
+   * The body of `PUT {server}/_system/admin/pods/{pod}` naming the owner by email. A null
+   * [displayName] or [description] is left out.
+   */
+  fun podOwnerEmail(ownerEmail: String, displayName: String? = null, description: String? = null): String =
+    mapper.writeValueAsString(
+      mapper.createObjectNode().put("ownerEmail", ownerEmail).apply {
+        displayName?.let { put(DISPLAY_NAME, it) }
+        description?.let { put(DESCRIPTION, it) }
+      },
+    )
 
-  /** The body of `PUT {server}/_system/admin/pods/{pod}` naming the owner by WebID. */
-  fun podOwnerWebId(ownerWebId: URI, managementClient: String? = null, managementClientName: String? = null): String =
+  /** The body of `PUT {server}/_system/admin/pods/{pod}` naming the owner by WebID. Null members are left out. */
+  fun podOwnerWebId(
+    ownerWebId: URI,
+    managementClient: String? = null,
+    managementClientName: String? = null,
+    displayName: String? = null,
+    description: String? = null,
+  ): String =
     mapper.writeValueAsString(
       mapper.createObjectNode().put("ownerWebId", ownerWebId.toString()).apply {
         managementClient?.let { put("managementClient", it) }
         managementClientName?.let { put("managementClientName", it) }
+        displayName?.let { put(DISPLAY_NAME, it) }
+        description?.let { put(DESCRIPTION, it) }
       },
     )
 
-  /** The answer of `GET {server}/_system/admin/pods/{pod}`, with its `pod` and `owner`. */
+  /**
+   * The merge patch of `PATCH {server}/_system/admin/pods/{pod}`: a null value is left out, which
+   * keeps it; a blank one travels as an explicit `null`, which clears it; any other as it is.
+   */
+  fun podPatch(displayName: String?, description: String?): String =
+    mapper.writeValueAsString(
+      mapper.createObjectNode().apply {
+        patched(DISPLAY_NAME, displayName)
+        patched(DESCRIPTION, description)
+      },
+    )
+
+  private fun ObjectNode.patched(member: String, value: String?) {
+    when {
+      value == null -> Unit
+      value.isBlank() -> putNull(member)
+      else -> put(member, value)
+    }
+  }
+
+  /** The answer of `GET` or `PATCH {server}/_system/admin/pods/{pod}`, with its `pod` and `owner`. */
   fun hostedPod(json: String): OwnedPod = ownedPod(objectOf(json))
 
   /**
@@ -91,7 +127,16 @@ internal object ControlPlaneJson {
   }
 
   private fun ownedPod(pod: ObjectNode): OwnedPod =
-    OwnedPod(pod = text(pod, "pod"), displayName = optionalText(pod, "displayName"), owner = text(pod, "owner"))
+    OwnedPod(
+      pod = text(pod, "pod"),
+      displayName = optionalText(pod, DISPLAY_NAME),
+      owner = text(pod, "owner"),
+      description = optionalText(pod, DESCRIPTION),
+    )
+
+  private const val DISPLAY_NAME = "displayName"
+
+  private const val DESCRIPTION = "description"
 
   private const val PROVISIONED = "provisioned"
 

@@ -97,18 +97,19 @@ class PodOAuthMetadataEndpointHttpTest : SempodsIntegrationTest() {
     assertTrue((publicContexts as Number).toInt() > 0, "expected at least one public context, was $publicContexts")
 
     // R5: name is optional — only present if the pod has a configured display name.
-    // Test pods don't set one, so the field must be absent here.
+    // Test pods don't set one, so the field must be absent here, and so must a description.
     assertNull(body["name"], "name must be absent when no displayName is configured")
+    assertNull(body["description"], "description must be absent when the pod has none")
   }
 
   @Test
-  fun `protected-resource metadata exposes pod displayName when configured for R5`() {
+  fun `protected-resource metadata exposes pod displayName and description when configured for R5`() {
     // R5: a pod with a non-blank displayName has it surfaced as `name` in the PRM
     // body, so SDK consumers can render `PodConnection.displayName` without
     // falling back to the hostname.
     val pod = sempodsTestFactory.newPod()
     val display = "Alice Test-Pod ${TestUtil.randomId()}"
-    podDao.setDisplayName(checkNotNull(pod.id), display)
+    podDao.setDisplayNameAndDescription(checkNotNull(pod.id), displayName = display, description = "Where Alice keeps notes.")
 
     val response = httpClient.prepareGet(resourceMetadataUrlAppend(pod.name))
       .execute()
@@ -117,6 +118,7 @@ class PodOAuthMetadataEndpointHttpTest : SempodsIntegrationTest() {
     @Suppress("UNCHECKED_CAST")
     val body = objectMapper.readValue(response.responseBody, Map::class.java) as Map<String, Any?>
     assertEquals(display, body["name"], "name must reflect the configured displayName")
+    assertEquals("Where Alice keeps notes.", body["description"], "description must reflect the stored one")
   }
 
   @Test
