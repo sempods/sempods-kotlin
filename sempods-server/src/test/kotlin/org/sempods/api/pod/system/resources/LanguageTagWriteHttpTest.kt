@@ -16,9 +16,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * A literal whose language tag is not a well-formed BCP 47 tag answers `400` and is named, in every
+ * A literal whose language tag is not a well-formed BCP 47 tag answers `400` naming the tag, in every
  * write that adds statements: resource `PUT` and `PATCH`, slot `PUT` and `POST`. The rule is
- * [org.sempods.pods.ResourceBoundary.languageTagRejectionReason].
+ * [org.sempods.pods.ResourceBoundary.languageTagRejectionReason]. In a JSON-LD body the JSON-LD
+ * processor applies the same rule and names it in its own words.
  */
 class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
 
@@ -97,10 +98,10 @@ class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
     val before = get(resourceUrl(pod, subject, tasks), token).responseBody
 
     // The last would end its term in SPARQL text, which a SPARQL 1.1 Protocol store is written with.
-    listOf("en_US", "abcdefghi", "en-", "en) (0 <$subject> <$schemaName> \\\"x\\\"").forEach { tag ->
+    listOf("en_US", "abcdefghi", "en-", "en) (0 <$subject> <$schemaName> <urn:held>").forEach { tag ->
       additions(pod, subject, tasks, token, tag).forEach { (label, response) ->
         assertEquals(400, response.statusCode, "$label @$tag: ${response.responseBody}")
-        assertTrue(response.responseBody.contains("is not a well-formed BCP 47 language tag"), "$label names the rule: ${response.responseBody}")
+        assertTrue(response.responseBody.contains("'$tag'"), "$label names the tag: ${response.responseBody}")
       }
     }
     // The N-Quads parser takes any tag of letters, digits and hyphens.
