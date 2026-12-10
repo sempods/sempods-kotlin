@@ -612,6 +612,53 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `PUT JSON-LD that the JSON-LD processor would drop a part of returns 400 and names it`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/default")
+    val eventId = TestUtil.randomId()
+    val eventUri = sempodsTestFactory.eventUri(podName = pod.name, eventId = eventId)
+    val url = withContext("${SempodsModule.config.apiBaseUrl}${pod.name}/events/$eventId", writeContextUri.toString())
+    // The processor warns about each, and would store the name alone.
+    mapOf(
+      "a key in keyword form" to """"@foo": "bar"""",
+      "a datatype that is not an absolute IRI" to """"https://schema.org/startDate": {"@value": "2026", "@type": "year"}""",
+    ).forEach { (label, member) ->
+      val response = httpClient.preparePut(url)
+        .addHeader("Content-Type", "application/ld+json")
+        .addHeader("Authorization", "Bearer $token")
+        .setBody("""{"@id": "$eventUri", "https://schema.org/name": "Summer party", $member}""")
+        .execute()
+      assertEquals(400, response.statusCode, "$label: ${response.responseBody}")
+      assertTrue(response.responseBody.startsWith("invalid RDF request body: "), "$label names the processor's warning: ${response.responseBody}")
+    }
+    assertEquals(404, rdfAs(pod.name, bearer = token).resources().getModel(eventUri.toString()).status)
+  }
+
+  @Test
+  fun `PUT JSON-LD keeps a value its context makes a JSON literal as JSON data`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/default")
+    val eventUri = sempodsTestFactory.eventUri(podName = pod.name)
+    // `@language` here is a key of the JSON, not a language tag.
+    val putBody = """
+      {
+        "@context": {"payload": {"@id": "https://schema.org/additionalProperty", "@type": "@json"}},
+        "@id": "$eventUri",
+        "payload": {"@language": "en_US"}
+      }
+    """.trimIndent()
+
+    val put = podAs(pod.name, bearer = token).resources()
+      .put(eventUri.toString(), SempodsGraphFormat.JSON_LD, SempodsContent.of(putBody), SempodsWriteOptions.inContext(writeContextUri.toString()))
+    assertEquals(201, put.status)
+
+    val model = assertNotNull(rdfAs(pod.name, bearer = token).resources().getModel(eventUri.toString()).body)
+    val payload = model.single().`object` as Literal
+    assertEquals(RDF.JSON, payload.datatype)
+    assertTrue(payload.label.contains("en_US"), payload.label)
+  }
+
+  @Test
   fun `PUT N-Quads with an RDF 1_2 triple term as a value returns 400`() {
     val pod = sempodsTestFactory.newPod()
     val (writeContextUri, token) = createContextWithToken(pod, "apps/test-app/default")

@@ -2,10 +2,13 @@ package org.sempods.pods.store.impls.rdf4j
 
 import org.eclipse.rdf4j.common.transaction.IsolationLevels
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
+import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.query.Dataset
 import org.eclipse.rdf4j.query.GraphQueryResult
@@ -14,9 +17,11 @@ import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.TupleQueryResult
 import org.eclipse.rdf4j.query.impl.SimpleDataset
 import org.eclipse.rdf4j.query.parser.QueryParserUtil
+import org.eclipse.rdf4j.repository.DelegatingRepositoryConnection
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
+import org.eclipse.rdf4j.rio.helpers.NTriplesUtil
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.store.spi.CommitReceipt
@@ -29,9 +34,7 @@ import org.sempods.spec.PodRef
 /**
  * [PodGraphStore] of one pod over an RDF4J connection: a repository per pod, or one that holds many
  * pods. A subclass names the connection in [withConnection]. Each context is a graph of the
- * connection, under its own IRI. Statements are read with RDF4J's statement API, which keeps the
- * graph of each statement over a Sail. Over RDF4J's `SPARQLRepository` it loses that graph, which
- * [#561](https://github.com/sempods/sempods-kotlin/issues/561) closes.
+ * connection, under its own IRI.
  *
  * The pod's contexts are the graphs under `{pod}/_system/contexts/`
  * ([`SPS-CTX-004`](https://github.com/sempods/sempods-spec/blob/main/spec/core/contexts.md#SPS-CTX-004)),
@@ -47,11 +50,27 @@ import org.sempods.spec.PodRef
  * Each SPARQL read sends its dataset with the query, so `GRAPH <iri>` in the query reaches the pod's
  * contexts alone, and the connection's default graph is never read.
  *
+ * RDF4J's statement API does all of it, except over RDF4J's SPARQL 1.1 Protocol client: the
+ * connection of a `SPARQLRepository`, also behind a wrapper that names it as its delegate
+ * ([DelegatingRepositoryConnection]). There the store reads statements with SPARQL text that names
+ * its graphs, because the statement API sends a read's contexts as default graphs alone and loses
+ * the graph each statement is in, and reads the default graph alone when a read names no context.
+ * The check a commit makes is SPARQL text too, because the statement API asks the store once per
+ * statement. SPARQL text names no blank node, and an IRI or a language tag only where SPARQL's
+ * grammar writes it as it is, so a commit there cannot remove a statement stored before the server
+ * checked what it writes. RDF4J's client to an RDF4J Server, `HTTPRepository`, keeps each
+ * statement's graph and blank node, and the store uses its statement API.
+ *
  * A [commit] to a graph that is not the pod's context is refused before the store is asked.
- * Otherwise it is one `SNAPSHOT` transaction on the connection, so a reader sees it whole or not at
- * all. Inside it the store checks each statement of a delta against what it holds, which makes the
- * receipt net against the store. The contract holds where the repository keeps that isolation; a
- * repository that applies a transaction later, or on another replica, does not meet it.
+ * Otherwise it is one `SNAPSHOT` transaction on the connection. Inside it the store is asked which
+ * statements of a delta it holds, so the receipt is net against the store: over SPARQL text, one
+ * query per 500 statements. The change goes out when the transaction commits, over SPARQL 1.1
+ * Protocol as one update request. The contract holds where the store hides a request from its
+ * readers until it is applied whole, and reads what was last written to it. A store that applies a
+ * write later, or answers reads from a replica that lags, does not meet it. Over SPARQL 1.1
+ * Protocol the endpoint also answers with the statements written to it alone: RDF4J's client
+ * cannot ask it to leave out statements it infers, and a commit would take one of those for a
+ * statement it holds.
  */
 abstract class ConnectionGraphStore private constructor(
   /** `{pod}/`, or `null` where the connection holds this pod alone under contexts of any shape. */
@@ -86,20 +105,10 @@ abstract class ConnectionGraphStore private constructor(
     conn.contextIDs.use { ids -> ids.filterIsInstance<IRI>().ofPod() }
 
   override fun resource(subject: IRI, scope: GraphScope): Model =
-    inScope(scope, nothing = LinkedHashModel()) { conn, contexts ->
-      LinkedHashModel().also { model ->
-        conn.getStatements(subject, null, null, false, *contexts).use { it.forEach(model::add) }
-      }
-    }
+    inScope(scope, nothing = LinkedHashModel()) { conn, contexts -> conn.statements(subject, predicate = null, contexts) }
 
   override fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean =
-    inScope(scope, nothing = false) { conn, contexts ->
-      when (types) {
-        null -> conn.hasStatement(subject, null, null, false, *contexts)
-        // One read of the subject's types, so a commit between two checks cannot hide both.
-        else -> conn.getStatements(subject, RDF.TYPE, null, false, *contexts).use { held -> held.any { it.`object` in types } }
-      }
-    }
+    types?.isEmpty() != true && inScope(scope, nothing = false) { conn, contexts -> conn.holdsAny(subject, types, contexts) }
 
   override fun referencing(target: IRI, context: IRI): Set<IRI> =
     inScope(GraphScope.Contexts(listOf(context)), nothing = emptySet()) { conn, contexts ->
@@ -210,23 +219,143 @@ abstract class ConnectionGraphStore private constructor(
 
   /** Applies [change] inside [conn]'s open transaction and answers what it changed. */
   private fun apply(conn: RepositoryConnection, change: GraphChange): CommitReceipt = when (change) {
-    is GraphChange.Delta -> {
-      val removed = change.removed.filterTo(LinkedHashModel()) { conn.holds(it) }
-      val added = change.added.filterNotTo(LinkedHashModel()) { conn.holds(it) }
-      conn.remove(removed)
-      conn.add(added)
-      CommitReceipt(added = added, removed = removed)
+    is GraphChange.Delta -> conn.netOf(change).also { receipt ->
+      conn.remove(receipt.removed)
+      conn.add(receipt.added)
     }
     is GraphChange.DropContext -> {
-      val removed = LinkedHashModel()
-      conn.getStatements(null, null, null, false, change.context).use { it.forEach(removed::add) }
+      val removed = conn.statements(subject = null, predicate = null, arrayOf(change.context))
       conn.clear(change.context)
       CommitReceipt(added = LinkedHashModel(), removed = removed)
     }
   }
 
+  /**
+   * The statements of [subject] and [predicate] where they are given, in [contexts], or on the whole
+   * connection where there are none, each in its context.
+   */
+  private fun RepositoryConnection.statements(subject: Resource?, predicate: IRI?, contexts: Array<Resource>): Model {
+    if (!isSparqlClient()) {
+      return getStatements(subject, predicate, null, false, *contexts).use { it.toCollection(LinkedHashModel()) }
+    }
+    val query = "SELECT * WHERE { ${graphsOf(contexts)} GRAPH ?g { ${subject?.sparql() ?: "?s"} ${predicate?.sparql() ?: "?p"} ?o } }"
+    return explicitRows(query).use { rows ->
+      rows.mapTo(LinkedHashModel()) { row ->
+        values.createStatement(
+          subject ?: row.getValue("s") as Resource,
+          predicate ?: row.getValue("p") as IRI,
+          row.getValue("o"),
+          row.getValue("g") as Resource,
+        )
+      }
+    }
+  }
+
+  /**
+   * Whether [subject] has a statement in [contexts], or on the whole connection where there are
+   * none, and an `rdf:type` in [types] where they are given. One read that stops at the first match,
+   * so a commit between two checks cannot hide both of two types.
+   */
+  private fun RepositoryConnection.holdsAny(subject: Resource, types: Set<IRI>?, contexts: Array<Resource>): Boolean {
+    if (!isSparqlClient()) {
+      return if (types == null) {
+        hasStatement(subject, null, null, false, *contexts)
+      } else {
+        getStatements(subject, RDF.TYPE, null, false, *contexts).use { statements -> statements.any { it.`object` in types } }
+      }
+    }
+    val pattern = when (types) {
+      null -> "${subject.sparql()} ?p ?o"
+      else -> "VALUES ?t { ${types.joinToString(" ") { it.sparql() }} } ${subject.sparql()} ${RDF.TYPE.sparql()} ?t"
+    }
+    return explicitRows("SELECT ?g WHERE { ${graphsOf(contexts)} GRAPH ?g { $pattern } } LIMIT 1").use { it.hasNext() }
+  }
+
+  /**
+   * `VALUES` for the `?g` of a query's `GRAPH ?g`: [contexts], or every named graph where there are
+   * none, which RDF4J's SPARQL client would read as the default graph.
+   */
+  private fun graphsOf(contexts: Array<Resource>): String =
+    if (contexts.isEmpty()) "" else "VALUES ?g { ${contexts.joinToString(" ") { it.sparql() }} }"
+
+  /** What of [change] the store does not hold yet, and what it holds to remove. */
+  private fun RepositoryConnection.netOf(change: GraphChange.Delta): CommitReceipt {
+    if (!isSparqlClient()) {
+      return CommitReceipt(
+        added = change.added.filterNotTo(LinkedHashModel()) { holds(it) },
+        removed = change.removed.filterTo(LinkedHashModel()) { holds(it) },
+      )
+    }
+    val held = held(change.context, change.added + change.removed)
+    val removed = change.removed.filterTo(LinkedHashModel()) { it in held }
+    // A store that matches a literal by its value, as TDB2 does, may find a removal and an addition
+    // in the one statement it holds, and SPARQL does not say which statement it matched. So a literal
+    // it holds goes out anyway where the change removes another literal of its subject and
+    // predicate. The removal goes first, so the store ends with the value whatever it matched.
+    val added = change.added.filterNotTo(LinkedHashModel()) { it in held && !removed.removesLiteralBeside(it) }
+    return CommitReceipt(added = added, removed = removed)
+  }
+
   private fun RepositoryConnection.holds(st: Statement): Boolean =
     hasStatement(st.subject, st.predicate, st.`object`, false, st.context)
+
+  /**
+   * Which of [statements], all in [context], the store holds. Each answer names a statement by its
+   * position, so a store that holds a literal in another lexical form of the same value, and matches
+   * it, answers for the statement as the change wrote it.
+   */
+  private fun RepositoryConnection.held(context: IRI, statements: Collection<Statement>): Set<Statement> =
+    statements.chunked(HELD_PER_QUERY).flatMapTo(HashSet()) { chunk ->
+      val rows = chunk.withIndex().joinToString(" ") { (i, st) -> "($i ${st.subject.sparql()} ${st.predicate.sparql()} ${st.`object`.sparql()})" }
+      explicitRows("SELECT ?i WHERE { VALUES (?i ?s ?p ?o) { $rows } GRAPH ${context.sparql()} { ?s ?p ?o } }").use { result ->
+        result.map { row -> chunk[(row.getValue("i") as Literal).intValue()] }
+      }
+    }
+
+  /**
+   * The rows of [query], which names its graphs itself. It runs on the store's own dataset: a wrapper
+   * that reads within contexts, RDF4J's `ContextAwareConnection` say, would otherwise make them the
+   * default graph and leave no named graph to match. It asks for no inferred statements, which
+   * RDF4J's SPARQL client does not pass on.
+   */
+  private fun RepositoryConnection.explicitRows(query: String): TupleQueryResult =
+    prepareTupleQuery(QueryLanguage.SPARQL, query).apply {
+      dataset = SimpleDataset()
+      includeInferred = false
+    }.evaluate()
+
+  /** Whether [st] has a literal object, and this removes a literal of its subject and predicate. */
+  private fun Model.removesLiteralBeside(st: Statement): Boolean =
+    st.`object` is Literal && filter(st.subject, st.predicate, null, st.context).any { it.`object` is Literal }
+
+  /**
+   * This value in SPARQL text. A query names no blank node, and an IRI or a language tag only where
+   * SPARQL's grammar writes it as it is, so no value can end the term it is written in.
+   */
+  private fun Value.sparql(): String = when (this) {
+    is IRI -> {
+      require(fitsIriRef()) { "SPARQL text cannot write the IRI $this" }
+      "<${stringValue()}>"
+    }
+    is Literal -> {
+      require(datatype.fitsIriRef() && language.map(LANGUAGE_TAG::matches).orElse(true)) { "SPARQL text cannot write the literal $this" }
+      NTriplesUtil.toNTriplesString(this)
+    }
+    else -> throw IllegalArgumentException("a query cannot name $this, a value stored before the resource boundary")
+  }
+
+  /** Whether SPARQL's `IRIREF` holds this IRI as it is: without `<>"{}|^`\`, a space or a control character. */
+  private fun IRI.fitsIriRef(): Boolean = stringValue().none { it <= ' ' || it in NOT_IN_IRIREF }
+
+  /**
+   * Whether this is RDF4J's SPARQL 1.1 Protocol client, or a wrapper that names it as its delegate.
+   * Matched by name, so the server does not bring RDF4J's HTTP client to a deployment that never
+   * uses it.
+   */
+  private fun RepositoryConnection.isSparqlClient(): Boolean =
+    generateSequence(this) { (it as? DelegatingRepositoryConnection)?.delegate }.any { conn ->
+      generateSequence<Class<*>>(conn.javaClass) { it.superclass }.any { it.name == SPARQL_CLIENT }
+    }
 
   /**
    * Runs [read] on a connection with the contexts a statement read in [scope] names to RDF4J, none
@@ -279,5 +408,19 @@ abstract class ConnectionGraphStore private constructor(
   private companion object {
     /** Where a read that reaches no graph runs: never written, so a query answers as over an empty store. */
     val nothingAtAll: Repository by lazy { SailRepository(MemoryStore()).apply { init() } }
+
+    val values: SimpleValueFactory = SimpleValueFactory.getInstance()
+
+    /** Statements one query asks the store about, which bounds the size of the query. */
+    const val HELD_PER_QUERY = 500
+
+    /** RDF4J's SPARQL 1.1 Protocol client, the connection of a `SPARQLRepository`. */
+    const val SPARQL_CLIENT = "org.eclipse.rdf4j.repository.sparql.SPARQLConnection"
+
+    /** What SPARQL's `IRIREF` leaves out besides spaces and control characters. */
+    const val NOT_IN_IRIREF = "<>\"{}|^`\\"
+
+    /** SPARQL's `LANGTAG`, without its `@`. */
+    val LANGUAGE_TAG = Regex("[a-zA-Z]+(-[a-zA-Z0-9]+)*")
   }
 }

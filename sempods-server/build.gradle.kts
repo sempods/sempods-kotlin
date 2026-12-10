@@ -78,7 +78,7 @@ dependencies {
   implementation(libs.rdf4jSailMemory)
   implementation(libs.rdf4jCommonTransaction)
   implementation(libs.rdf4jCommonIo)
-  runtimeOnly(libs.rdf4jRioJsonld)
+  implementation(libs.rdf4jRioJsonld)
   runtimeOnly(libs.rdf4jRioNquads)
   runtimeOnly(libs.rdf4jSparqlJson)
 
@@ -136,6 +136,16 @@ dependencies {
   // The test store holding many pods hands its view's statements to RDF4J's evaluation itself.
   testImplementation(libs.rdf4jCommonIterator)
   testImplementation(libs.rdf4jCommonOrder)
+  // The graph store contract over a SPARQL 1.1 Protocol store: RDF4J's client against Fuseki and
+  // TDB2, both in the test JVM.
+  testImplementation(libs.rdf4jRepoSparql)
+  testImplementation(libs.jenaArq)
+  testImplementation(libs.jenaFusekiMain)
+  testImplementation(libs.jenaTdb2)
+  // RDF4J's RDFS inferencer, for the graph store over a Sail that infers statements.
+  testImplementation(libs.rdf4jSailInferencer)
+  // RDF4J's connection that reads within given contexts, wrapped around the SPARQL client.
+  testImplementation(libs.rdf4jRepoContextaware)
   testImplementation(libs.slf4jApi)
   // sempods-spec's find examples are YAML; `src/test/resources/spec/find/README.md` says where they come from.
   testImplementation(libs.jackson3Yaml)

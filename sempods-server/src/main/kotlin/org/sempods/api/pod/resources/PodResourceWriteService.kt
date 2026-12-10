@@ -18,9 +18,14 @@ import org.eclipse.rdf4j.model.BNode
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
+import org.eclipse.rdf4j.rio.ParserConfig
 import org.eclipse.rdf4j.rio.RDFFormat
+import org.eclipse.rdf4j.rio.RDFParseException
+import org.eclipse.rdf4j.rio.Rio
+import org.eclipse.rdf4j.rio.jsonld.JSONLDSettings
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.node.ObjectNode
+import java.io.StringReader
 import java.net.URI
 
 /**
@@ -224,7 +229,7 @@ class PodResourceWriteService @Inject constructor(
       ?: MediaType.APPLICATION_JSON
     return try {
       when (mediaType) {
-        "application/json", "application/ld+json" -> RdfWriterUtil.readJsonLd(body)
+        "application/json", "application/ld+json" -> readJsonLd(body)
         RDFFormat.NQUADS.defaultMIMEType -> RdfWriterUtil.readNQuads(body.byteInputStream())
         else -> throw WebApplicationException(
           Response.status(415).entity("unsupported content type '$mediaType'").type(MediaType.TEXT_PLAIN).build()
@@ -232,12 +237,22 @@ class PodResourceWriteService @Inject constructor(
       }
     } catch (e: WebApplicationException) {
       throw e
+    } catch (e: RDFParseException) {
+      // RDF4J's JSON-LD parser names the processor's complaint in the cause.
+      throw badRequest("invalid RDF request body: ${e.cause?.message ?: e.message}")
     } catch (_: Exception) {
-      throw WebApplicationException(
-        Response.status(400).entity("invalid RDF request body").type(MediaType.TEXT_PLAIN).build()
-      )
+      throw badRequest("invalid RDF request body")
     }
   }
+
+  /**
+   * [body] as JSON-LD, refused where the JSON-LD processor warns. There it would drop a value
+   * without a word, one in a language tag outside BCP 47 or with a datatype that is not an absolute
+   * IRI say, and the rest of the body would be stored without it. The processor reads the body's
+   * `@context`, so a value it coerces to `@json` stays JSON data.
+   */
+  private fun readJsonLd(body: String): Model =
+    Rio.parse(StringReader(body), RDFFormat.JSONLD, ParserConfig().set(JSONLDSettings.EXCEPTION_ON_WARNING, true))
 
   private fun validateReplacementModelOrThrow(
     model: Model,
@@ -279,12 +294,16 @@ class PodResourceWriteService @Inject constructor(
           .build()
       )
     }
-    // ResourceBoundary refuses the same IRIs as a 500; here they are the caller's 400. Subjects and
-    // contexts are compared with the request's own IRIs below, which already passed.
+    // ResourceBoundary refuses the same IRIs and language tags as a 500; here they are the caller's
+    // 400. Subjects and contexts are compared with the request's own IRIs below, which already passed.
     model.forEach { stmt ->
       rejectMalformedIri(stmt.predicate.stringValue())
       (stmt.`object` as? IRI)?.let { rejectMalformedIri(it.stringValue()) }
-      (stmt.`object` as? Literal)?.let { rejectMalformedIri(it.datatype.stringValue()) }
+      (stmt.`object` as? Literal)?.let { literal ->
+        rejectMalformedIri(literal.datatype.stringValue())
+        // The N-Quads parser takes any tag of letters, digits and hyphens.
+        literal.language.orElse(null)?.let(ResourceBoundary::languageTagRejectionReason)?.let { throw badRequest(it) }
+      }
     }
     // Before the foreign-subject check, so a nested subject is refused for the namespace too.
     subjects.forEach { rejectReservedSubject(credentials, it.stringValue()) }

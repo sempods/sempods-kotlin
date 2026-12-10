@@ -26,7 +26,8 @@ object ResourceBoundary {
    * Enforce the boundary on [model], the statements a write adds to [resourceIri]: every statement
    * must have [resourceIri] as subject and an IRI or a literal as object ([isStorableValue]), and
    * every IRI in it — subject, predicate, object, a literal's datatype, the context — must pass
-   * [IriSyntax]. An in-process write backstop, mirrored at the HTTP layer.
+   * [IriSyntax], and a literal's language tag [languageTagRejectionReason]. An in-process write
+   * backstop, mirrored at the HTTP layer.
    *
    * [PodFacade] passes what a write adds and nothing else, so a statement stored before a rule can
    * be removed, and a write beside it is not refused for it.
@@ -47,6 +48,9 @@ object ResourceBoundary {
           throw IllegalArgumentException("Model for resource '$resourceIri' contains an IRI a pod may not store: $reason")
         }
       }
+      (st.`object` as? Literal)?.language?.orElse(null)?.let(::languageTagRejectionReason)?.let { reason ->
+        throw IllegalArgumentException("Model for resource '$resourceIri' contains a literal a pod may not store: $reason")
+      }
     }
   }
 
@@ -55,6 +59,34 @@ object ResourceBoundary {
    * neither is an RDF 1.2 triple term, which an N-Quads body can carry.
    */
   internal fun isStorableValue(value: Value): Boolean = value is IRI || value is Literal
+
+  /**
+   * Why [tag] is not a language tag a pod stores, as a message naming it — or null when it is one.
+   * RDF asks for a well-formed BCP 47 tag. A pod takes RFC 5646's grammar for a tag or a private use
+   * tag, and leaves out the irregular tags BCP 47 keeps for compatibility, `en-GB-oed` and
+   * `i-klingon` say. The JSON-LD processor refuses those too, so a tag a pod holds reads back through
+   * JSON-LD, and a merge patch keeps it.
+   */
+  fun languageTagRejectionReason(tag: String): String? =
+    if (LANGUAGE_TAG.matches(tag)) null else "'$tag' is not a language tag a pod stores (RFC 5646 langtag or privateuse)"
+
+  /**
+   * RFC 5646 §2.1 `langtag / privateuse`, in either case. Its letters and digits are ASCII, which
+   * Kotlin's `IGNORE_CASE` is not: it takes `İ` for an `i`.
+   */
+  private val LANGUAGE_TAG = run {
+    val alpha = "[a-zA-Z]"
+    val alphanum = "[a-zA-Z0-9]"
+    Regex(
+      "(?:$alpha{2,3}(?:-$alpha{3}){0,3}|$alpha{4,8})" + // language, with up to three extended subtags
+        "(?:-$alpha{4})?" + // script
+        "(?:-(?:$alpha{2}|[0-9]{3}))?" + // region
+        "(?:-(?:$alphanum{5,8}|[0-9]$alphanum{3}))*" + // variants
+        "(?:-[0-9a-wyzA-WYZ](?:-$alphanum{2,8})+)*" + // extensions
+        "(?:-[xX](?:-$alphanum{1,8})+)?" + // private use
+        "|[xX](?:-$alphanum{1,8})+",
+    )
+  }
 
   private fun iris(st: Statement): List<IRI> = listOfNotNull(
     st.subject as? IRI,

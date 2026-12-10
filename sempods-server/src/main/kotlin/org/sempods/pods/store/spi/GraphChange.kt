@@ -74,6 +74,12 @@ sealed interface GraphChange {
  * its context. Net, so a statement the store already held is not in [added], and one it did not
  * hold is not in [removed]. Both are read-only.
  *
+ * A store that matches a literal by its value, as TDB2 does, and cannot say which statement it
+ * matched names each statement as the change wrote it. Its [added] may then name a literal it held
+ * already, beside the removal of another literal of that subject and predicate, or two spellings
+ * of one value that it holds as one. A commit that only spells a value another way counts as a
+ * change. `ConnectionGraphStore` over SPARQL text is such a store.
+ *
  * An empty receipt is a commit that changed nothing. The change sequence that names a commit
  * arrives with the pod's journal ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
  */

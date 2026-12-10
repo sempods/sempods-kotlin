@@ -27,7 +27,10 @@ import org.eclipse.rdf4j.query.TupleQueryResult
  */
 interface PodGraphStore {
 
-  /** The statements with [subject] as their subject in [scope]; empty when there are none. */
+  /**
+   * The statements with [subject] as their subject in [scope], each in its context; empty when there
+   * are none. A statement held in two contexts is there twice.
+   */
   fun resource(subject: IRI, scope: GraphScope): Model
 
   /**
@@ -54,9 +57,9 @@ interface PodGraphStore {
    * ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)), and every read that starts
    * after the commit returns sees its change.
    *
-   * A store that keeps literals by value, or that finds a statement of a [GraphChange.Delta]
-   * already there or already gone, answers with what it actually changed: the receipt is net
-   * against the store, whatever the delta said.
+   * A store that finds a statement of a [GraphChange.Delta] already there or already gone answers
+   * with what it actually changed: the receipt is net against the store, whatever the delta said.
+   * A store that matches literals by value counts only as far as [CommitReceipt] says.
    */
   fun commit(change: GraphChange): CommitReceipt
 }

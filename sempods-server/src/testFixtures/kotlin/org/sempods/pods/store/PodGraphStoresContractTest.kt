@@ -39,6 +39,7 @@ import kotlin.test.assertTrue
  * The suite checks what a store promises (`write-through.md` §"The write block"):
  *
  * - a commit changes its own context alone and answers with what it changed, net against the store;
+ * - a read names each statement's context;
  * - a reader sees the state before a commit or after it, never one in between (invariant R4);
  * - one pod's statements are not another's;
  * - [PodGraphStores.drop] leaves nothing of the pod.
@@ -95,6 +96,23 @@ abstract class PodGraphStoresContractTest {
   }
 
   @Test
+  fun `a read names each statement's context, and reads a statement held in two contexts twice`() {
+    val (pod, store) = newPod()
+    val subject = iri("event")
+    val main = context(pod, "main")
+    val other = context(pod, "other")
+    val both = statement(subject, name, "in both")
+    val otherOnly = statement(subject, description, "in other only")
+    store.commit(GraphChange.Delta(main, added = listOf(both), removed = emptyList()))
+    store.commit(GraphChange.Delta(other, added = listOf(both, otherOnly), removed = emptyList()))
+
+    val held = setOf(both.inContext(main), both.inContext(other), otherOnly.inContext(other))
+    assertEquals(held, store.resource(subject, GraphScope.Contexts(listOf(main, other))).toSet())
+    assertEquals(held, store.resource(subject, GraphScope.AllContexts).toSet())
+    assertEquals(setOf(both.inContext(main)), store.resource(subject, GraphScope.Contexts(listOf(main))).toSet())
+  }
+
+  @Test
   fun `a delta that changes nothing says so`() {
     val (pod, store) = newPod()
     val subject = iri("event")
@@ -121,6 +139,7 @@ abstract class PodGraphStoresContractTest {
     val receipt = store.commit(GraphChange.DropContext(main))
 
     assertEquals(setOf(statement(first, name, "1"), statement(second, name, "2")), receipt.removed.plain())
+    assertEquals(setOf(main), receipt.removed.contexts())
     assertTrue(receipt.added.isEmpty())
     assertTrue(store.resource(second, GraphScope.AllContexts).isEmpty())
     assertEquals(setOf(statement(first, description, "stays")), store.resource(first, GraphScope.AllContexts).plain())
@@ -255,6 +274,8 @@ abstract class PodGraphStoresContractTest {
 
   private fun statement(subject: Resource, predicate: IRI, literal: String): Statement =
     values.createStatement(subject, predicate, values.createLiteral(literal))
+
+  private fun Statement.inContext(context: IRI): Statement = values.createStatement(subject, predicate, `object`, context)
 
   /** The statements without their context, to compare with the ones a change was built from. */
   private fun Model.plain(): Set<Statement> = mapTo(HashSet()) { values.createStatement(it.subject, it.predicate, it.`object`) }
