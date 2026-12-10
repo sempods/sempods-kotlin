@@ -15,8 +15,6 @@ import org.eclipse.rdf4j.query.GraphQueryResult
 import org.eclipse.rdf4j.query.Query
 import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.TupleQueryResult
-import org.eclipse.rdf4j.query.algebra.evaluation.ValueExprEvaluationException
-import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtil
 import org.eclipse.rdf4j.query.impl.SimpleDataset
 import org.eclipse.rdf4j.query.parser.QueryParserUtil
 import org.eclipse.rdf4j.repository.DelegatingRepositoryConnection
@@ -111,8 +109,11 @@ abstract class ConnectionGraphStore private constructor(
 
   override fun exists(subject: IRI, types: Set<IRI>?, scope: GraphScope): Boolean =
     inScope(scope, nothing = false) { conn, contexts ->
-      // One read of the subject's types, so a commit between two checks cannot hide both.
-      conn.statements(subject, predicate = if (types == null) null else RDF.TYPE, contexts).any { types == null || it.`object` in types }
+      when (types) {
+        null -> conn.holdsAny(subject, contexts)
+        // One read of the subject's types, so a commit between two checks cannot hide both.
+        else -> conn.statements(subject, RDF.TYPE, contexts).any { it.`object` in types }
+      }
     }
 
   override fun referencing(target: IRI, context: IRI): Set<IRI> =
@@ -243,9 +244,7 @@ abstract class ConnectionGraphStore private constructor(
     if (!isSparqlClient()) {
       return getStatements(subject, predicate, null, false, *contexts).use { it.toCollection(LinkedHashModel()) }
     }
-    // Every named graph where there are no contexts, which RDF4J's SPARQL client reads as the default graph.
-    val graphs = if (contexts.isEmpty()) "" else "VALUES ?g { ${contexts.joinToString(" ") { it.sparql() }} }"
-    val query = "SELECT * WHERE { $graphs GRAPH ?g { ${subject?.sparql() ?: "?s"} ${predicate?.sparql() ?: "?p"} ?o } }"
+    val query = "SELECT * WHERE { ${graphsOf(contexts)} GRAPH ?g { ${subject?.sparql() ?: "?s"} ${predicate?.sparql() ?: "?p"} ?o } }"
     return explicitRows(query).use { rows ->
       rows.mapTo(LinkedHashModel()) { row ->
         values.createStatement(
@@ -258,6 +257,19 @@ abstract class ConnectionGraphStore private constructor(
     }
   }
 
+  /** Whether [subject] has a statement in [contexts], or on the whole connection where there are none. Reads one at most. */
+  private fun RepositoryConnection.holdsAny(subject: Resource, contexts: Array<Resource>): Boolean {
+    if (!isSparqlClient()) return hasStatement(subject, null, null, false, *contexts)
+    return explicitRows("SELECT ?g WHERE { ${graphsOf(contexts)} GRAPH ?g { ${subject.sparql()} ?p ?o } } LIMIT 1").use { it.hasNext() }
+  }
+
+  /**
+   * `VALUES` for the `?g` of a query's `GRAPH ?g`: [contexts], or every named graph where there are
+   * none, which RDF4J's SPARQL client would read as the default graph.
+   */
+  private fun graphsOf(contexts: Array<Resource>): String =
+    if (contexts.isEmpty()) "" else "VALUES ?g { ${contexts.joinToString(" ") { it.sparql() }} }"
+
   /** What of [change] the store does not hold yet, and what it holds to remove. */
   private fun RepositoryConnection.netOf(change: GraphChange.Delta): CommitReceipt {
     if (!isSparqlClient()) {
@@ -268,10 +280,11 @@ abstract class ConnectionGraphStore private constructor(
     }
     val held = held(change.context, change.added + change.removed)
     val removed = change.removed.filterTo(LinkedHashModel()) { it in held }
-    // A store that matches a literal by its value, as TDB2 does, finds a removal and an addition
-    // that write one value two ways in the one statement it holds. The removal goes first, so the
-    // addition goes too, or the value is gone.
-    val added = change.added.filterNotTo(LinkedHashModel()) { it in held && !removed.holdsAnotherFormOf(it) }
+    // A store that matches a literal by its value, as TDB2 does, may find a removal and an addition
+    // in the one statement it holds, and SPARQL does not say which statement it matched. So a literal
+    // it holds goes out anyway where the change removes another literal of its subject and
+    // predicate. The removal goes first, so the store ends with the value whatever it matched.
+    val added = change.added.filterNotTo(LinkedHashModel()) { it in held && !removed.removesLiteralBeside(it) }
     return CommitReceipt(added = added, removed = removed)
   }
 
@@ -303,18 +316,9 @@ abstract class ConnectionGraphStore private constructor(
       includeInferred = false
     }.evaluate()
 
-  /** Whether this holds [st] with a literal object equal in value to [st]'s. */
-  private fun Model.holdsAnotherFormOf(st: Statement): Boolean {
-    val value = st.`object` as? Literal ?: return false
-    return filter(st.subject, st.predicate, null, st.context).any { held ->
-      val other = held.`object`
-      other is Literal && try {
-        QueryEvaluationUtil.compareLiteralsEQ(other, value)
-      } catch (e: ValueExprEvaluationException) {
-        false
-      }
-    }
-  }
+  /** Whether [st] has a literal object, and this removes a literal of its subject and predicate. */
+  private fun Model.removesLiteralBeside(st: Statement): Boolean =
+    st.`object` is Literal && filter(st.subject, st.predicate, null, st.context).any { it.`object` is Literal }
 
   /**
    * This value in SPARQL text. A query names no blank node, and an IRI or a language tag only where

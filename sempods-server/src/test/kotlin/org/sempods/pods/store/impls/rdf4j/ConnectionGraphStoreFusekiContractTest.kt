@@ -86,20 +86,41 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     val pod = mintPod()
     val store = storeOf(pod)
     val context = mainContext(pod)
+    val scope = GraphScope.Contexts(listOf(context))
+    // TDB2 matches each to the `1` it holds; RDF4J cannot read the second as an integer at all.
+    listOf("01", " 1 ").forEachIndexed { i, lexical ->
+      val subject = iri("${pod.uri}/event$i")
+      fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
+      store.commit(GraphChange.Delta(context, added = listOf(count("1")), removed = emptyList()))
+
+      // What a resource write sends when the client spells the value it read back differently.
+      val receipt = store.commit(GraphChange.Delta(context, added = listOf(count(lexical)), removed = listOf(count("1"))))
+
+      assertEquals(setOf(count(lexical)), receipt.added.toSet(), "'$lexical'")
+      assertEquals(setOf(count("1")), receipt.removed.toSet(), "'$lexical'")
+      assertEquals(listOf(values.createLiteral("1", XSD.INTEGER)), store.resource(subject, scope).map { it.`object` }, "'$lexical'")
+    }
+  }
+
+  @Test
+  fun `a commit that removes a literal beside one the store holds apart keeps the one it holds`() {
+    val pod = mintPod()
+    val store = storeOf(pod)
+    val context = mainContext(pod)
+    val scope = GraphScope.Contexts(listOf(context))
     val subject = iri("${pod.uri}/event")
-    fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
-    store.commit(GraphChange.Delta(context, added = listOf(count("1")), removed = emptyList()))
+    // Equal in value, and two statements in TDB2.
+    val integer = values.createStatement(subject, name, values.createLiteral("1", XSD.INTEGER), context)
+    val decimal = values.createStatement(subject, name, values.createLiteral("1.0", XSD.DECIMAL), context)
+    store.commit(GraphChange.Delta(context, added = listOf(integer, decimal), removed = emptyList()))
+    assertEquals(2, store.resource(subject, scope).size)
 
-    // What a resource write sends when the client spells the value it read back differently: TDB2
-    // matches both to the one statement it holds.
-    val receipt = store.commit(GraphChange.Delta(context, added = listOf(count("01")), removed = listOf(count("1"))))
+    val receipt = store.commit(GraphChange.Delta(context, added = listOf(integer), removed = listOf(decimal)))
 
-    assertEquals(setOf(count("01")), receipt.added.toSet())
-    assertEquals(setOf(count("1")), receipt.removed.toSet())
-    assertEquals(
-      listOf(values.createLiteral("1", XSD.INTEGER)),
-      store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` },
-    )
+    assertEquals(setOf(decimal), receipt.removed.toSet())
+    // The exception CommitReceipt names: the store cannot say the integer was not what it matched.
+    assertEquals(setOf(integer), receipt.added.toSet())
+    assertEquals(setOf(integer), store.resource(subject, scope).toSet())
   }
 
   @Test
@@ -190,6 +211,32 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
    * SPARQL client sends to the store. A query goes when it is evaluated, which the graph store does
    * once per query it prepares.
    */
+  @Test
+  fun `exists asks the store for one statement of the subject`() {
+    val pod = mintPod()
+    val context = mainContext(pod)
+    val subject = iri("${pod.uri}/event")
+    storeOf(pod).commit(GraphChange.Delta(context, added = (0 until 50).map { values.createStatement(subject, name, literal("name $it"), context) }, removed = emptyList()))
+    val queries = mutableListOf<String>()
+    val store = storeOf(pod) { conn ->
+      Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java, DelegatingRepositoryConnection::class.java)) { _, method, args ->
+        if (method.name == "getDelegate") return@newProxyInstance conn
+        if (method.name == "prepareTupleQuery") queries += args[1] as String
+        try {
+          method.invoke(conn, *(args ?: emptyArray()))
+        } catch (e: InvocationTargetException) {
+          throw e.targetException
+        }
+      } as RepositoryConnection
+    }
+
+    assertTrue(store.exists(subject, types = null, GraphScope.Contexts(listOf(context))))
+    assertFalse(store.exists(iri("${pod.uri}/nothing"), types = null, GraphScope.Contexts(listOf(context))))
+
+    assertEquals(2, queries.size, queries.toString())
+    assertTrue(queries.all { it.trimEnd().endsWith("LIMIT 1") }, "each asks for one row: $queries")
+  }
+
   private fun counting(conn: RepositoryConnection, asked: AtomicInteger): RepositoryConnection =
     Proxy.newProxyInstance(
       javaClass.classLoader,

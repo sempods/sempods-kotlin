@@ -72,7 +72,6 @@ dependencies {
   implementation(libs.rdf4jModel)
   implementation(libs.rdf4jModelVocabulary)
   implementation(libs.rdf4jQueryalgebraModel)
-  implementation(libs.rdf4jQueryalgebraEvaluation)
   implementation(libs.rdf4jQueryresultioApi)
   implementation(libs.rdf4jRepoSail)
   implementation(libs.rdf4jSailApi)
@@ -133,6 +132,7 @@ dependencies {
   testImplementation(libs.jettyServer)
   testRuntimeOnly(libs.jerseyJettyHttp)
 
+  testImplementation(libs.rdf4jQueryalgebraEvaluation)
   // The test store holding many pods hands its view's statements to RDF4J's evaluation itself.
   testImplementation(libs.rdf4jCommonIterator)
   testImplementation(libs.rdf4jCommonOrder)
