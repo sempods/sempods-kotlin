@@ -31,6 +31,7 @@ import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.DELETE
 import jakarta.ws.rs.GET
 import jakarta.ws.rs.HeaderParam
+import jakarta.ws.rs.PATCH
 import jakarta.ws.rs.POST
 import jakarta.ws.rs.PUT
 import jakarta.ws.rs.Path
@@ -42,18 +43,22 @@ import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import java.net.URI
 import io.github.oshai.kotlinlogging.KotlinLogging
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.node.ObjectNode
 
 /**
- * Host-level pod lifecycle and app service-client provisioning over HTTP, authorized through
- * [AdminAuthorizer]. Its KDoc explains why pod-scoped permissions cannot express this authority.
+ * Host-level pod lifecycle, a pod's display name and description, and app service-client
+ * provisioning over HTTP, authorized through [AdminAuthorizer]. Its KDoc explains why pod-scoped
+ * permissions cannot express this authority.
  *
  * Routes (all gated by [requireAdminOrThrow], see [AdminAuthorizedEndpoint]):
  *
  * ```
  * GET    /_system/admin/pods?owner={webId}[&owner={webId}…]
- * PUT    /_system/admin/pods/{pod}                             {ownerEmail | ownerWebId}
+ * PUT    /_system/admin/pods/{pod}                             {ownerEmail | ownerWebId, displayName?, description?}
  * DELETE /_system/admin/pods/{pod}[?owner={webId}]
  * GET    /_system/admin/pods/{pod}
+ * PATCH  /_system/admin/pods/{pod}[?owner={webId}]              {displayName?, description?}
  * POST   /_system/admin/pods/{pod}/service-clients/{clientId}   {expectedRegistrationId?, expectedSecretId?}
  * ```
  *
@@ -106,7 +111,14 @@ class AdminPodsEndpoint @Inject internal constructor(
     }
 
     val pods = podDao.fetchByOwners(values.flatMap(webIdUriDeriver::derivableAliases).toSet())
-      .map { OwnedPod(pod = it.name, displayName = it.displayName?.takeIf(String::isNotBlank), owner = it.owner) }
+      .map {
+        OwnedPod(
+          pod = it.name,
+          displayName = it.displayName?.takeIf(String::isNotBlank),
+          owner = it.owner,
+          description = it.description?.takeIf(String::isNotBlank),
+        )
+      }
     return Response.ok(OwnedPodsResponse(pods = pods)).build()
   }
 
@@ -121,6 +133,10 @@ class AdminPodsEndpoint @Inject internal constructor(
    * Idempotent: an existing pod yields 200 `alreadyExists` and its stored owner is **not**
    * overwritten — this route creates pods, it does not transfer ownership. A fresh pod yields 201
    * `created`.
+   *
+   * `displayName` and `description` name and describe the fresh pod, as [updatePod] would. A blank
+   * one counts as absent; one over its limit is a 400 whether or not the pod exists. An existing pod
+   * keeps both as they are: this route creates pods, [updatePod] changes them.
    *
    * `managementClient` registers that `did:web` service on the fresh pod, holding the authority to
    * manage it for the owner. It is written before the pod's row, so a pod exists only with it
@@ -151,6 +167,7 @@ class AdminPodsEndpoint @Inject internal constructor(
     val adminClientId = requireAdminOrThrow(authorization)
     val request = parseBody(body, CreatePodRequest::class.java)
       ?: throw badRequest("missing JSON request body")
+    requireTextOrNull(JsonMappers.strict().readTree(checkNotNull(body)), DISPLAY_NAME, DESCRIPTION)
     val ownerWebId = ownerWebIdOf(request)
     // Every value sent is checked, a blank one included: read as absent, it would create the pod
     // without the service the caller asked for, and a corrected retry would find the pod there.
@@ -163,6 +180,8 @@ class AdminPodsEndpoint @Inject internal constructor(
       }
     }
     val managementClientName = request.managementClientName?.trim()?.takeIf { it.isNotEmpty() }
+    val displayName = request.displayName?.let { boundedText(it, DISPLAY_NAME, MAX_DISPLAY_NAME) }?.takeIf { it.isNotEmpty() }
+    val description = request.description?.let { boundedText(it, DESCRIPTION, MAX_DESCRIPTION) }?.takeIf { it.isNotEmpty() }
 
     return writeBlocks.run(pod) {
       if (sempodsFacade.existsPod(pod)) {
@@ -176,7 +195,8 @@ class AdminPodsEndpoint @Inject internal constructor(
 
       // The management client first, under the id the row will have; see the KDoc.
       val podId = ObjectId()
-      val hosted = PodDbo(id = podId, name = pod, owner = ownerWebId).toHostedPod(sempodsUriBuilder)
+      val hosted = PodDbo(id = podId, name = pod, owner = ownerWebId, displayName = displayName, description = description)
+        .toHostedPod(sempodsUriBuilder)
       managementClient?.let { clientId ->
         podServiceClientProvisioning.provisionManagement(
           pod = hosted,
@@ -203,6 +223,8 @@ class AdminPodsEndpoint @Inject internal constructor(
           owner = ownerWebId,
           id = podId,
           serviceClientEpoch = managementClient?.let { PodServiceClientProvisioning.MANAGEMENT_EPOCH },
+          displayName = displayName,
+          description = description,
         )
       } catch (e: Exception) {
         // Unique index on the pod name — a concurrent create won the race. The post-condition the
@@ -306,7 +328,7 @@ class AdminPodsEndpoint @Inject internal constructor(
     return values.single()
   }
 
-  /** 200 with `{pod, exists:true, owner}` if the pod exists, 404 otherwise. */
+  /** 200 with `{pod, exists:true, displayName?, description?, owner}` if the pod exists, 404 otherwise. */
   @GET
   @Path("{pod}")
   fun existsPod(
@@ -318,15 +340,116 @@ class AdminPodsEndpoint @Inject internal constructor(
 
     val stored = podDao.fetchByName(pod)
       ?: throw WebApplicationException(errorResponse(404, "unknown pod '$pod'"))
-    return Response.ok(
-      PodExistsResponse(
-        pod = pod,
-        exists = true,
-        displayName = stored.displayName?.takeIf(String::isNotBlank),
-        owner = stored.owner,
-      ),
-    ).build()
+    return Response.ok(existsResponse(stored)).build()
   }
+
+  /**
+   * Changes the pod's display name and description. The body is a JSON merge patch (RFC 7396) of
+   * `{displayName, description}`: a member given replaces the value, `null` or a blank string clears
+   * it, and a member left out stays as it is. At least one member is required, and any other is a
+   * 400. Values are trimmed; one longer than [MAX_DISPLAY_NAME] or [MAX_DESCRIPTION] characters is
+   * a 400. Answers 200 with the body of `GET` on the same address.
+   *
+   * `owner` is a precondition, as on [deletePod]: 412 where the pod has another owner, 404 where no
+   * pod has the name. Without `owner` an unknown pod is a 404 as well. The owner is checked in the
+   * update itself, so a pod that another process deletes and creates again for another owner in
+   * between is answered 412 and left alone. It runs in the pod's write block ([PodWriteBlocks]), as
+   * creating and deleting do.
+   *
+   * A cleared value is stored as `""`, which the metadata, like this route, reads as none.
+   */
+  @PATCH
+  @Path("{pod}")
+  @Consumes(MediaType.APPLICATION_JSON, MERGE_PATCH_JSON)
+  fun updatePod(
+    @HeaderParam("Authorization") authorization: String?,
+    @PathParam("pod") pod: String,
+    @QueryParam("owner") owners: List<String>?,
+    body: String?,
+  ): Response {
+
+    val adminClientId = requireAdminOrThrow(authorization)
+    val expectedOwner = expectedOwnerOf(owners)
+    val patch = podPatchOf(body)
+
+    return writeBlocks.run(pod) {
+      val updated = podDao.setDisplayNameAndDescription(
+        name = pod,
+        owners = expectedOwner?.let(webIdUriDeriver::derivableAliases),
+        displayName = patch.displayName,
+        description = patch.description,
+      ) ?: throw WebApplicationException(
+        // Nothing was changed. A pod holding the name now is one the expected owner does not own.
+        if (expectedOwner != null && podDao.fetchByName(pod) != null) {
+          errorResponse(412, "pod '$pod' is not owned by the expected owner")
+        } else {
+          errorResponse(404, "unknown pod '$pod'")
+        },
+      )
+
+      // The values stay out of the log: they are the owner's words.
+      logger.info { "Admin '$adminClientId' changed the display name or description of pod '$pod'" }
+      Response.ok(existsResponse(updated)).build()
+    }
+  }
+
+  /** The answer of `GET` on a pod's address, for [stored]. */
+  private fun existsResponse(stored: PodDbo) = PodExistsResponse(
+    pod = stored.name,
+    exists = true,
+    displayName = stored.displayName?.takeIf(String::isNotBlank),
+    owner = stored.owner,
+    description = stored.description?.takeIf(String::isNotBlank),
+  )
+
+  /**
+   * The merge patch of an [updatePod] body, each member as [PodDao.setDisplayNameAndDescription]
+   * takes it: null where it was left out, `""` where it clears, the trimmed value otherwise. Read
+   * as a tree, because a member left out and a member sent as `null` mean different things here.
+   */
+  private fun podPatchOf(body: String?): PodPatch {
+    val raw = body?.takeIf { it.isNotBlank() } ?: throw badRequest("missing JSON request body")
+    val root = try {
+      JsonMappers.strict().readTree(raw)
+    } catch (e: Exception) {
+      throw badRequest("invalid request body: ${e.message?.substringBefore('\n') ?: "could not parse"}")
+    }
+    if (root !is ObjectNode) throw badRequest("the request body must be a JSON object")
+    if (root.size() == 0) throw badRequest("at least one of $DISPLAY_NAME and $DESCRIPTION is required")
+    root.propertyNames().firstOrNull { it != DISPLAY_NAME && it != DESCRIPTION }?.let {
+      throw badRequest("unknown member '$it': only $DISPLAY_NAME and $DESCRIPTION can be changed")
+    }
+    requireTextOrNull(root, DISPLAY_NAME, DESCRIPTION)
+    return PodPatch(
+      displayName = patchedText(root, DISPLAY_NAME, MAX_DISPLAY_NAME),
+      description = patchedText(root, DESCRIPTION, MAX_DESCRIPTION),
+    )
+  }
+
+  private fun patchedText(root: ObjectNode, member: String, max: Int): String? {
+    val value = root.get(member) ?: return null
+    return if (value.isNull) "" else boundedText(value.stringValue(), member, max)
+  }
+
+  /**
+   * A 400 where one of [members] is neither a string nor `null`. A body mapped onto a type reads a
+   * number or a boolean as its text, and a pod would keep `"42"` as its name.
+   */
+  private fun requireTextOrNull(root: JsonNode, vararg members: String) {
+    members.forEach { member ->
+      val value = root.get(member) ?: return@forEach
+      if (!value.isNull && !value.isString) throw badRequest("$member must be a string or null")
+    }
+  }
+
+  /** [value] trimmed, and a 400 where that is longer than [max] characters. */
+  private fun boundedText(value: String, member: String, max: Int): String =
+    value.trim().also {
+      if (it.codePointCount(0, it.length) > max) throw badRequest("$member must be at most $max characters")
+    }
+
+  /** One [updatePod]: for each text, the value to store, or null to keep the stored one. */
+  private data class PodPatch(val displayName: String?, val description: String?)
 
   /**
    * The owner WebID a create request names. `ownerEmail` is derived and then dropped, never stored;
@@ -500,6 +623,18 @@ class AdminPodsEndpoint @Inject internal constructor(
     /** How many `owner` values one listing takes — more than one person's identities ever need. */
     private const val MAX_OWNERS = 20
 
+    /** How many characters a pod's display name may have, after trimming. */
+    private const val MAX_DISPLAY_NAME = 100
+
+    /** How many characters a pod's description may have, after trimming. */
+    private const val MAX_DESCRIPTION = 1000
+
+    private const val DISPLAY_NAME = "displayName"
+    private const val DESCRIPTION = "description"
+
+    /** RFC 7396's media type, which a `PATCH` may send as well as plain JSON. */
+    private const val MERGE_PATCH_JSON = "application/merge-patch+json"
+
     /** Keeps the clientId a single, traversal-safe path segment. */
     private val CLIENT_ID_PATTERN = Regex("[A-Za-z0-9._-]+")
 
@@ -542,6 +677,16 @@ data class CreatePodRequest(
 
   /** What the owner sees that service called; the identifier where absent. */
   val managementClientName: String? = null,
+
+  /**
+   * The new pod's display name, published as `name` in its protected-resource metadata. Optional;
+   * trimmed, a blank one counts as absent, and more than 100 characters is a 400. Ignored where the
+   * pod exists already: `PATCH` changes it.
+   */
+  val displayName: String? = null,
+
+  /** The new pod's description, published as `description`. As [displayName], up to 1000 characters. */
+  val description: String? = null,
 )
 
 /** Response of `PUT /_system/admin/pods/{pod}`: `result` is `created` or `alreadyExists`. */
@@ -568,12 +713,19 @@ data class OwnedPod(
    * it. Always the stored `https` form, also when the request named its `urn:sempods:e:` twin.
    */
   val owner: String,
+
+  /**
+   * What the pod is for, as its RFC 9728 metadata publishes it under `description`. Omitted when it
+   * has none or it was cleared. Last, as it came last.
+   */
+  @field:[JsonProperty JsonInclude(JsonInclude.Include.NON_NULL)]
+  val description: String? = null,
 )
 
 /**
- * Response of `GET /_system/admin/pods/{pod}` (404 when the pod is unknown): an [OwnedPod] with
- * `exists`, so one client type reads both this and [OwnedPodsResponse]. [owner] is the one the
- * creating `PUT` named; a later `PUT` never changes it.
+ * Response of `GET /_system/admin/pods/{pod}` (404 when the pod is unknown), and of a `PATCH` on the
+ * same address: an [OwnedPod] with `exists`, so one client type reads both this and
+ * [OwnedPodsResponse]. [owner] is the one the creating `PUT` named; a later `PUT` never changes it.
  */
 data class PodExistsResponse(
   val pod: String,
@@ -584,6 +736,10 @@ data class PodExistsResponse(
   val displayName: String? = null,
 
   val owner: String,
+
+  /** As [OwnedPod.description]. */
+  @field:[JsonProperty JsonInclude(JsonInclude.Include.NON_NULL)]
+  val description: String? = null,
 )
 
 /** Body of `POST /_system/admin/pods/{pod}/service-clients/{clientId}`. */

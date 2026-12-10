@@ -21,6 +21,35 @@ class ControlPlaneJsonTest {
   }
 
   @Test
+  fun `a pod is created with the name and description the caller gives, and without the ones it does not`() {
+    assertEquals(
+      """{"ownerEmail":"alice@example.com","displayName":"Notes","description":"Where I keep notes."}""",
+      ControlPlaneJson.podOwnerEmail("alice@example.com", displayName = "Notes", description = "Where I keep notes."),
+    )
+    assertEquals(
+      """{"ownerWebId":"https://id.example/e/abc","description":"Where I keep notes."}""",
+      ControlPlaneJson.podOwnerWebId(URI("https://id.example/e/abc"), description = "Where I keep notes."),
+    )
+  }
+
+  @Test
+  fun `a patch leaves out what it keeps, sends null for what it clears and the value for what it sets`() {
+    assertEquals("""{"displayName":"Notes"}""", ControlPlaneJson.podPatch("Notes", null))
+    assertEquals("""{"displayName":null,"description":"Where I keep notes."}""", ControlPlaneJson.podPatch(" ", "Where I keep notes."))
+    assertEquals("""{"description":null}""", ControlPlaneJson.podPatch(null, ""))
+  }
+
+  @Test
+  fun `a pod is read with its description where it has one`() {
+    val pod = ControlPlaneJson.hostedPod(
+      """{"pod":"alice","exists":true,"displayName":"Notes","owner":"https://id.example/e/abc","description":"Where I keep notes."}""",
+    )
+
+    assertEquals(OwnedPod(pod = "alice", displayName = "Notes", owner = "https://id.example/e/abc", description = "Where I keep notes."), pod)
+    assertNull(ControlPlaneJson.hostedPod("""{"pod":"alice","owner":"https://id.example/e/abc","description":1}""").description)
+  }
+
+  @Test
   fun `a pod is read with its owner`() {
     val pod = ControlPlaneJson.hostedPod("""{"pod":"alice","exists":true,"owner":"https://id.example/e/abc","extra":1}""")
 
@@ -140,7 +169,7 @@ class ControlPlaneJsonTest {
       """
       {
         "pods": [
-          {"pod": "alice", "displayName": "Alice", "owner": "https://id.example/e/1", "extra": 1},
+          {"pod": "alice", "displayName": "Alice", "owner": "https://id.example/e/1", "description": "Notes", "extra": 1},
           {"pod": "notes", "owner": "https://id.example/e/2"}
         ]
       }
@@ -149,7 +178,7 @@ class ControlPlaneJsonTest {
 
     assertEquals(
       listOf(
-        OwnedPod(pod = "alice", displayName = "Alice", owner = "https://id.example/e/1"),
+        OwnedPod(pod = "alice", displayName = "Alice", owner = "https://id.example/e/1", description = "Notes"),
         OwnedPod(pod = "notes", displayName = null, owner = "https://id.example/e/2"),
       ),
       pods,

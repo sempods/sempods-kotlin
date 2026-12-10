@@ -217,7 +217,8 @@ Protected-resource metadata (RFC 9728 + sempods extensions):
   "bearer_methods_supported": ["header"],
   "scopes_supported": ["public-read", "offline_access"],
   "public_contexts": 2,
-  "name": "<optional pod display name>"
+  "name": "<optional pod display name>",
+  "description": "<optional pod description>"
 }
 ```
 
@@ -228,7 +229,7 @@ Notes:
 - `public_contexts` is a **count**, never the URI list — pods do not
   leak topology to advertise the existence of public-read content.
 - `name` is `PodDbo.displayName` when set; SDKs surface it as
-  `PodConnection.displayName`.
+  `PodConnection.displayName`. `description` is `PodDbo.description` when set.
 - `scopes_supported` is the whole of what a client may put in `scope`. It
   is short because per-context permissions are grants — agreed in the
   consent dialog and resolved per request, never asked for through

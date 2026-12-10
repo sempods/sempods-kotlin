@@ -2,8 +2,8 @@
 
 [Control-plane client](../../sempods-control-plane-client/README.md) · [Service access](auth/service-clients.md)
 
-This is a **deployment-specific hosting API**. A host operator can create a pod for its owner, and
-a service credential and a private app context for a hosted pod. An application connecting to an
+This is a **deployment-specific hosting API**. A host operator can create a pod for its owner, name
+and describe it, and set up a service credential and a private app context for a hosted pod. An application connecting to an
 arbitrary pod uses [service registration and consent](auth/service-clients.md#registration-and-consent).
 
 ## Address and authority
@@ -37,6 +37,9 @@ Only an email-based WebID `{idBaseUrl}/e/<sha256>` can own a pod, so a person wh
 no email cannot own one yet. [`CreatePodRequest`](../src/main/kotlin/org/sempods/api/system/admin/pods/AdminPodsEndpoint.kt)
 lists what is refused with a `400`.
 
+Optional `displayName` and `description` name and describe the new pod, within the limits of
+[naming a pod](#naming-and-describing-a-pod). A blank one counts as absent.
+
 An optional `managementClient`, a `did:web` identifier, registers that service on the new pod
 holding the [authority to manage it](auth/service-clients.md#managing-a-pod-as-a-service) for the
 owner, with no consent screen; `managementClientName` is what the owner sees it called. A value that
@@ -49,7 +52,7 @@ The management service is written before the pod, so a pod exists only with it. 
 fails before the pod is written leaves none, and a retry starts afresh. A call whose answer is
 lost may have created the pod: its retry answers `alreadyExists`, and the pod has the service if
 the first call wrote the pod. A repeated `PUT` answers `alreadyExists` and keeps
-the stored owner. It sets up no management service either. `GET` on the same address
+the stored owner, name and description. It sets up no management service either. `GET` on the same address
 answers the pod as [listing an owner's pods](#listing-an-owners-pods) does, plus `exists`, so a
 caller can confirm the owner before it records the pod for a person.
 
@@ -107,6 +110,39 @@ showing pods at the next sign-in.
 The [control-plane client](../../sempods-control-plane-client/README.md) calls it as
 `podsOwnedBy`. How many identities one call takes, and the response fields, are on the
 [endpoint](../src/main/kotlin/org/sempods/api/system/admin/pods/AdminPodsEndpoint.kt).
+
+## Naming and describing a pod
+
+A pod's display name and description belong to the host's registry of pods. No pod grant governs
+them, and the host changes them. Its
+[protected-resource metadata](auth/operations.md#protected-resource-metadata-rfc-9728) publishes them as `name`
+and `description`.
+
+`PATCH {hostUrl}/_system/admin/pods/{podName}` changes them. The body is a JSON merge patch
+(RFC 7396), sent as `application/merge-patch+json` or `application/json`:
+
+```
+PATCH https://pods.example/_system/admin/pods/alice?owner=https://id.sempods.org/e/<hash>
+
+{"displayName": "Notes", "description": null}
+```
+
+A member given replaces the value, `null` or a blank string clears it, and a member left out stays
+as it is. Values are trimmed; a display name takes at most 100 characters and a description 1000.
+The answer is the pod as `GET` on the same address answers it.
+
+A caller changing them for an owner names the owner it checked, as a delete does:
+
+| Case | Answer |
+|---|---|
+| The pod is stored under that owner, or its `urn:sempods:e:` twin | `200`, changed |
+| The pod has another owner | `412`, nothing changed |
+| There is no pod of that name | `404` |
+| No member, another member, a value that is neither a string nor `null`, or one over its limit | `400`, nothing changed |
+
+Without `owner` the change does not depend on the owner, and an unknown pod is a `404` as well. The
+[control-plane client](../../sempods-control-plane-client/README.md) calls it as
+`updatePod(podName, expectedOwner, displayName, description)`.
 
 ## Deleting a pod
 

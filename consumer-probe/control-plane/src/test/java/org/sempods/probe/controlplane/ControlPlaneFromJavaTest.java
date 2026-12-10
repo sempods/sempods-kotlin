@@ -162,6 +162,36 @@ class ControlPlaneFromJavaTest {
   }
 
   @Test
+  void namesAPodWhenItCreatesIt() throws IOException {
+    URI ownerWebId = URI.create("https://id.example/e/" + "0".repeat(64));
+
+    // doc-example:start create-with-name
+    SempodsResponse<CreatePodResult> created =
+        admin.createPod("alice", ownerWebId, "did:web:console.example", "Owner Console", "Notes", null);
+    // doc-example:end create-with-name
+
+    assertEquals(CreatePodResult.created, created.getBody());
+    assertTrue(bodies.get(0).contains("\"displayName\":\"Notes\""), bodies.get(0));
+    assertFalse(bodies.get(0).contains("description"), bodies.get(0));
+  }
+
+  @Test
+  void namesAndDescribesAPodForItsOwner() throws IOException {
+    status = 200;
+    body = "{\"pod\":\"alice\",\"exists\":true,\"displayName\":\"Notes\",\"owner\":\"https://id.example/e/1\"}";
+    String checkedOwner = "https://id.example/e/1";
+
+    // doc-example:start update-for-owner
+    SempodsResponse<OwnedPod> updated = admin.updatePod("alice", checkedOwner, "Notes", "");
+    OwnedPod pod = updated.getBody();
+    // doc-example:end update-for-owner
+
+    assertEquals(new OwnedPod("alice", "Notes", "https://id.example/e/1", null), pod);
+    assertEquals("PATCH /_system/admin/pods/alice?owner=https%3A%2F%2Fid.example%2Fe%2F1", paths.get(0));
+    assertEquals("{\"displayName\":\"Notes\",\"description\":null}", bodies.get(0));
+  }
+
+  @Test
   void readsExistenceOffTheStatus() throws IOException {
     status = 404;
 

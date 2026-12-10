@@ -8,4 +8,5 @@ internal object PodDboFields {
   const val lastModifiedAt = "lastModifiedAt"
   const val resourceRowCount = "resourceRowCount"
   const val serviceClientEpoch = "serviceClientEpoch"
+  const val description = "description"
 }

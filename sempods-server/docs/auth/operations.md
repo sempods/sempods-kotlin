@@ -92,8 +92,9 @@ used by generic discovery. [MCP discovery](../../../docs/mcp/endpoint.md#oauth-d
 lists all routes.
 
 Protected-resource metadata includes `resource`, `authorization_servers`, `bearer_methods_supported`
-and `scopes_supported`. Two extensions follow: the count `public_contexts`, always present, and a
-human-readable `name` when the pod has one. The count exposes no context IRIs. Authorization-server
+and `scopes_supported`. Extensions follow: the count `public_contexts`, always present, and a
+human-readable `name` and `description` where the pod has them, which the host
+[sets](../host-provisioning.md#naming-and-describing-a-pod). The count exposes no context IRIs. Authorization-server
 metadata advertises the same scope list; its issuer is the pod base URL. It also advertises
 `sempods_service_consent_endpoint` for service consent.
 
