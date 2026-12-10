@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import com.mongodb.client.MongoDatabase
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.SempodsIntegrationTest
+import org.sempods.SempodsUriBuilder
 import org.bson.Document
 import org.bson.types.ObjectId
 import org.junit.jupiter.api.BeforeEach
@@ -37,6 +38,9 @@ class PodDaoTest : SempodsIntegrationTest() {
   @Inject
   private lateinit var webIdUriDeriver: WebIdUriDeriver
 
+  @Inject
+  private lateinit var uriBuilder: SempodsUriBuilder
+
   private lateinit var podDao: PodDao
 
   /**
@@ -57,7 +61,7 @@ class PodDaoTest : SempodsIntegrationTest() {
   @Test
   fun `a stored row reads back field for field`() {
     val alice = podDao.insert(name = "alice", owner = owner)
-    podDao.setDisplayNameAndDescription(assertNotNull(alice.id), displayName = "Alice's pod", description = "Notes and lists")
+    podDao.setDisplayNameAndDescription("alice", displayName = "Alice's pod", description = "Notes and lists")
     podDao.updateLastModifiedAt("alice", LAST_MODIFIED)
     podDao.insert(name = "bobby", owner = owner)
 
@@ -191,7 +195,7 @@ class PodDaoTest : SempodsIntegrationTest() {
     val id = legacyRow(name = "alice")
 
     podDao.setOwner(id, otherOwner)
-    podDao.setDisplayNameAndDescription(id, displayName = "Alice's pod")
+    podDao.setDisplayNameAndDescription("alice", displayName = "Alice's pod")
     podDao.updateLastModifiedAt("alice", LAST_MODIFIED.plusSeconds(60))
 
     val read = assertNotNull(podDao.fetchByName("alice"))
@@ -203,7 +207,7 @@ class PodDaoTest : SempodsIntegrationTest() {
 
     // Clearing is a written empty string, not a removed field — the state the metadata endpoint
     // renders as "no label" without falling back to the one it had before.
-    podDao.setDisplayNameAndDescription(id, displayName = "")
+    podDao.setDisplayNameAndDescription("alice", displayName = "")
     assertEquals("", assertNotNull(podDao.fetchByName("alice")).displayName)
   }
 
@@ -211,18 +215,43 @@ class PodDaoTest : SempodsIntegrationTest() {
   fun `the display name and the description are set together or alone, and the row comes back`() {
     val id = legacyRow(name = "alice")
 
-    val both = assertNotNull(podDao.setDisplayNameAndDescription(id, displayName = "Alice's pod", description = "Notes"))
+    val both = assertNotNull(podDao.setDisplayNameAndDescription("alice", displayName = "Alice's pod", description = "Notes"))
     assertEquals("Alice's pod" to "Notes", both.displayName to both.description)
 
     // A null argument keeps what is stored.
-    val renamed = assertNotNull(podDao.setDisplayNameAndDescription(id, displayName = "Journal"))
+    val renamed = assertNotNull(podDao.setDisplayNameAndDescription("alice", displayName = "Journal"))
     assertEquals("Journal" to "Notes", renamed.displayName to renamed.description)
-    val cleared = assertNotNull(podDao.setDisplayNameAndDescription(id, description = ""))
+    val cleared = assertNotNull(podDao.setDisplayNameAndDescription("alice", description = ""))
     assertEquals("Journal" to "", cleared.displayName to cleared.description)
     assertEquals(cleared, podDao.fetchById(id), "the answer is the row as stored")
 
-    assertNull(podDao.setDisplayNameAndDescription(ObjectId(), displayName = "Nobody's"), "no row, nothing set")
-    assertFailsWith<IllegalArgumentException> { podDao.setDisplayNameAndDescription(id) }
+    assertNull(podDao.setDisplayNameAndDescription("nobody", displayName = "Nobody's"), "no row, nothing set")
+    assertFailsWith<IllegalArgumentException> { podDao.setDisplayNameAndDescription("alice") }
+  }
+
+  @Test
+  fun `the texts are set only while the stored owner is one of those named`() {
+    legacyRow(name = "alice")
+
+    assertNull(podDao.setDisplayNameAndDescription("alice", owners = listOf(otherOwner), displayName = "Bob's"))
+    assertNull(assertNotNull(podDao.fetchByName("alice")).displayName, "another owner's update sets nothing")
+
+    val set = assertNotNull(podDao.setDisplayNameAndDescription("alice", owners = listOf(otherOwner, owner), displayName = "Alice's pod"))
+    assertEquals("Alice's pod", set.displayName)
+  }
+
+  @Test
+  fun `a cleared display name reaches the pod's ref as none`() {
+    podDao.insert(name = "alice", owner = owner)
+    podDao.setDisplayNameAndDescription("alice", displayName = "")
+
+    // Stored as `""`, and handed to the seams as no label, as the metadata publishes none.
+    val row = assertNotNull(podDao.fetchByName("alice"))
+    assertEquals("", row.displayName)
+    assertNull(row.toRef(uriBuilder).displayName)
+
+    podDao.setDisplayNameAndDescription("alice", displayName = "Alice's pod")
+    assertEquals("Alice's pod", assertNotNull(podDao.fetchByName("alice")).toRef(uriBuilder).displayName)
   }
 
   @Test

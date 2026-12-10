@@ -91,9 +91,10 @@ internal fun PodDbo.podId(): PodId = checkNotNull(id).toPodId()
 internal fun PodDbo.toHostedPod(uriBuilder: SempodsUriBuilder): HostedPod =
   HostedPod(ref = toRef(uriBuilder), id = podId())
 
+/** A cleared [PodDbo.displayName], stored as `""`, is none here, as in the pod's metadata. */
 internal fun PodDbo.toRef(uriBuilder: SempodsUriBuilder): PodRef = PodRef(
   uri = uriBuilder.buildPodUri(name),
   name = name,
   owner = owner,
-  displayName = displayName,
+  displayName = displayName?.takeIf(String::isNotBlank),
 )

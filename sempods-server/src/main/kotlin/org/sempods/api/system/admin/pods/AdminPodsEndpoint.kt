@@ -43,6 +43,7 @@ import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import java.net.URI
 import io.github.oshai.kotlinlogging.KotlinLogging
+import tools.jackson.databind.JsonNode
 import tools.jackson.databind.node.ObjectNode
 
 /**
@@ -166,6 +167,7 @@ class AdminPodsEndpoint @Inject internal constructor(
     val adminClientId = requireAdminOrThrow(authorization)
     val request = parseBody(body, CreatePodRequest::class.java)
       ?: throw badRequest("missing JSON request body")
+    requireTextOrNull(JsonMappers.strict().readTree(checkNotNull(body)), DISPLAY_NAME, DESCRIPTION)
     val ownerWebId = ownerWebIdOf(request)
     // Every value sent is checked, a blank one included: read as absent, it would create the pod
     // without the service the caller asked for, and a corrected retry would find the pod there.
@@ -349,9 +351,10 @@ class AdminPodsEndpoint @Inject internal constructor(
    * a 400. Answers 200 with the body of `GET` on the same address.
    *
    * `owner` is a precondition, as on [deletePod]: 412 where the pod has another owner, 404 where no
-   * pod has the name. Without `owner` an unknown pod is a 404 as well. The check and the write run
-   * in the pod's write block ([PodWriteBlocks]), so no create or delete of the name runs between
-   * them in this process, and the write addresses the row checked by its id.
+   * pod has the name. Without `owner` an unknown pod is a 404 as well. The owner is checked in the
+   * update itself, so a pod that another process deletes and creates again for another owner in
+   * between is answered 412 and left alone. It runs in the pod's write block ([PodWriteBlocks]), as
+   * creating and deleting do.
    *
    * A cleared value is stored as `""`, which the metadata, like this route, reads as none.
    */
@@ -370,18 +373,19 @@ class AdminPodsEndpoint @Inject internal constructor(
     val patch = podPatchOf(body)
 
     return writeBlocks.run(pod) {
-      val stored = podDao.fetchByName(pod)
-        ?: throw WebApplicationException(errorResponse(404, "unknown pod '$pod'"))
-      if (expectedOwner != null && stored.owner !in webIdUriDeriver.derivableAliases(expectedOwner)) {
-        throw WebApplicationException(errorResponse(412, "pod '$pod' is not owned by the expected owner"))
-      }
-
-      // Another process may have deleted the row since it was read; nothing is changed then.
       val updated = podDao.setDisplayNameAndDescription(
-        podId = checkNotNull(stored.id) { "a stored pod has an id" },
+        name = pod,
+        owners = expectedOwner?.let(webIdUriDeriver::derivableAliases),
         displayName = patch.displayName,
         description = patch.description,
-      ) ?: throw WebApplicationException(errorResponse(404, "unknown pod '$pod'"))
+      ) ?: throw WebApplicationException(
+        // Nothing was changed. A pod holding the name now is one the expected owner does not own.
+        if (expectedOwner != null && podDao.fetchByName(pod) != null) {
+          errorResponse(412, "pod '$pod' is not owned by the expected owner")
+        } else {
+          errorResponse(404, "unknown pod '$pod'")
+        },
+      )
 
       // The values stay out of the log: they are the owner's words.
       logger.info { "Admin '$adminClientId' changed the display name or description of pod '$pod'" }
@@ -415,6 +419,7 @@ class AdminPodsEndpoint @Inject internal constructor(
     root.propertyNames().firstOrNull { it != DISPLAY_NAME && it != DESCRIPTION }?.let {
       throw badRequest("unknown member '$it': only $DISPLAY_NAME and $DESCRIPTION can be changed")
     }
+    requireTextOrNull(root, DISPLAY_NAME, DESCRIPTION)
     return PodPatch(
       displayName = patchedText(root, DISPLAY_NAME, MAX_DISPLAY_NAME),
       description = patchedText(root, DESCRIPTION, MAX_DESCRIPTION),
@@ -423,9 +428,18 @@ class AdminPodsEndpoint @Inject internal constructor(
 
   private fun patchedText(root: ObjectNode, member: String, max: Int): String? {
     val value = root.get(member) ?: return null
-    if (value.isNull) return ""
-    if (!value.isString) throw badRequest("$member must be a string or null")
-    return boundedText(value.stringValue(), member, max)
+    return if (value.isNull) "" else boundedText(value.stringValue(), member, max)
+  }
+
+  /**
+   * A 400 where one of [members] is neither a string nor `null`. A body mapped onto a type reads a
+   * number or a boolean as its text, and a pod would keep `"42"` as its name.
+   */
+  private fun requireTextOrNull(root: JsonNode, vararg members: String) {
+    members.forEach { member ->
+      val value = root.get(member) ?: return@forEach
+      if (!value.isNull && !value.isString) throw badRequest("$member must be a string or null")
+    }
   }
 
   /** [value] trimmed, and a 400 where that is longer than [max] characters. */

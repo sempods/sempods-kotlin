@@ -147,7 +147,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
   fun `a pod found through the URN twin names the WebID it is stored under`() = withSetup {
     val owner = newOwnerWebId()
     val pod = newPodOwnedBy(owner)
-    podDao.setDisplayNameAndDescription(checkNotNull(podDao.fetchByName(pod)?.id), displayName = "Notes")
+    podDao.setDisplayNameAndDescription(pod, displayName = "Notes")
 
     val listed = checkNotNull(adminAs().podsOwnedBy(listOf(WebIdUriDeriver.URN_EMAIL_PREFIX + owner.substringAfterLast('/'))).body)
 
@@ -332,7 +332,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     assertFalse(objectMapper.readTree(raw.responseBody).has("displayName"), "no label, no displayName: ${raw.responseBody}")
     assertEquals(OwnedPod(pod = pod, displayName = null, owner = owner), admin.pod(pod).body)
 
-    podDao.setDisplayNameAndDescription(checkNotNull(podDao.fetchByName(pod)?.id), displayName = "Notes")
+    podDao.setDisplayNameAndDescription(pod, displayName = "Notes")
     val labelled = assertNotNull(admin.pod(pod).body)
     assertEquals(OwnedPod(pod = pod, displayName = "Notes", owner = owner), labelled)
     assertEquals(listOf(labelled), admin.podsOwnedBy(listOf(owner)).body)
@@ -552,6 +552,21 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a pod created again for another owner is left alone by a PATCH that names the first owner`() = withSetup {
+    val first = newOwnerWebId()
+    val second = newOwnerWebId()
+    val pod = newPodOwnedBy(first)
+    val admin = adminAs()
+    assertEquals(204, admin.deletePod(pod).status)
+    assertEquals(CreatePodResult.created, admin.createPod(pod, URI(second)).body)
+
+    val refused = admin.updatePod(pod, expectedOwner = first, displayName = "Notes", description = null)
+
+    assertEquals(412, refused.status)
+    assertNull(assertNotNull(podDao.fetchByName(pod)).displayName, "the second owner's pod is unchanged")
+  }
+
+  @Test
   fun `an empty body, a member it does not take and a value over its limit are a 400`() {
     val pod = newPodOwnedBy(newOwnerWebId())
 
@@ -603,13 +618,19 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a creating PUT with a value over its limit is a 400 and creates nothing`() {
+  fun `a creating PUT with a name or a description it cannot take is a 400 and creates nothing`() {
     val pod = newPodName()
     val owner = "owner-${randomId()}@test.com"
 
     assertEquals(400, put(pod, """{"ownerEmail":"$owner","displayName":"${"n".repeat(101)}"}""").statusCode)
     assertEquals(400, put(pod, """{"ownerEmail":"$owner","description":"${"d".repeat(1001)}"}""").statusCode)
+    // Not read as "42" and "false": a pod created so would keep them, and a corrected PUT finds it.
+    assertEquals(400, put(pod, """{"ownerEmail":"$owner","displayName":42}""").statusCode)
+    assertEquals(400, put(pod, """{"ownerEmail":"$owner","description":false}""").statusCode)
+    assertEquals(400, put(pod, """{"ownerEmail":"$owner","displayName":{"text":"Notes"}}""").statusCode)
     assertNull(podDao.fetchByName(pod), "no pod may be created by a rejected request")
+
+    assertEquals(201, put(pod, """{"ownerEmail":"$owner","displayName":"Notes","description":null}""").statusCode)
   }
 
   @Test

@@ -109,7 +109,7 @@ class PodOAuthMetadataEndpointHttpTest : SempodsIntegrationTest() {
     // falling back to the hostname.
     val pod = sempodsTestFactory.newPod()
     val display = "Alice Test-Pod ${TestUtil.randomId()}"
-    podDao.setDisplayNameAndDescription(checkNotNull(pod.id), displayName = display, description = "Where Alice keeps notes.")
+    podDao.setDisplayNameAndDescription(pod.name, displayName = display, description = "Where Alice keeps notes.")
 
     val response = httpClient.prepareGet(resourceMetadataUrlAppend(pod.name))
       .execute()

@@ -121,14 +121,18 @@ class PodDao internal constructor(
 
   /**
    * Sets [PodDbo.displayName] and [PodDbo.description], the two texts the pod's RFC 9728
-   * protected-resource metadata advertises, in one update, and returns the row as it is afterwards,
-   * or null where there is none. A null argument keeps the stored value; `""` clears it, and the
-   * field stays with an empty string in it.
+   * protected-resource metadata advertises, on the pod named [name], in one update. Where [owners]
+   * is not null, only while the stored owner is one of them. Returns the row as it is afterwards, or
+   * null where no row matched and nothing was set.
    *
-   * @throws IllegalArgumentException where both are null: there is nothing to set.
+   * A null text keeps the stored value; `""` clears it, and the field stays with an empty string in
+   * it.
+   *
+   * @throws IllegalArgumentException where both texts are null: there is nothing to set.
    */
   internal fun setDisplayNameAndDescription(
-    podId: ObjectId,
+    name: String,
+    owners: Collection<String>? = null,
     displayName: String? = null,
     description: String? = null,
   ): PodDbo? {
@@ -137,8 +141,9 @@ class PodDao internal constructor(
       description?.let { Updates.set(PodDboFields.description, it) },
     )
     require(updates.isNotEmpty()) { "nothing to set" }
+    val pod = Filters.eq(PodDboFields.name, name)
     return pods.findOneAndUpdate(
-      Filters.eq(PodDboFields.id, podId),
+      owners?.let { Filters.and(pod, Filters.`in`(PodDboFields.owner, it)) } ?: pod,
       Updates.combine(updates),
       FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
     )?.toDbo()
