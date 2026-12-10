@@ -5,7 +5,6 @@ import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.Value
-import org.eclipse.rdf4j.model.util.Literals
 
 /**
  * Resource boundary invariant for the write-through store: a resource's model may only contain
@@ -62,11 +61,26 @@ object ResourceBoundary {
   internal fun isStorableValue(value: Value): Boolean = value is IRI || value is Literal
 
   /**
-   * Why [tag] is not a well-formed BCP 47 language tag, which RDF asks of a literal's, as a message
-   * naming it — or null when it is one.
+   * Why [tag] is not a language tag a pod stores, as a message naming it — or null when it is one.
+   * RDF asks for a well-formed BCP 47 tag. A pod takes RFC 5646's grammar for a tag or a private use
+   * tag, and leaves out the irregular tags BCP 47 keeps for compatibility, `en-GB-oed` and
+   * `i-klingon` say. The JSON-LD processor refuses those too, so a tag a pod holds reads back through
+   * JSON-LD, and a merge patch keeps it.
    */
   fun languageTagRejectionReason(tag: String): String? =
-    if (Literals.isValidLanguageTag(tag)) null else "'$tag' is not a well-formed BCP 47 language tag"
+    if (LANGUAGE_TAG.matches(tag)) null else "'$tag' is not a well-formed BCP 47 language tag"
+
+  /** RFC 5646 §2.1 `langtag / privateuse`, in any case. */
+  private val LANGUAGE_TAG = Regex(
+    "(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})" + // language, with up to three extended subtags
+      "(?:-[a-z]{4})?" + // script
+      "(?:-(?:[a-z]{2}|[0-9]{3}))?" + // region
+      "(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*" + // variants
+      "(?:-[0-9a-wyz](?:-[a-z0-9]{2,8})+)*" + // extensions
+      "(?:-x(?:-[a-z0-9]{1,8})+)?" + // private use
+      "|x(?:-[a-z0-9]{1,8})+",
+    RegexOption.IGNORE_CASE,
+  )
 
   private fun iris(st: Statement): List<IRI> = listOfNotNull(
     st.subject as? IRI,

@@ -6,7 +6,9 @@ import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.sempods.pods.contexts.persist.PodContextsDao
+import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.mongo.persist.PodDbo
 import java.net.URI
 import java.net.URLEncoder
@@ -97,17 +99,20 @@ class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
     assertEquals(201, putNote(pod, subject, tasks, token, "en").statusCode)
     val before = get(resourceUrl(pod, subject, tasks), token).responseBody
 
-    // The last would end its term in SPARQL text, which a SPARQL 1.1 Protocol store is written with.
-    listOf("en_US", "abcdefghi", "en-", "en) (0 <$subject> <$schemaName> <urn:held>").forEach { tag ->
+    // `en-GB-oed` is one of the irregular tags BCP 47 keeps for compatibility. The last would end its
+    // term in SPARQL text, which a SPARQL 1.1 Protocol store is written with.
+    listOf("en_US", "abcdefghi", "en-", "en-GB-oed", "en) (0 <$subject> <$schemaName> <urn:held>").forEach { tag ->
       additions(pod, subject, tasks, token, tag).forEach { (label, response) ->
         assertEquals(400, response.statusCode, "$label @$tag: ${response.responseBody}")
         assertTrue(response.responseBody.contains("'$tag'"), "$label names the tag: ${response.responseBody}")
       }
     }
     // The N-Quads parser takes any tag of letters, digits and hyphens.
-    val nquads = send("PUT", resourceUrl(pod, subject, tasks), token, "<$subject> <$schemaName> \"a note\"@abcdefghi .\n", "application/n-quads")
-    assertEquals(400, nquads.statusCode, "N-Quads: ${nquads.responseBody}")
-    assertTrue(nquads.responseBody.contains("is not a well-formed BCP 47 language tag"), "N-Quads names the rule: ${nquads.responseBody}")
+    listOf("abcdefghi", "en-GB-oed").forEach { tag ->
+      val nquads = send("PUT", resourceUrl(pod, subject, tasks), token, "<$subject> <$schemaName> \"a note\"@$tag .\n", "application/n-quads")
+      assertEquals(400, nquads.statusCode, "N-Quads @$tag: ${nquads.responseBody}")
+      assertTrue(nquads.responseBody.contains("'$tag' is not a well-formed BCP 47 language tag"), "N-Quads names the tag: ${nquads.responseBody}")
+    }
     assertEquals(before, get(resourceUrl(pod, subject, tasks), token).responseBody)
   }
 
@@ -117,13 +122,62 @@ class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
     val tasks = registerContext(pod, "tasks")
     val token = mintScopedToken(pod.name, listOf("$tasks#read", "$tasks#write"))
 
-    listOf("de-CH-1996", "zh-min-nan", "x-private").forEachIndexed { i, tag ->
+    // `en-0-abc` has an extension under a digit, which Java's `Locale` refuses and BCP 47 allows.
+    listOf("de-CH-1996", "zh-min-nan", "x-private", "en-0-abc").forEachIndexed { i, tag ->
       val subject = "$api${pod.name}/notes/n$i"
       assertEquals(201, putNote(pod, subject, tasks, token, "en").statusCode)
       additions(pod, subject, tasks, token, tag).forEach { (label, response) ->
         assertTrue(response.statusCode in 200..299, "$label @$tag: ${response.statusCode} ${response.responseBody}")
       }
-      assertTrue(get(resourceUrl(pod, subject, tasks), token).responseBody.contains(tag), "@$tag was stored")
+      // A merge patch of another property reads the tag back through JSON-LD.
+      val patched = send("PATCH", resourceUrl(pod, subject, tasks), token, """{"$schemaDescription":"changed"}""", "application/merge-patch+json")
+      assertTrue(patched.statusCode in 200..299, "PATCH beside @$tag: ${patched.statusCode} ${patched.responseBody}")
+      assertTrue(get(resourceUrl(pod, subject, tasks), token).responseBody.contains(tag), "@$tag was stored and kept")
+
+      val nquadsSubject = "$api${pod.name}/notes/q$i"
+      val nquads = send("PUT", resourceUrl(pod, nquadsSubject, tasks), token, "<$nquadsSubject> <$schemaName> \"a note\"@$tag .\n", "application/n-quads")
+      assertEquals(201, nquads.statusCode, "N-Quads @$tag: ${nquads.responseBody}")
     }
+  }
+
+  @Test
+  fun `a slot value that names a blank language tag answers 400, and one that sets it to null writes a plain literal`() {
+    val pod = sempodsTestFactory.newPod()
+    val tasks = registerContext(pod, "tasks")
+    val token = mintScopedToken(pod.name, listOf("$tasks#read", "$tasks#write"))
+    val subject = "$api${pod.name}/notes/a"
+    assertEquals(201, putNote(pod, subject, tasks, token, "en").statusCode)
+
+    listOf("", " ").forEach { tag ->
+      val value = """{"@value":"a note","@language":"$tag"}"""
+      listOf("PUT" to "[$value]", "POST" to value).forEach { (method, body) ->
+        val response = send(method, slotUrl(pod, subject, tasks), token, body)
+        assertEquals(400, response.statusCode, "$method slot @'$tag': ${response.responseBody}")
+        assertTrue(response.responseBody.contains("'$tag'"), "$method slot names the tag: ${response.responseBody}")
+      }
+    }
+    val plain = send("PUT", slotUrl(pod, subject, tasks), token, """[{"@value":"plain","@language":null}]""")
+    assertEquals(204, plain.statusCode, plain.responseBody)
+    val read = get(slotUrl(pod, subject, tasks), token).responseBody
+    assertTrue(read.contains("plain") && !read.contains("@language"), read)
+  }
+
+  @Test
+  fun `a tag stored before the boundary answers a merge patch 400 naming it, and a PUT replaces it`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val tasks = registerContext(pod, "tasks")
+    val token = mintScopedToken(pod.name, listOf("$tasks#read", "$tasks#write"))
+    val subject = "$api${pod.name}/notes/a"
+    // As 0.3 stored it from an N-Quads body, past what the server now checks.
+    val values = SimpleValueFactory.getInstance()
+    val legacy = values.createStatement(values.createIRI(subject), values.createIRI(schemaName), values.createLiteral("old", "abcdefghi"))
+    checkNotNull(graphStores.real.forPod(sempodsTestFactory.ref(pod))).commit(GraphChange.Delta(values.createIRI(tasks.toString()), listOf(legacy), emptyList()))
+
+    val patched = send("PATCH", resourceUrl(pod, subject, tasks), token, """{"$schemaDescription":"changed"}""", "application/merge-patch+json")
+    assertEquals(400, patched.statusCode, patched.responseBody)
+    assertTrue(patched.responseBody.contains("'abcdefghi'"), "PATCH names the stored tag: ${patched.responseBody}")
+
+    assertEquals(200, putNote(pod, subject, tasks, token, "en").statusCode)
+    assertTrue(!get(resourceUrl(pod, subject, tasks), token).responseBody.contains("abcdefghi"), "the PUT replaced the stored tag")
   }
 }

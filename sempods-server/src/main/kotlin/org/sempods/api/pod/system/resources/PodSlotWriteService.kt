@@ -16,6 +16,7 @@ import jakarta.ws.rs.core.EntityTag
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Value
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.model.vocabulary.XSD
 import tools.jackson.databind.JsonNode
@@ -282,7 +283,11 @@ class PodSlotWriteService @Inject constructor(
       }
     }
     if (valueNode != null) {
-      val language = obj.get("@language")?.asString("")?.takeIf(String::isNotBlank)
+      // A tag the value names is checked, a blank one included; only one it leaves out, or sets to null, makes a plain literal.
+      val language = obj.get("@language")?.takeUnless(JsonNode::isNull)?.let { node ->
+        if (!node.isString) throw badRequest("\"@language\" must be a language tag")
+        node.asString().also { tag -> ResourceBoundary.languageTagRejectionReason(tag)?.let { throw badRequest(it) } }
+      }
       val datatype = obj.get("@type")?.asString("")?.takeIf(String::isNotBlank)
       if (language != null && datatype != null) {
         throw badRequest("literal value must not carry both \"@language\" and \"@type\"")
@@ -293,10 +298,8 @@ class PodSlotWriteService @Inject constructor(
         else -> throw badRequest("\"@value\" must be a string, number, or boolean")
       }
       return when {
-        language != null -> {
-          ResourceBoundary.languageTagRejectionReason(language)?.let { throw badRequest(it) }
-          Values.literal(literalString, language)
-        }
+        // Not `Values.literal`, which judges the tag by Java's `Locale` and refuses some the boundary takes.
+        language != null -> SimpleValueFactory.getInstance().createLiteral(literalString, language)
         datatype != null -> try {
           Values.literal(literalString, Values.iri(datatype))
         } catch (e: Exception) {
