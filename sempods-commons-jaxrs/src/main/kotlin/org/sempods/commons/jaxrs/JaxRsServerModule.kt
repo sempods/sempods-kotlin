@@ -60,14 +60,15 @@ object JaxRsServerModule : BaseModule() {
         ContainerFactory.createContainer(Handler::class.java, application),
       ) { "Could not create Jetty handler for port $httpPort" }
 
-      // Wrap in gzip handler
+      // Wrap in gzip handler, and that in the handler that lets a resource break off its response
       val gzipHandler = GzipHandler()
       gzipHandler.handler = jerseyHandler
+      val breakOffHandler = BreakOffHandler(gzipHandler)
 
       // Wrap in context handler and set virtual host to bind to specific connector
       val context = ContextHandler()
       context.contextPath = "/"
-      context.handler = gzipHandler
+      context.handler = breakOffHandler
       context.virtualHosts = mutableListOf("@port-$httpPort")  // Bind to specific connector by name
 
       contextHandlerCollection.addHandler(context)
@@ -122,6 +123,8 @@ object JaxRsServerModule : BaseModule() {
 
       return@map httpPort to jsonResourceConfig()
         .registerInstances(jaxRsResources)
+        // By class, so Jersey injects the Jetty request it reads the break-off from.
+        .register(BreakOffFilter::class.java)
     }.toMap()
   }
 

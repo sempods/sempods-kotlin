@@ -13,6 +13,8 @@ import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.query.Dataset
 import org.eclipse.rdf4j.query.GraphQueryResult
 import org.eclipse.rdf4j.query.Query
+import org.eclipse.rdf4j.query.QueryEvaluationException
+import org.eclipse.rdf4j.query.QueryInterruptedException
 import org.eclipse.rdf4j.query.QueryLanguage
 import org.eclipse.rdf4j.query.TupleQueryResult
 import org.eclipse.rdf4j.query.impl.SimpleDataset
@@ -30,6 +32,7 @@ import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.SparqlRead
 import org.sempods.spec.PodRef
+import java.net.SocketTimeoutException
 
 /**
  * [PodGraphStore] of one pod over an RDF4J connection: a repository per pod, or one that holds many
@@ -380,6 +383,10 @@ abstract class ConnectionGraphStore private constructor(
    * that reaches no graph evaluates it against an empty repository, so it answers as an empty store
    * would: no statement matches, and a `BIND` or an aggregate still yields its row. A scope that
    * names no context of the pod takes no connection.
+   *
+   * A query that runs past its time limit fails with [QueryInterruptedException], as RDF4J's own
+   * stores report it. RDF4J's SPARQL 1.1 Protocol client sets the limit as its read timeout instead,
+   * so a read timeout on that client is reported the same way.
    */
   private inline fun <Q : Query, T> queryIn(
     query: SparqlRead,
@@ -389,13 +396,22 @@ abstract class ConnectionGraphStore private constructor(
   ): T {
     if (scope.namesNoContextOfPod()) return nothingAtAll.connection.use { empty -> evaluate(prepareOn(empty).limitedTo(query, within = null)) }
     return withConnection { conn ->
-      when (val reach = reach(conn, scope, query.text)) {
-        Reach.Connection -> evaluate(prepareOn(conn).limitedTo(query, within = null))
-        Reach.NoGraph -> nothingAtAll.connection.use { empty -> evaluate(prepareOn(empty).limitedTo(query, within = null)) }
-        is Reach.Graphs -> evaluate(prepareOn(conn).limitedTo(query, reach.dataset()))
+      try {
+        when (val reach = reach(conn, scope, query.text)) {
+          Reach.Connection -> evaluate(prepareOn(conn).limitedTo(query, within = null))
+          Reach.NoGraph -> nothingAtAll.connection.use { empty -> evaluate(prepareOn(empty).limitedTo(query, within = null)) }
+          is Reach.Graphs -> evaluate(prepareOn(conn).limitedTo(query, reach.dataset()))
+        }
+      } catch (e: QueryEvaluationException) {
+        if (e !is QueryInterruptedException && conn.isSparqlClient() && e.timedOutReading()) {
+          throw QueryInterruptedException("the store did not answer within the query's time limit", e)
+        }
+        throw e
       }
     }
   }
+
+  private fun Throwable.timedOutReading(): Boolean = generateSequence(this) { it.cause }.any { it is SocketTimeoutException }
 
   /** [query]'s time limit and bindings, and [within] as its dataset unless that is `null`. */
   private fun <Q : Query> Q.limitedTo(query: SparqlRead, within: Dataset?): Q = apply {

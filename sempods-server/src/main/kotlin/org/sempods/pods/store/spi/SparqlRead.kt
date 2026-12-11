@@ -11,6 +11,9 @@ import java.time.Duration
  * The store binds [bindings] to the query's variables without splicing them into the text, and stops
  * the query once [timeout] has passed
  * ([`SPS-SPARQL-019`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-019)).
+ * It reports that with RDF4J's [org.eclipse.rdf4j.query.QueryInterruptedException], whether before
+ * the first row or while the result is read, so the pod layer can tell the caller the bound was
+ * reached.
  */
 data class SparqlRead @JvmOverloads constructor(
   val text: String,

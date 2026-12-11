@@ -5,6 +5,7 @@ import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
+import org.eclipse.rdf4j.query.QueryInterruptedException
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsUriBuilder
 import org.sempods.pods.store.spi.GraphChange
@@ -22,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -191,6 +193,23 @@ abstract class PodGraphStoresContractTest {
    * readers read it, by resource and by SPARQL. Every read sees one whole state, and each way of
    * reading reads while the writer commits.
    */
+  @Test
+  fun `a SPARQL read that runs past its timeout fails as interrupted`() {
+    val (pod, store) = newPod()
+    val main = context(pod, "main")
+    store.commit(GraphChange.Delta(main, added = (1..200).map { statement(iri("r$it"), name, "n$it") }, removed = emptyList()))
+    // 200⁴ rows to count: no store gets through them within the second it has.
+    val slow = SparqlRead(
+      text = "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?a ?p ?b . ?c ?q ?d . ?e ?r ?f . ?h ?s ?i } }",
+      timeout = Duration.ofSeconds(1),
+    )
+
+    val started = System.nanoTime()
+    assertFailsWith<QueryInterruptedException> { store.select(slow, GraphScope.AllContexts) { it.toList() } }
+    val took = Duration.ofNanos(System.nanoTime() - started)
+    assertTrue(took < Duration.ofSeconds(10), "the read stopped only after $took")
+  }
+
   @Test
   fun `a reader sees the state before a commit or after it, never one in between`() {
     val (pod, store) = newPod()
