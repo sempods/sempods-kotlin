@@ -21,11 +21,10 @@ import kotlin.test.assertTrue
 
 /**
  * The cache's lifecycle contract: a pod's MemoryStore is volatile, so every (re-)initialization
- * rebuilds it from the pod's durable persistence — the per-context backup collection, the only
- * source since the legacy decommission.
+ * rebuilds it from the restart base's rows and the pod's journal.
  *
- * The tests write through the repository (which is what feeds the backup sink), then [invalidate]
- * to force the rebuild — the same sequence a server restart produces.
+ * The tests write through the repository (the journal decides, the restart base follows), then
+ * [invalidate] to force the rebuild — the same sequence a server restart produces.
  */
 class PodRepositoryCacheTest : SempodsIntegrationTest() {
 
@@ -112,81 +111,4 @@ class PodRepositoryCacheTest : SempodsIntegrationTest() {
   fun `cache should return null for non-existent pod`() {
     assertNull(podRepositoryCache.get("non-existent-pod"))
   }
-
-  @Test
-  fun `a pod nothing was written to recovers empty and stays at a count of zero`() {
-    // The ordinary case the old warning could not tell from a disaster: provisioning writes context
-    // registry rows, not RDF, so a pod that has only just been created legitimately has no rows at
-    // all. Nothing is missing here, and the count is what says so.
-    val pod = sempodsTestFactory.newPod()
-
-    assertTrue(podRepositoryCache.get(pod.name)!!.statements().isEmpty())
-
-    assertEquals(0L, resourceRowCountOf(pod.name), "a fresh pod is at its baseline, not below it")
-  }
-
-  @Test
-  fun `a recovery that loses rows behind the cache's back is a shortfall against the count`() {
-    // The disaster, staged: the rows go without going through a delete, which is exactly what the
-    // write path can never produce and therefore the one thing worth naming. The count is asserted
-    // rather than the log line, because it is the same fact and this tree captures no log output.
-    val pod = sempodsTestFactory.newPod()
-    val context = URI("https://contexts.example.org/${pod.name}/${randomId()}")
-    val repo = podRepositoryCache.get(pod.name)!!
-    repeat(2) { i ->
-      val resourceUri = URI("https://example.org/resource-${randomId()}")
-      assertTrue(repo.writeResource(resourceUri, model(resourceUri, context, "Resource $i")))
-    }
-    assertEquals(2L, resourceRowCountOf(pod.name), "the write path recorded both rows")
-
-    val podId = assertNotNull(podDao.fetchByName(pod.name)).id!!
-    assertEquals(2L, backupDao.deleteByPod(podId), "the rows go without a delete ever reaching the sink")
-
-    podRepositoryCache.invalidate(pod.name)
-    assertTrue(podRepositoryCache.get(pod.name)!!.statements().isEmpty(), "the store comes back as empty as the collection is")
-
-    // Re-baselined to what the recovery actually loaded: the shortfall is reported once, and a pod
-    // whose rows are restored through the write path afterwards does not go on reporting it.
-    assertEquals(0L, resourceRowCountOf(pod.name))
-
-    val restored = URI("https://example.org/resource-${randomId()}")
-    assertTrue(podRepositoryCache.get(pod.name)!!.writeResource(restored, model(restored, context, "Restored")))
-    podRepositoryCache.invalidate(pod.name)
-    podRepositoryCache.get(pod.name)
-    assertEquals(1L, resourceRowCountOf(pod.name), "count and collection agree again after the repair")
-  }
-
-  @Test
-  fun `a recovery leaves a count that is behind exactly where it is`() {
-    // A recovery cannot lift the count without risking a double count: the sink writes its rows
-    // before it moves the count, so a recovery landing in that gap sees a row whose delta is still
-    // in flight, and writing what it loaded would count that row twice once the delta lands —
-    // leaving the count above the collection, which is the one shape that raises a false alarm.
-    // Behind is the harmless direction, so behind is where it stays.
-    val pod = sempodsTestFactory.newPod()
-    val context = URI("https://contexts.example.org/${pod.name}/${randomId()}")
-    val resourceUri = URI("https://example.org/resource-${randomId()}")
-    assertTrue(podRepositoryCache.get(pod.name)!!.writeResource(resourceUri, model(resourceUri, context, "Counted")))
-    assertEquals(1L, resourceRowCountOf(pod.name))
-
-    // Stand in for a delta that never landed, or one a recovery raced.
-    val podId = assertNotNull(podDao.fetchByName(pod.name)).id!!
-    assertTrue(podDao.setResourceRowCount(podId, expected = 1L, count = 0L))
-
-    podRepositoryCache.invalidate(pod.name)
-    assertFalse(podRepositoryCache.get(pod.name)!!.statements().isEmpty(), "the row is there and is loaded — nothing is missing")
-
-    assertEquals(0L, resourceRowCountOf(pod.name), "the recovery states the gap and writes nothing")
-
-    // And the count is not blind while it is behind: a loss beyond the drift still reports, which
-    // is what makes leaving it alone affordable.
-    assertTrue(podDao.setResourceRowCount(podId, expected = 0L, count = 5L))
-    assertEquals(1L, backupDao.deleteByPod(podId))
-    podRepositoryCache.invalidate(pod.name)
-    podRepositoryCache.get(pod.name)
-    assertEquals(0L, resourceRowCountOf(pod.name), "a confirmed shortfall still lowers it")
-  }
-
-  private fun resourceRowCountOf(pod: String): Long? =
-    assertNotNull(podDao.fetchByName(pod)).resourceRowCount
 }

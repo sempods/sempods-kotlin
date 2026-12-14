@@ -7,8 +7,8 @@ This package contains the per-pod data abstraction and business logic orchestrat
 | Class | Role |
 |---|---|
 | `store.spi.PodGraphStores` | The graph store seam: a pod's `PodGraphStore` by `PodRef`, and the pod's store set up (`create`) and removed (`drop`). `PodFacade` reads and commits through it, `SparqlQueryService` reads through it. The KDoc in `store.spi` is the contract, `PodGraphStoresContractTest` (test fixtures) checks it, and the [seam table](../../../../../../../docs/concepts/modularity.md#seams-that-exist) says what binds it. |
-| `InMemoryPodRepository` | The in-memory backend's `PodGraphStore` of one pod. **Commits** go write-through against the MemoryStore (source of truth on write), then the backup sink mirrors the change into MongoDB — see `write-through.md`. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
-| `PodRepositoryCache` | Singleton — the in-memory backend's stores: lazy init, caching, invalidation, drop. The lazy init rebuilds a pod's volatile store from its backup rows, and checks what it loaded against the row count the write path maintains on the pod registry row — which is what tells a pod whose durable state went missing from one that was never written to. |
+| `InMemoryPodRepository` | The in-memory backend's `PodGraphStore` of one pod. **Commits** are decided in the pod's journal (`journal.JournalWriter`), then applied to the MemoryStore — see `write-through.md`. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
+| `PodRepositoryCache` | Singleton — the in-memory backend's stores: lazy init, caching, invalidation, drop. The lazy init loads a pod's volatile store from the restart base (`resources`), replays the journal up to the head, and checks the state against the head's hash. |
 | `media.PodMediaFacade` | The pod's **own** media: bytes in `PodMediaStore`, everything else in `persist.PodMediaDao`, and the rules connecting them — including `sweepUnreferenced` (the grace-period garbage collection) and `reconcile` (store↔registry drift, a report only). Bound only where a deployment configures a store; the DAO is bound always, so the lifecycle cascades in `PodFacade.removeContext` and `SempodsFacade.deletePod` keep working without one. Concept doc: `docs/media.md`. |
 | `PodFacade` | Business logic orchestration — resource and slot manipulation, context lifecycle. Sits between endpoints/services and `PodGraphStores`; every write runs in the pod's write block (`PodWriteBlocks`, see `write-through.md` §"The write block"). |
 | `grants.PodGrantsFacade` | Single entry point for reading and mutating grants. Owns the two-level model (`granted = requested ∩ user_grants`) and the revocation cascade that re-derives app-delegated grants when an owner-level WebID grant changes — without it, revocation would never reach an app that already consented. Also owns the context-deletion revocation `PodFacade.removeContext` delegates to. |
@@ -24,7 +24,7 @@ Endpoint  (or, over HTTP, sempods-client)
     │        ▼
     │    PodGraphStores.forPod(pod) → PodGraphStore
     │        │                         (in memory: PodRepositoryCache.get → InMemoryPodRepository)
-    │        ├─ commit(GraphChange) → MemoryStore (source of truth) → change dispatch → backup sink → MongoDB
+    │        ├─ commit(GraphChange) → journal decides (MongoDB) → MemoryStore applies → restart base → listeners
     │        └─ reads               → MemoryStore  (domain listings live in the consuming app as SPARQL)
     │
     └──▶ SparqlQueryService  (SPARQL, find) → PodGraphStores.forPod(pod) → the same store
@@ -53,7 +53,7 @@ or returns a row is `internal` too — giving one a public answer means giving i
 ## Related docs
 
 - Authorization model, grant vs. scope, revocation: [sempods-spec `spec/core/grants.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md)
-- Write-through store, change dispatch, recovery (IST): `write-through.md`
+- Journal, write path, change dispatch, recovery (IST): `write-through.md`
 - This module's collections — driver DAOs, which database, the updater (IST):
   [`collections.md`](../../../../../../docs/collections.md)
 - The document contract the `commons-mongo` helpers implement, and the conventions over it (IST):

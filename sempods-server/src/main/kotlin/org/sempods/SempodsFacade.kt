@@ -14,6 +14,7 @@ import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
 import org.sempods.pods.media.persist.PodMediaDao
 import org.sempods.pods.mongo.persist.PodDao
+import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.mongo.persist.toRef
@@ -30,6 +31,7 @@ import org.sempods.commons.logging.LogSafeText
 class SempodsFacade @Inject internal constructor(
   private val podDao: PodDao,
   private val backupDao: RdfResourceBackupDao,
+  private val podJournal: PodJournal,
   private val podMediaDao: PodMediaDao,
   private val podContextsDao: PodContextsDao,
   private val podGrantsDao: PodGrantsDao,
@@ -112,8 +114,8 @@ class SempodsFacade @Inject internal constructor(
    * the name would otherwise find cached.
    *
    * The pod's store goes through [PodGraphStores.drop] while the registry row is still there. The
-   * backup rows this server wrote go by [podId] whatever the binding: a deployment that binds a store
-   * of its own can still hold rows from writes before it did.
+   * restart base's rows and the journal this server wrote go by [podId] whatever the binding: a
+   * deployment that binds a store of its own can still hold them from writes before it did.
    *
    * It runs in the pod's write block ([PodWriteBlocks]), and reads the row again in it: no write to
    * the pod and no create of its name runs meanwhile, so a store that resolves the pod by its name
@@ -141,6 +143,7 @@ class SempodsFacade @Inject internal constructor(
     podServiceAuditLogDao.deleteByPod(podId)
     row?.let { podGraphStoresProvider.get().drop(it.toRef(sempodsUriBuilder)) }
     backupDao.deleteByPod(podId)
+    podJournal.deleteByPod(pod)
     podContextsDao.deleteByPod(podId)
     // The pod's own media, on the other path: stamped unreferenced rather than deleted, so the
     // sweep's grace period cushions an accidental pod deletion the way it cushions an accidental

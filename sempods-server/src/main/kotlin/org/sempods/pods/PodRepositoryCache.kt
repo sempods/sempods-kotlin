@@ -6,27 +6,38 @@ import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.journal.JournalWriter
+import org.sempods.pods.journal.PodJournal
+import org.sempods.pods.journal.RecoveryFinding
+import org.sempods.pods.journal.RestartBase
+import org.sempods.pods.journal.StateHash
+import org.sempods.pods.journal.readStoredNQuads
 import org.sempods.pods.store.spi.PodGraphStore
-import org.sempods.rdf.RdfWriterUtil
 import org.bson.types.ObjectId
-import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.concurrent.ConcurrentHashMap
 
-class PodRepositoryCache @Inject constructor(
+/**
+ * The in-memory backend's stores, one per pod, loaded on first use: from the restart base, then the
+ * journal's records up to the head (`write-through.md` §"Recovery").
+ */
+class PodRepositoryCache @Inject internal constructor(
   private val sempodsFacade: SempodsFacade,
   private val rdfResourceBackupDao: RdfResourceBackupDao,
   private val podDao: PodDao,
   private val podChangeDispatcher: PodChangeDispatcher,
+  private val podJournal: PodJournal,
+  private val journalWriter: JournalWriter,
+  private val restartBase: RestartBase,
 ) {
 
   private val cache = ConcurrentHashMap<String, InMemoryPodRepository>()
 
   /**
    * Returns the in-memory store of the given pod, or `null` where no pod has the name.
-   * The underlying in-memory store is loaded once from the DB on first access.
+   * The underlying in-memory store is loaded once on first access.
    */
   fun get(pod: String): PodGraphStore? {
     return cache.compute(pod) { _, existing ->
@@ -46,13 +57,16 @@ class PodRepositoryCache @Inject constructor(
   }
 
   /**
-   * Removes [pod]'s store: the backup rows it is rebuilt from, and the copy cached in memory. The
-   * rows go by the id the name resolves to, so this runs while the pod's registry row is there.
+   * Removes [pod]'s store: the restart base's rows, the journal, and the copy cached in memory. Both
+   * go by the id the name resolves to, so this runs while the pod's registry row is there.
    */
   internal fun drop(pod: String) {
     val podId = sempodsFacade.getPodId(pod)
     invalidate(pod)
-    podId?.let { rdfResourceBackupDao.deleteByPod(it) }
+    podId?.let {
+      rdfResourceBackupDao.deleteByPod(it)
+      podJournal.deleteByPod(it.toPodId())
+    }
   }
 
   /**
@@ -92,11 +106,17 @@ class PodRepositoryCache @Inject constructor(
 
     val repo = SailRepository(MemoryStore())
     repo.init()
-
+    val store = InMemoryPodRepository(
+      podId = podId.toPodId(),
+      podName = pod,
+      rdfRepository = repo,
+      podChangeDispatcher = podChangeDispatcher,
+      journalWriter = journalWriter,
+      onDiscard = { invalidate(pod, podId) },
+      successor = { (get(pod) as? InMemoryPodRepository)?.takeIf { it.podId == podId.toPodId() } },
+    )
     try {
-      repo.connection.use { conn ->
-        loadAllResourcesInto(conn, pod, podId)
-      }
+      recover(store, repo, pod, podId)
     } catch (e: Exception) {
       try {
         repo.shutDown()
@@ -106,158 +126,130 @@ class PodRepositoryCache @Inject constructor(
     }
 
     logger.debug { "Initialized repository for pod: $pod" }
-    return InMemoryPodRepository(podId.toPodId(), pod, repo, podChangeDispatcher)
+    return store
   }
 
   /**
-   * Reconstruct the pod's MemoryStore from the per-context backup collection — the pod's only
-   * durable persistence. Each backup row is self-contained N-Quads (carrying
-   * its named graph), so the rows just get parsed and added.
+   * Loads [store] from the restart base's rows, then replays the journal's records after the base's
+   * checkpoint up to the head, and checks the state it reached against the head's hash. The rows may
+   * already hold part of the record after the checkpoint; replaying it leaves the same state.
    *
-   * What is loaded is checked against `PodDbo.resourceRowCount`, the count
-   * `BackupSinkPodChangeListener` maintains as rows appear and vanish. The count is what makes the
-   * recovery of an empty pod legible: on its own, an empty pod is a pod nothing was ever written to,
-   * a pod whose owner deleted its last resource, and a pod whose durable state went missing, and the
-   * current state cannot tell those apart — the first two are the ordinary case, so warning on all
-   * three warns mostly about nothing. Against a recorded count only the third is a shortfall.
+   * A first load checks the rows against `PodDbo.resourceRowCount`. Record 0 carries their hash and
+   * the number of missing rows, which every load reports again.
+   *
+   * The store reports inconsistent journal metadata, gaps, lost tails and hash failures at ERROR.
+   * It then serves the state it reached and refuses writes.
    */
-  private fun loadAllResourcesInto(conn: RepositoryConnection, pod: String, podId: ObjectId) {
-    val backupRows = rdfResourceBackupDao.fetchAllByPod(podId)
-    val loaded = backupRows.size.toLong()
-    // Bookkeeping, and never a reason a pod fails to come up: this runs inside the cache's
-    // per-pod compute, so a throw here would take the repository with it and turn a diagnostic
-    // into an outage.
-    try {
-      reportRowCount(pod, podId, loaded)
-    } catch (e: Exception) {
-      logger.warn(e) { "Could not check pod $pod's resource row count; the rows themselves are unaffected" }
-    }
-
-    logger.debug { "Loading $loaded backup row(s) for podId=$podId into MemoryStore" }
-    backupRows.forEach { row ->
-      try {
-        conn.add(RdfWriterUtil.readNQuads(row.nquads.byteInputStream()))
-      } catch (e: Exception) {
-        logger.warn { "Error loading backup row ${row.resourceUri}/${row.context} for podId=$podId: ${e.message}" }
-      }
-    }
-  }
-
-  /**
-   * Compare what the recovery found against what the write path recorded, then make the recovery's
-   * own count the new baseline.
-   *
-   * **Re-baselining is what keeps the shortfall a report of an event rather than a state the pod
-   * cannot leave.** Restoring a pod's rows through the write path adds them to a count that already
-   * claims them, so without this a repaired pod would report the same loss on every recovery
-   * afterwards, for ever. With it, one incident produces one line and the pod returns to a
-   * consistent baseline. The price is that a recovery — reached from read paths as well as writes —
-   * writes one document, once per pod per process, and only when the two numbers disagree.
-   *
-   * A count *below* what was loaded is drift rather than an incident: a row predating the field, or
-   * a bump that did not land. Nothing is missing, so it is stated and corrected, not raised.
-   *
-   * **Neither number is a snapshot of the other, and the recovery never raises the count.** The
-   * rows and the count are two documents, and another replica may be moving them while this
-   * recovery reads. A recovery landing in that gap sees rows whose delta has not been applied yet —
-   * so writing what it loaded would be counted a second time when the delta lands, leaving the count
-   * *above* the collection, which is the one shape that raises a false alarm. Waiting for the two to
-   * agree cannot fix it either: both numbers are stable throughout that gap, so there is nothing for
-   * a stability check to see.
-   *
-   * What removes it is the direction. A count left *below* the collection raises nothing — it costs
-   * sensitivity equal to the drift, and a real loss larger than that still reports — so the recovery
-   * only ever lowers the count, never lifts it. `recorded < loaded` is therefore stated and left
-   * alone, and the two writes that remain are the ones that have to happen:
-   *
-   * - the confirmed shortfall, which lowers;
-   * - the first baseline of a row that predates the count, which is a pod's one and only lift and
-   *   the alternative to leaving it permanently blind. It carries the residual above, once in a
-   *   pod's lifetime, and the recovery after it lowers it away.
-   *
-   * Each write is a compare-and-set on the value that was read, so a delta landing in between makes
-   * it miss rather than discarding that delta.
-   */
-  private fun reportRowCount(pod: String, podId: ObjectId, loaded: Long) {
-    val recorded = podDao.fetchById(podId)?.resourceRowCount
-    when {
-      recorded == null -> {
-        logger.info {
-          "Pod $pod recovered $loaded resource row(s) with no recorded count — the row predates the count, so this " +
-            "recovery establishes its baseline and nothing can be concluded about it this once"
+  private fun recover(store: InMemoryPodRepository, repo: SailRepository, pod: String, podId: ObjectId) {
+    val pid = podId.toPodId()
+    val rows = rdfResourceBackupDao.fetchAllByPod(podId)
+    logger.debug { "Loading ${rows.size} restart base row(s) for podId=$podId into MemoryStore" }
+    repo.connection.use { conn ->
+      rows.forEach { row ->
+        try {
+          conn.add(readStoredNQuads(row.nquads))
+        } catch (e: Exception) {
+          logger.warn { "Error loading restart base row ${row.resourceUri}/${row.context} for podId=$podId: ${e.message}" }
         }
-        establishBaseline(pod, podId, loaded)
       }
-
-      recorded > loaded -> {
-        if (!shortfallPersists(podId, recorded, loaded)) {
-          logger.debug {
-            "Pod $pod recovered $loaded resource row(s) against a recorded $recorded, and the gap was gone on the " +
-              "re-check — a write was in flight, so there is nothing to report and nothing to re-baseline"
-          }
-          return
-        }
-        logger.error {
-          "Pod $pod recovered $loaded of $recorded recorded resource row(s) — ${recorded - loaded} row(s) the write " +
-            "path recorded are no longer in the collection, so this pod's durable state is incomplete and what is " +
-            "missing did not go through a delete"
-        }
-        podDao.setResourceRowCount(podId, expected = recorded, count = loaded)
-      }
-
-      recorded < loaded -> logger.info {
-        "Pod $pod recovered $loaded resource row(s) against a recorded $recorded — nothing is missing, the count is " +
-          "behind, and it is left that way: lifting it here would double-count any row whose delta is still in " +
-          "flight, and a count that is behind costs sensitivity where one that is ahead costs a false alarm"
-      }
-
-      else -> logger.debug { "Pod $pod recovered $loaded resource row(s), matching its recorded count" }
     }
+
+    val existing = podJournal.head(pid)
+    val checkpoint = restartBase.checkpoint(pid)
+    // Starting at 0 would let the next commit delete the old records as if they were staged.
+    val inconsistent = when {
+      existing == null && (checkpoint != null || podJournal.hasRecordsAfterStart(pid)) ->
+        "the head is missing from an existing journal"
+      existing != null && checkpoint != null && checkpoint > existing.sequence ->
+        "the checkpoint at $checkpoint is ahead of the head at ${existing.sequence}"
+      else -> null
+    }
+    if (inconsistent != null) {
+      val finding = RecoveryFinding(RecoveryFinding.Kind.INCONSISTENT_HEAD, pid, checkpoint ?: 0, inconsistent)
+      logger.error { "Pod $pod: $finding" }
+      store.recoveryFindings = listOf(finding)
+      return
+    }
+    val findings = mutableListOf<RecoveryFinding>()
+    val head = existing?.also {
+      podJournal.startOf(pid)?.missingRows?.takeIf { it > 0 }?.let { missing ->
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, pid, 0,
+          "$missing resource row(s) were missing against the recorded count when record 0 started the chain",
+        )
+      }
+    } ?: run {
+      val missing = rowsMissingAgainstCount(podId, rows.size.toLong())
+      if (missing > 0) {
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, pid, 0,
+          "$missing resource row(s) are missing against the recorded count; what is missing did not go through a delete",
+        )
+      }
+      val started = podJournal.start(
+        pid, StateHash.of(store.statementsNow()), journalWriter.writer, journalWriter.newWriteId(), missing,
+      )
+      podJournal.moveCheckpoint(pid, RestartBase.CONSUMER, 0)
+      started
+    }
+
+    store.loadedAt(checkpoint ?: 0)
+    // Once the base failed a record, it applies no later one: its checkpoint would pass the record
+    // it missed. It catches up from there with the next commit.
+    var baseFollows = true
+    for (record in podJournal.records(pid, after = store.applied, upTo = head.sequence)) {
+      if (record.sequence != store.applied + 1) {
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.GAP, pid, store.applied + 1,
+          "records ${store.applied + 1} to ${record.sequence - 1} are missing below the head at ${head.sequence}",
+        )
+        break
+      }
+      store.apply(record, live = false)
+      if (baseFollows) {
+        try {
+          restartBase.apply(record)
+        } catch (e: Exception) {
+          baseFollows = false
+          logger.warn(e) { "The restart base of pod $pod could not apply record ${record.sequence}; it catches up later" }
+        }
+      }
+    }
+    if (store.applied < head.sequence && findings.none { it.kind == RecoveryFinding.Kind.GAP }) {
+      findings += RecoveryFinding(
+        RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
+        "the journal ends at ${store.applied} below the head at ${head.sequence}",
+      )
+    }
+    // With the checkpoint at the head there is nothing to replay, and the record the head names
+    // must still be there: a consumer behind it needs it.
+    if (store.applied == head.sequence && podJournal.records(pid, after = head.sequence - 1, upTo = head.sequence).isEmpty()) {
+      findings += RecoveryFinding(
+        RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
+        "the record at the head, ${head.sequence}, is missing",
+      )
+    }
+    if (store.applied == head.sequence) {
+      val reached = StateHash.of(store.statementsNow())
+      if (reached != head.state) {
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.STATE_MISMATCH, pid, head.sequence,
+          "the state reached hashes to $reached where the head says ${head.state}: rows are lost or changed",
+        )
+      }
+    }
+    findings.forEach { logger.error { "Pod $pod: $it" } }
+    store.recoveryFindings = findings
   }
 
   /**
-   * Give a pod that predates the count its first one.
-   *
-   * **Raised to what was loaded, never added to it**, because two different things can have touched
-   * the row since it was read as absent and they need opposite answers. A stray `$inc` *creates* the
-   * field, so a write landing in between leaves a small number — one, say, where the pod holds fifty
-   * rows — which has to be lifted, or the pod sits at a baseline of one for good and a loss of its
-   * whole history passes unremarked. Another replica recovering the same pod, which a rolling
-   * deploy makes ordinary, leaves the loaded rows themselves — which must be left alone, or the
-   * count becomes twice the collection and the next recovery reports the pod's entire history as
-   * missing.
-   *
-   * Nothing can tell those two apart by *how* they arrived; the value itself answers both, which is
-   * why `PodDao.raiseResourceRowCountTo` compares rather than sets or adds. Below what this recovery
-   * loaded means no baseline yet; at or above means someone got there first.
+   * How many rows of a pod without a journal fall short of `PodDbo.resourceRowCount`, the number of
+   * rows the write path recorded before the journal existed. Counted once, before record 0, which
+   * keeps it; the hash replaces the count from then on.
    */
-  private fun establishBaseline(pod: String, podId: ObjectId, loaded: Long) {
-    if (!podDao.raiseResourceRowCountTo(podId, loaded)) {
-      logger.info { "Pod $pod already carried a resource row count by the time its baseline was written — left as it stands" }
-    }
-  }
-
-  /**
-   * Re-read both numbers and say whether the shortfall is still there.
-   *
-   * **What this rules out is values in motion**, and only that: a set that started or finished
-   * between the recovery's two reads moves one of them, and the mismatch does not survive the
-   * second look. It is deliberately not the guard against a recovery landing *inside* a set, where
-   * both numbers are perfectly still and a second look sees the same pair — nothing here could tell
-   * that apart. What covers that case is the order the sink writes in: deletes are subtracted
-   * before their rows go, so a set in flight leaves the count below the collection, never above it,
-   * and the branch this guards is not reached at all.
-   *
-   * Between them they leave one way for a shortfall to be wrong — a delta that never landed — which
-   * `BackupSinkPodChangeListener.moveRowCount` bounds at a single report.
-   *
-   * Counted rather than loaded: the pod's rows are already in hand, and re-reading their N-Quads to
-   * learn a number the index can answer would be the expensive way to ask.
-   */
-  private fun shortfallPersists(podId: ObjectId, recorded: Long, loaded: Long): Boolean {
-    val recordedNow = podDao.fetchById(podId)?.resourceRowCount ?: return false
-    val rowsNow = rdfResourceBackupDao.countByPod(podId)
-    return recordedNow == recorded && rowsNow == loaded
+  private fun rowsMissingAgainstCount(podId: ObjectId, loaded: Long): Long {
+    val recorded = podDao.fetchById(podId)?.resourceRowCount ?: return 0
+    return (recorded - loaded).coerceAtLeast(0)
   }
 
   companion object {
