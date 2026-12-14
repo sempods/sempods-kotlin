@@ -72,8 +72,14 @@ internal class PodJournal internal constructor(
     checkpoints.createIndex(Indexes.ascending(Fields.POD, Fields.CONSUMER), IndexOptions().unique(true))
   }
 
-  /** [pod]'s head, or `null` while its chain has not started. */
+  /** [pod]'s head, or `null` if its head document is absent. */
   fun head(pod: PodId): PodHead? = heads.find(Filters.eq(Fields.ID, pod.objectId())).first()?.toHead()
+
+  /** A record above 0 proves that [pod] had a head, even if the record itself was only staged. */
+  fun hasRecordsAfterStart(pod: PodId): Boolean =
+    records.find(
+      Filters.and(Filters.eq(Fields.POD, pod.objectId()), Filters.gt(Fields.SEQUENCE, 0L)),
+    ).projection(Document(Fields.ID, 1)).first() != null
 
   /**
    * Starts [pod]'s chain at [state]: record 0, then the head at it, naming [writer]. [missingRows]

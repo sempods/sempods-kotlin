@@ -178,22 +178,32 @@ record it missed. It catches up with the next commit.
 (`StateHash`). The writer moves it with the net delta. `"é"` and `"\u00E9"` parse to one literal and
 give one line.
 
-**Record 0.** A pod without a head starts its chain at its first load: its rows are the state at
-sequence 0, and record 0 carries their hash. A pod whose rows predate the journal has a
+**Record 0.** On first load, the pod's rows are the state at sequence 0, and record 0 carries
+their hash. A pod whose rows predate the journal has a
 `resourceRowCount` on its registry row. Record 0 keeps how many rows fell short of it
 (`missingRows`), and every load reports them again; the chain starts from the rows that are there.
 Nothing maintains the count any more.
+
+**Partial restores.** A missing head permits initialization only if there is no restart checkpoint
+and no record above 0. Record 0 alone can be left by an interrupted first load. If a checkpoint
+survives a missing head or exceeds the restored head, or a later record survives a missing head,
+recovery leaves the journal untouched. The highest record could still be staged. Starting at 0
+would let the next write discard decided records.
 
 The load reports, at ERROR and with pod and sequence (`RecoveryFinding`):
 
 | Finding | Example |
 |---|---|
+| An inconsistent head | The checkpoint is 2 and the head is missing or at 1 |
 | A gap below the head | Record 5 is gone while 4 and 6 are there |
 | A lost tail | The head is at 9, the last record is 8; or the record at the head is gone |
 | A state that fails the head's hash | A row was deleted from `resources` |
 | Rows short of the old count | Record 0 says 2 rows were missing |
 
-After a gap, a lost tail or a failed hash the store serves the state it reached and refuses writes.
+After an inconsistent head, a gap, a lost tail or a failed hash the store serves the state it
+reached and refuses writes. With an inconsistent head only the loaded rows are available: no
+record is replayed, so a read may see the record after the checkpoint half written, where the base
+stopped between its rows.
 Below the head it cannot apply the next record. On a state that fails its hash, a write would move
 the hash by a delta against the wrong state: writing a lost resource again would count its quads
 twice, and the hash would never match again. Rows short of the old count refuse nothing, since
@@ -203,8 +213,7 @@ record 0 accepted the state without them. What an operator does then is open
 ## Pod deletion
 
 A pod's store is set up through `PodGraphStores.create` before its registry row is written
-(`AdminPodsEndpoint`); the in-memory backend has nothing to set up, since a pod without a head starts
-its chain at its first load.
+(`AdminPodsEndpoint`). The in-memory backend starts a new pod's chain at its first load.
 
 `SempodsFacade.deletePod` drops the pod's store through `PodGraphStores.drop` while the registry row
 is still there: here the restart base's rows, the journal and the cached `MemoryStore`. It removes the

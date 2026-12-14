@@ -134,13 +134,11 @@ class PodRepositoryCache @Inject internal constructor(
    * checkpoint up to the head, and checks the state it reached against the head's hash. The rows may
    * already hold part of the record after the checkpoint; replaying it leaves the same state.
    *
-   * A pod without a head starts its chain here: its rows are the state at sequence 0, checked first
-   * against `PodDbo.resourceRowCount` as the write path left it, and record 0 carries their hash and
-   * how many rows were missing. Every load reports those rows again.
+   * A first load checks the rows against `PodDbo.resourceRowCount`. Record 0 carries their hash and
+   * the number of missing rows, which every load reports again.
    *
-   * What it finds wrong — a gap below the head, a lost tail or a missing record at the head, a state
-   * that fails its hash — is logged
-   * at ERROR and kept on the store. The store then serves the state it reached, and refuses writes.
+   * The store reports inconsistent journal metadata, gaps, lost tails and hash failures at ERROR.
+   * It then serves the state it reached and refuses writes.
    */
   private fun recover(store: InMemoryPodRepository, repo: SailRepository, pod: String, podId: ObjectId) {
     val pid = podId.toPodId()
@@ -156,8 +154,24 @@ class PodRepositoryCache @Inject internal constructor(
       }
     }
 
+    val existing = podJournal.head(pid)
+    val checkpoint = restartBase.checkpoint(pid)
+    // Starting at 0 would let the next commit delete the old records as if they were staged.
+    val inconsistent = when {
+      existing == null && (checkpoint != null || podJournal.hasRecordsAfterStart(pid)) ->
+        "the head is missing from an existing journal"
+      existing != null && checkpoint != null && checkpoint > existing.sequence ->
+        "the checkpoint at $checkpoint is ahead of the head at ${existing.sequence}"
+      else -> null
+    }
+    if (inconsistent != null) {
+      val finding = RecoveryFinding(RecoveryFinding.Kind.INCONSISTENT_HEAD, pid, checkpoint ?: 0, inconsistent)
+      logger.error { "Pod $pod: $finding" }
+      store.recoveryFindings = listOf(finding)
+      return
+    }
     val findings = mutableListOf<RecoveryFinding>()
-    val head = podJournal.head(pid)?.also {
+    val head = existing?.also {
       podJournal.startOf(pid)?.missingRows?.takeIf { it > 0 }?.let { missing ->
         findings += RecoveryFinding(
           RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, pid, 0,
@@ -179,7 +193,7 @@ class PodRepositoryCache @Inject internal constructor(
       started
     }
 
-    store.loadedAt(restartBase.checkpoint(pid) ?: 0)
+    store.loadedAt(checkpoint ?: 0)
     // Once the base failed a record, it applies no later one: its checkpoint would pass the record
     // it missed. It catches up from there with the next commit.
     var baseFollows = true

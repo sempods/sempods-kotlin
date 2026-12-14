@@ -473,6 +473,127 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(store.statementsNow(), restarted.statementsNow())
   }
 
+  @Test
+  fun `a missing head with a checkpoint at 2 must not start another chain at 0`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    add(store, named(pod, "b", "B"))
+    assertEquals(2L, base.checkpoint(pod.pid))
+    db.getCollection(SempodsCollections.JOURNAL_HEADS).deleteOne(Filters.eq("_id", pod.id))
+
+    val loaded = start().store(pod)
+
+    val finding = loaded.recoveryFindings.single()
+    assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, finding.kind)
+    assertEquals(2L, finding.sequence)
+    assertEquals(pod.pid, finding.pod)
+    assertTrue(journal.head(pod.pid) == null, "the load must leave the missing head for recovery")
+    assertEquals(2L, base.checkpoint(pod.pid))
+    assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
+  }
+
+  @Test
+  fun `the next write cannot replace decided records after a restore without head and checkpoints`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    add(store, named(pod, "b", "B"))
+    val ids = recordsOf(pod).map { it.writeId }
+    assertEquals(2, ids.size)
+    db.getCollection(SempodsCollections.JOURNAL_HEADS).deleteOne(Filters.eq("_id", pod.id))
+    db.getCollection(SempodsCollections.JOURNAL_CHECKPOINTS).deleteMany(Filters.eq("podId", pod.id))
+
+    val loaded = start().store(pod)
+    assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
+
+    assertEquals(ids, recordsOf(pod).map { it.writeId }, "both original records must survive")
+    assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, loaded.recoveryFindings.single().kind)
+    assertTrue(journal.head(pod.pid) == null)
+    assertTrue(base.checkpoint(pod.pid) == null)
+    assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, start().store(pod).recoveryFindings.single().kind)
+  }
+
+  @Test
+  fun `a restored head older than the checkpoint must be reported`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    val heads = db.getCollection(SempodsCollections.JOURNAL_HEADS)
+    val key = Filters.eq("_id", pod.id)
+    add(store, named(pod, "a", "A"))
+    val old = assertNotNull(heads.find(key).first())
+    add(store, named(pod, "b", "B"))
+    heads.replaceOne(key, old)
+
+    val loaded = start().store(pod)
+
+    assertEquals(2L, base.checkpoint(pod.pid))
+    assertEquals(1L, journal.head(pod.pid)?.sequence)
+    assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, loaded.recoveryFindings.single().kind)
+    assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
+  }
+
+  @Test
+  fun `a checkpoint at 0 still proves a head existed`() {
+    val pod = newPod()
+    start().store(pod)
+    assertEquals(0L, base.checkpoint(pod.pid))
+    db.getCollection(SempodsCollections.JOURNAL_HEADS).deleteOne(Filters.eq("_id", pod.id))
+
+    val loaded = start().store(pod)
+
+    assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, loaded.recoveryFindings.single().kind)
+    assertTrue(journal.head(pod.pid) == null)
+  }
+
+  @Test
+  fun `record 0 alone allows an interrupted first load to finish`() {
+    val pod = newPod()
+    start().store(pod)
+    db.getCollection(SempodsCollections.JOURNAL_HEADS).deleteOne(Filters.eq("_id", pod.id))
+    db.getCollection(SempodsCollections.JOURNAL_CHECKPOINTS).deleteMany(Filters.eq("podId", pod.id))
+
+    val loaded = start().store(pod)
+
+    assertTrue(loaded.recoveryFindings.isEmpty())
+    assertEquals(0L, journal.head(pod.pid)?.sequence)
+    assertEquals(0L, base.checkpoint(pod.pid))
+    add(loaded, named(pod, "a", "A"))
+    assertEquals(1L, journal.head(pod.pid)?.sequence)
+    assertEquals(named(pod, "a", "A").toModel(), start().store(pod).statementsNow())
+  }
+
+  @Test
+  fun `a held store forwards refusal after a lost tail as well as reads`() {
+    val pod = newPod()
+    add(start().store(pod), named(pod, "a", "A"))
+    val cache = start()
+    val held = cache.store(pod)
+    assertTrue(held.recoveryFindings.isEmpty())
+    cache.invalidate(pod.name)
+    deleteRecord(pod, 1)
+    assertEquals(RecoveryFinding.Kind.LOST_TAIL, cache.store(pod).recoveryFindings.single().kind)
+    assertEquals(named(pod, "a", "A").toModel(), held.statementsNow())
+    assertFailsWith<IllegalStateException> { add(held, named(pod, "b", "B")) }
+    assertEquals(1L, journal.head(pod.pid)?.sequence)
+  }
+
+  @Test
+  fun `a held store cannot follow a new pod with the same name`() {
+    val pod = newPod()
+    val cache = start()
+    val held = cache.store(pod)
+    cache.invalidate(pod.name)
+    sempodsFacade.deletePod(pod.name)
+    val next = sempodsTestFactory.newPod(name = pod.name, createPublicContext = false)
+    assertTrue(pod.id != next.id)
+    val current = cache.store(next)
+    add(current, named(next, "c", "C"))
+    assertFailsWith<IllegalStateException> { held.statementsNow() }
+    assertFailsWith<IllegalStateException> { add(held, named(pod, "b", "B")) }
+    assertEquals(1L, journal.head(next.pid)?.sequence)
+  }
+
   private fun setRowCount(pod: PodDbo, count: Long) {
     db.getCollection(SempodsCollections.PODS).updateOne(Filters.eq("_id", pod.id), Updates.set("resourceRowCount", count))
   }

@@ -17,6 +17,9 @@ internal data class RecoveryFinding(val kind: Kind, val pod: PodId, val sequence
     /** Rows the count on the pod's registry row recorded were gone when record 0 started the chain. */
     ROWS_MISSING_AGAINST_COUNT(refusesWrites = false),
 
+    /** A checkpoint or a later record survives a missing head, or the checkpoint is ahead of it. */
+    INCONSISTENT_HEAD(refusesWrites = true),
+
     /** A record below the head is missing. */
     GAP(refusesWrites = true),
 
