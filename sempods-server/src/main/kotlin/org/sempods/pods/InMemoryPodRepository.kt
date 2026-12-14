@@ -60,9 +60,12 @@ internal class InMemoryPodRepository(
   /** Whether the record being applied goes to the listeners; a replay at load does not. */
   private var notify = false
 
-  /** What the load of this store found wrong, for the tests and the log. */
+  /** What the load of this store found wrong; a finding of a kind that refuses writes stops them. */
   @Volatile
   internal var recoveryFindings: List<RecoveryFinding> = emptyList()
+
+  override val writeRefusal: String?
+    get() = recoveryFindings.firstOrNull { it.kind.refusesWrites }?.toString()
 
   override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
     rdfRepository.connection.use(block)
@@ -98,7 +101,7 @@ internal class InMemoryPodRepository(
     val change = when (val c = record.change) {
       is ChangeRecord.Change.Data -> GraphChange.Delta(c.context, c.added, c.removed)
       is ChangeRecord.Change.ContextRemoved -> GraphChange.DropContext(c.context)
-      ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> null
+      is ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> null
     }
     if (change != null) {
       this.notify = live

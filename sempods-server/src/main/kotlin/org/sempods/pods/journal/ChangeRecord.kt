@@ -62,8 +62,18 @@ internal class ChangeRecord(
   /** What a record says. */
   sealed interface Change {
 
-    /** Record 0: the chain starts at the state its hash names. It changes nothing. */
-    data object Start : Change
+    /**
+     * Record 0: the chain starts at the state its hash names. It changes nothing.
+     *
+     * [missingRows] is how many rows of an existing pod were gone against the count its registry row
+     * kept when the chain started. The chain accepts the state without them, and every load reports
+     * them again.
+     */
+    data class Start(val missingRows: Long = 0) : Change {
+      init {
+        require(missingRows >= 0) { "a count of missing rows is not negative" }
+      }
+    }
 
     /** The net data change of one commit, in one context. */
     class Data(val context: IRI, added: Model, removed: Model) : Change {

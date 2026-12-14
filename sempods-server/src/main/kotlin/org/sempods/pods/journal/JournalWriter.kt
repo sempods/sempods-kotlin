@@ -21,6 +21,9 @@ internal interface JournaledStore {
   /** The sequence of the last record this store applied (R3). */
   val applied: Long
 
+  /** Why this store refuses writes although it stands at the head, or `null` where it takes them. */
+  val writeRefusal: String? get() = null
+
   /**
    * What [change] changes in this store now, as a record would carry it: the net data change, or a
    * context's removal with the quads it holds. `null` for a data change that changes nothing.
@@ -63,6 +66,7 @@ internal class JournalWriter @Inject constructor(
     val pod = store.podId
     val head = checkNotNull(journal.head(pod)) { "the journal of $pod has not started; its store was loaded without it" }
     check(head.writer == writer) { "$writer no longer writes $pod: the head names ${head.writer} (R1)" }
+    store.writeRefusal?.let { error("the store of $pod refuses writes until its finding is resolved: $it") }
     check(store.applied == head.sequence) {
       "the store of $pod is at ${store.applied} while its head is at ${head.sequence}; it refuses writes until it is loaded again"
     }

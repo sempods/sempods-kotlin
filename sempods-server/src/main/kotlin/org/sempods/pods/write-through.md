@@ -16,6 +16,10 @@ record; the store applies it afterwards. Three collections hold it (package `jou
   pod's writer and the state hash after it.
 - `journal.checkpoints` — how far each consumer of the journal has applied it.
 
+Every write to them waits for a majority's on-disk journal (`WriteConcern.MAJORITY` with `j`),
+whatever the connection string asks for. A decided write has been answered, so it has to survive a
+crash of MongoDB.
+
 The in-memory store (`MemoryStore` behind each `InMemoryPodRepository`) is volatile. It comes back
 from the **restart base**: the consumer of the journal that keeps the pod's quads as `resources`
 rows, one per `(resource, context)`, with its checkpoint.
@@ -166,7 +170,8 @@ give one line.
 
 **Record 0.** A pod without a head starts its chain at its first load: its rows are the state at
 sequence 0, and record 0 carries their hash. A pod whose rows predate the journal has a
-`resourceRowCount` on its registry row; rows short of it are reported before record 0 is written.
+`resourceRowCount` on its registry row. Record 0 keeps how many rows fell short of it
+(`missingRows`), and every load reports them again; the chain starts from the rows that are there.
 Nothing maintains the count any more.
 
 The load reports, at ERROR and with pod and sequence (`RecoveryFinding`):
@@ -176,10 +181,13 @@ The load reports, at ERROR and with pod and sequence (`RecoveryFinding`):
 | A gap below the head | Record 5 is gone while 4 and 6 are there |
 | A lost tail | The head is at 9, the last record is 8 |
 | A state that fails the head's hash | A row was deleted from `resources` |
-| Rows short of the old count | Before record 0 |
+| Rows short of the old count | Record 0 says 2 rows were missing |
 
-After a gap or a lost tail the store serves the state it reached and refuses writes, because it
-stands below the head. What an operator does then is open
+After a gap, a lost tail or a failed hash the store serves the state it reached and refuses writes.
+Below the head it cannot apply the next record. On a state that fails its hash, a write would move
+the hash by a delta against the wrong state: writing a lost resource again would count its quads
+twice, and the hash would never match again. Rows short of the old count refuse nothing, since
+record 0 accepted the state without them. What an operator does then is open
 ([graph store proposal](../../../../../../../docs/proposals/graph-store.md#open-questions)).
 
 ## Pod deletion

@@ -1,6 +1,7 @@
 package org.sempods.pods.journal
 
 import com.google.inject.Inject
+import com.mongodb.WriteConcern
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.Updates
@@ -330,26 +331,39 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a row deleted from the restart base is reported against the hash`() {
+  fun `every write of the journal waits for a majority's on-disk journal, whatever the client asks for`() {
+    val loose = PodJournal(db.withWriteConcern(WriteConcern.W1), faults)
+
+    assertEquals(List(3) { WriteConcern.MAJORITY.withJournal(true) }, loose.writeConcerns)
+  }
+
+  @Test
+  fun `a row deleted from the restart base is reported against the hash, and the store refuses writes`() {
     val pod = newPod()
     val store = start().store(pod)
     add(store, named(pod, "a", "A"))
     add(store, named(pod, "b", "B"))
     rows.delete(pod.id!!, URI("https://pods.test/${pod.name}/a"), URI(context(pod).stringValue()))
 
-    val finding = start().store(pod).recoveryFindings.single()
+    val damaged = start().store(pod)
+    val finding = damaged.recoveryFindings.single()
 
     assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, finding.kind)
     assertEquals(pod.pid, finding.pod)
     assertEquals(2L, finding.sequence)
+    assertEquals(named(pod, "b", "B").toModel(), damaged.statementsNow(), "the store serves the state it reached")
+    // Writing the lost resource again would count its quads into the head's hash a second time.
+    assertFailsWith<IllegalStateException> { add(damaged, named(pod, "a", "A")) }
+    assertEquals(2L, journal.head(pod.pid)?.sequence, "the refused write took no number")
+    assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, start().store(pod).recoveryFindings.single().kind)
   }
 
   @Test
-  fun `an existing pod with rows missing against its count is reported before record 0`() {
+  fun `an existing pod with rows missing against its count keeps them in record 0, and every load reports them`() {
     val pod = newPod()
     val statements = named(pod, "a", "A")
     rows.upsert(pod.id!!, URI("https://pods.test/${pod.name}/a"), URI(context(pod).stringValue()), RdfWriterUtil.writeNQuads(statements.toModel()))
-    setRowCount(pod, 2)
+    setRowCount(pod, 3)
 
     val store = start().store(pod)
 
@@ -357,6 +371,12 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, finding.kind)
     assertEquals(0L, finding.sequence)
     assertEquals(StateHash.of(statements), journal.head(pod.pid)?.state, "record 0 carries the hash of what was there")
+    assertEquals(ChangeRecord.Change.Start(missingRows = 2), journal.startOf(pod.pid))
+
+    add(store, named(pod, "b", "B"))
+    val reloaded = start().store(pod).recoveryFindings
+    assertEquals(listOf(RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT), reloaded.map { it.kind }, "a later load reports them again")
+    assertEquals(0L, reloaded.single().sequence)
   }
 
   @Test
@@ -370,7 +390,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
 
     assertEquals(emptyList(), store.recoveryFindings)
     assertEquals(statements.toModel(), store.statementsNow())
-    assertEquals(ChangeRecord.Change.Start, journal.records(pod.pid, after = -1, upTo = 0).single().change)
+    assertEquals(ChangeRecord.Change.Start(missingRows = 0), journal.startOf(pod.pid))
     assertEquals(0L, base.checkpoint(pod.pid))
 
     add(store, named(pod, "b", "B"))

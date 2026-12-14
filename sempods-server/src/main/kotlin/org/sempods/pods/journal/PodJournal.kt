@@ -1,6 +1,7 @@
 package org.sempods.pods.journal
 
 import com.google.inject.Inject
+import com.mongodb.WriteConcern
 import com.mongodb.MongoWriteException
 import com.mongodb.client.MongoCollection
 import com.mongodb.client.MongoDatabase
@@ -33,6 +34,9 @@ import java.time.Instant
  * MongoDB here runs without a replica set, so no transaction spans two documents. A write is
  * decided by one conditional update of the pod's head document ([decide]); everything else is
  * ordered around that update.
+ *
+ * Every write here waits for the on-disk journal of a majority ([WRITE_CONCERN]), whatever the
+ * connection string asks for: a decided write is answered, so it has to survive a crash of MongoDB.
  */
 internal class PodJournal internal constructor(
   db: MongoDatabase,
@@ -52,9 +56,12 @@ internal class PodJournal internal constructor(
     faults,
   )
 
-  private val records: MongoCollection<Document> = db.getCollection(recordsName)
-  private val heads: MongoCollection<Document> = db.getCollection(headsName)
-  private val checkpoints: MongoCollection<Document> = db.getCollection(checkpointsName)
+  private val records: MongoCollection<Document> = db.getCollection(recordsName).withWriteConcern(WRITE_CONCERN)
+  private val heads: MongoCollection<Document> = db.getCollection(headsName).withWriteConcern(WRITE_CONCERN)
+  private val checkpoints: MongoCollection<Document> = db.getCollection(checkpointsName).withWriteConcern(WRITE_CONCERN)
+
+  /** The write concern of each collection, for a test. */
+  internal val writeConcerns: List<WriteConcern> get() = listOf(records, heads, checkpoints).map { it.writeConcern }
 
   init {
     // `part` from the start, so the split records of R6 need no new unique index.
@@ -69,11 +76,12 @@ internal class PodJournal internal constructor(
   fun head(pod: PodId): PodHead? = heads.find(Filters.eq(Fields.ID, pod.objectId())).first()?.toHead()
 
   /**
-   * Starts [pod]'s chain at [state]: record 0, then the head at it, naming [writer]. Answers the head
-   * that is there afterwards, which is another's where a start raced this one.
+   * Starts [pod]'s chain at [state]: record 0, then the head at it, naming [writer]. [missingRows]
+   * goes into record 0 ([ChangeRecord.Change.Start]). Answers the head that is there afterwards,
+   * which is another's where a start raced this one.
    */
-  fun start(pod: PodId, state: StateHash, writer: String, writeId: String): PodHead {
-    val record = ChangeRecord(pod, 0, writeId, Instant.now(), state, ChangeRecord.Change.Start)
+  fun start(pod: PodId, state: StateHash, writer: String, writeId: String, missingRows: Long = 0): PodHead {
+    val record = ChangeRecord(pod, 0, writeId, Instant.now(), state, ChangeRecord.Change.Start(missingRows))
     insertIgnoringDuplicate(records, record.toDocument(stagedBy = writer))
     insertIgnoringDuplicate(
       heads,
@@ -146,6 +154,10 @@ internal class PodJournal internal constructor(
     deleteStaged(record)
     return Decision.Refused("the head of ${record.pod} no longer names ${expected.sequence} and ${expected.writer}")
   }
+
+  /** [pod]'s record 0, or `null` where its chain has not started. */
+  fun startOf(pod: PodId): ChangeRecord.Change.Start? =
+    records(pod, after = -1, upTo = 0).singleOrNull()?.change as? ChangeRecord.Change.Start
 
   /** The records of [pod] after [after] up to [upTo], in order, each whole. */
   fun records(pod: PodId, after: Long, upTo: Long): List<ChangeRecord> =
@@ -226,6 +238,7 @@ internal class PodJournal internal constructor(
     const val WRITER = "writer"
     const val ADDED = "added"
     const val REMOVED = "removed"
+    const val MISSING_ROWS = "missingRows"
     const val CONSUMER = "consumer"
   }
 
@@ -237,6 +250,9 @@ internal class PodJournal internal constructor(
   }
 
   private companion object {
+
+    /** A majority's on-disk journal: on a single MongoDB, its own. */
+    val WRITE_CONCERN: WriteConcern = WriteConcern.MAJORITY.withJournal(true)
 
     /** Below MongoDB's 16 MiB document limit, with room for the other fields. */
     const val MAX_RECORD_BYTES = 15 * 1024 * 1024
@@ -270,10 +286,11 @@ internal class PodJournal internal constructor(
         .putNotNull(Fields.WRITER, (change as? ChangeRecord.Change.Handover)?.writer)
         .putNotNull(Fields.ADDED, added)
         .putNotNull(Fields.REMOVED, removed)
+        .putNotNull(Fields.MISSING_ROWS, (change as? ChangeRecord.Change.Start)?.missingRows?.takeIf { it > 0 })
     }
 
     fun ChangeRecord.kind(): String = when (change) {
-      ChangeRecord.Change.Start -> Kinds.START
+      is ChangeRecord.Change.Start -> Kinds.START
       is ChangeRecord.Change.Data -> Kinds.DATA
       is ChangeRecord.Change.ContextRemoved -> Kinds.CONTEXT_REMOVED
       is ChangeRecord.Change.Handover -> Kinds.HANDOVER
@@ -291,7 +308,7 @@ internal class PodJournal internal constructor(
       check(parts == 1) { "record $sequence of ${getObjectId(Fields.POD)} has $parts parts; this server reads whole records only" }
       val context = getString(Fields.CONTEXT)?.let(Values::iri)
       val change = when (val kind = getString(Fields.KIND)) {
-        Kinds.START -> ChangeRecord.Change.Start
+        Kinds.START -> ChangeRecord.Change.Start((get(Fields.MISSING_ROWS) as? Number)?.toLong() ?: 0)
         Kinds.DATA -> ChangeRecord.Change.Data(checkNotNull(context), quads(Fields.ADDED), quads(Fields.REMOVED))
         Kinds.CONTEXT_REMOVED -> ChangeRecord.Change.ContextRemoved(checkNotNull(context), quads(Fields.REMOVED))
         Kinds.HANDOVER -> ChangeRecord.Change.Handover(getString(Fields.WRITER))

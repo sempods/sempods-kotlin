@@ -129,11 +129,11 @@ class PodRepositoryCache @Inject internal constructor(
    * already hold part of the record after the checkpoint; replaying it leaves the same state.
    *
    * A pod without a head starts its chain here: its rows are the state at sequence 0, checked first
-   * against `PodDbo.resourceRowCount` as the write path left it, and record 0 carries their hash.
+   * against `PodDbo.resourceRowCount` as the write path left it, and record 0 carries their hash and
+   * how many rows were missing. Every load reports those rows again.
    *
    * What it finds wrong — a gap below the head, a lost tail, a state that fails its hash — is logged
-   * at ERROR and kept on the store. The store then serves the state it reached, and refuses writes
-   * while it stands below the head.
+   * at ERROR and kept on the store. The store then serves the state it reached, and refuses writes.
    */
   private fun recover(store: InMemoryPodRepository, repo: SailRepository, pod: String, podId: ObjectId) {
     val pid = podId.toPodId()
@@ -150,9 +150,24 @@ class PodRepositoryCache @Inject internal constructor(
     }
 
     val findings = mutableListOf<RecoveryFinding>()
-    val head = podJournal.head(pid) ?: run {
-      rowsMissingAgainstCount(pid, podId, rows.size.toLong())?.let(findings::add)
-      val started = podJournal.start(pid, StateHash.of(store.statementsNow()), journalWriter.writer, journalWriter.newWriteId())
+    val head = podJournal.head(pid)?.also {
+      podJournal.startOf(pid)?.missingRows?.takeIf { it > 0 }?.let { missing ->
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, pid, 0,
+          "$missing resource row(s) were missing against the recorded count when record 0 started the chain",
+        )
+      }
+    } ?: run {
+      val missing = rowsMissingAgainstCount(podId, rows.size.toLong())
+      if (missing > 0) {
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, pid, 0,
+          "$missing resource row(s) are missing against the recorded count; what is missing did not go through a delete",
+        )
+      }
+      val started = podJournal.start(
+        pid, StateHash.of(store.statementsNow()), journalWriter.writer, journalWriter.newWriteId(), missing,
+      )
       podJournal.moveCheckpoint(pid, RestartBase.CONSUMER, 0)
       started
     }
@@ -199,17 +214,13 @@ class PodRepositoryCache @Inject internal constructor(
   }
 
   /**
-   * Whether the rows of a pod without a journal fall short of `PodDbo.resourceRowCount`, the number
-   * of rows the write path recorded before the journal existed. Checked once, before record 0; the
-   * hash replaces the count from then on.
+   * How many rows of a pod without a journal fall short of `PodDbo.resourceRowCount`, the number of
+   * rows the write path recorded before the journal existed. Counted once, before record 0, which
+   * keeps it; the hash replaces the count from then on.
    */
-  private fun rowsMissingAgainstCount(pod: PodId, podId: ObjectId, loaded: Long): RecoveryFinding? {
-    val recorded = podDao.fetchById(podId)?.resourceRowCount ?: return null
-    if (recorded <= loaded) return null
-    return RecoveryFinding(
-      RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, pod, 0,
-      "$loaded of $recorded recorded resource row(s) are there; what is missing did not go through a delete",
-    )
+  private fun rowsMissingAgainstCount(podId: ObjectId, loaded: Long): Long {
+    val recorded = podDao.fetchById(podId)?.resourceRowCount ?: return 0
+    return (recorded - loaded).coerceAtLeast(0)
   }
 
   companion object {

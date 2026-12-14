@@ -8,18 +8,23 @@ import org.sempods.pods.PodId
  */
 internal data class RecoveryFinding(val kind: Kind, val pod: PodId, val sequence: Long, val detail: String) {
 
-  enum class Kind {
-    /** Rows the count on the pod's registry row recorded are gone, found before record 0. */
-    ROWS_MISSING_AGAINST_COUNT,
+  /**
+   * The kinds, and whether the store refuses writes after one. A write on a state the journal does
+   * not vouch for would move the head's hash by a delta against the wrong state, and the hash would
+   * never match again, even once the data is repaired.
+   */
+  enum class Kind(val refusesWrites: Boolean) {
+    /** Rows the count on the pod's registry row recorded were gone when record 0 started the chain. */
+    ROWS_MISSING_AGAINST_COUNT(refusesWrites = false),
 
     /** A record below the head is missing. */
-    GAP,
+    GAP(refusesWrites = true),
 
     /** The head names a sequence above the last record. */
-    LOST_TAIL,
+    LOST_TAIL(refusesWrites = true),
 
     /** The state the load reached does not match the hash of the record it reached. */
-    STATE_MISMATCH,
+    STATE_MISMATCH(refusesWrites = true),
   }
 
   override fun toString(): String = "$kind of pod $pod at $sequence: $detail"

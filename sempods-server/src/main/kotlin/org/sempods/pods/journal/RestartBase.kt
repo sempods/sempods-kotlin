@@ -34,7 +34,7 @@ internal class RestartBase @Inject constructor(
   /** Applies [record] to the rows, then moves the checkpoint to it. */
   fun apply(record: ChangeRecord) {
     when (val change = record.change) {
-      ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> Unit
+      is ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> Unit
       is ChangeRecord.Change.Data -> rewrite(record.pod, change.added, change.removed)
       is ChangeRecord.Change.ContextRemoved -> rows.deleteByPodAndContext(record.pod.objectId(), URI(change.context.stringValue()))
     }
