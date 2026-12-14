@@ -137,7 +137,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
     assertNotNull(podRepositoryCache.get(pod1.name))
     assertNotNull(podRepositoryCache.get(pod2.name))
 
-    // The backup sink mirrored each seeded resource — both pods have a backup row to clean up.
+    // The restart base holds each seeded resource — both pods have a row to clean up.
     assertEquals(1, backupDao.fetchAllByPod(pod1Id).size, "backup row must exist before deletion")
 
     deletePodViaAdminApi(pod1.name)

@@ -11,6 +11,7 @@ import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.oauth.PodRefreshTokenStore
@@ -49,6 +50,8 @@ class SempodsFacadeDeletionTest {
   private val refreshTokenStore = mockk<PodRefreshTokenStore>(relaxed = true)
   private val backupDao = mockk<RdfResourceBackupDao>(relaxed = true)
 
+  private val journal = mockk<PodJournal>(relaxed = true)
+
   private lateinit var cache: PodRepositoryCache
 
   /** The deployment's binding: the in-memory one until a test binds another. */
@@ -59,6 +62,7 @@ class SempodsFacadeDeletionTest {
   private val facade = SempodsFacade(
     podDao = podDao,
     backupDao = backupDao,
+    podJournal = journal,
     podMediaDao = mockk(relaxed = true),
     podContextsDao = mockk(relaxed = true),
     podGrantsDao = mockk(relaxed = true),
@@ -79,6 +83,9 @@ class SempodsFacadeDeletionTest {
       rdfResourceBackupDao = backupDao,
       podDao = podDao,
       podChangeDispatcher = mockk(relaxed = true),
+      podJournal = journal,
+      journalWriter = mockk(relaxed = true),
+      restartBase = mockk(relaxed = true),
     )
   }
 
@@ -89,6 +96,7 @@ class SempodsFacadeDeletionTest {
     facade.deletePod(checkedId)
 
     verify { backupDao.deleteByPod(checkedId) }
+    verify { journal.deleteByPod(checkedId.toPodId()) }
   }
 
   @Test
@@ -108,6 +116,7 @@ class SempodsFacadeDeletionTest {
 
     assertEquals(listOf("alice"), dropped.map { it.name })
     verify { backupDao.deleteByPod(checkedId) }
+    verify { journal.deleteByPod(checkedId.toPodId()) }
   }
 
   @Test

@@ -38,6 +38,15 @@ internal object SempodsCollections {
   /** Context registry, per pod. */
   const val CONTEXTS = "contexts"
 
+  /** The pods' change records, one row per record and part (`pods/write-through.md`). */
+  const val JOURNAL = "journal"
+
+  /** Each pod's head: the sequence decided last. One update of it decides a write. */
+  const val JOURNAL_HEADS = "journal.heads"
+
+  /** How far each consumer of a pod's journal has applied it. */
+  const val JOURNAL_CHECKPOINTS = "journal.checkpoints"
+
   /** App-delegated grants — `(podId, appId, webId, scope)`. */
   const val GRANTS = "grants"
 
@@ -101,6 +110,9 @@ internal object SempodsCollections {
     PODS,
     RESOURCES,
     CONTEXTS,
+    JOURNAL,
+    JOURNAL_HEADS,
+    JOURNAL_CHECKPOINTS,
     GRANTS,
     WEB_ID_GRANTS,
     MEDIA,

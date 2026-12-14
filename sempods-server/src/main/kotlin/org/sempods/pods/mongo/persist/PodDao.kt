@@ -87,7 +87,6 @@ class PodDao internal constructor(
       name = name,
       owner = owner,
       displayName = displayName,
-      resourceRowCount = 0L,
       description = description,
     )
     pods.insertOne(dbo.toDocument().putNotNull(PodDboFields.serviceClientEpoch, serviceClientEpoch))
@@ -184,92 +183,6 @@ class PodDao internal constructor(
       Updates.set(PodDboFields.lastModifiedAt, lastModifiedAt),
     )
   }
-
-  /**
-   * Moves [PodDbo.resourceRowCount] by [delta] — the net number of `resources` rows one committed
-   * change set created or removed.
-   *
-   * `$inc` rather than a read-modify-write: it is atomic, so two replicas writing the same pod
-   * cannot lose a delta between them. On a row that predates the field Mongo creates it from `0`,
-   * which is the safe direction — such a pod's count starts *below* what the collection holds, and
-   * a count that is too low never raises the alarm in `PodRepositoryCache`. The first recovery
-   * corrects it.
-   */
-  internal fun bumpResourceRowCount(podId: ObjectId, delta: Long) {
-    pods.updateOne(
-      Filters.eq(PodDboFields.id, podId),
-      Updates.inc(PodDboFields.resourceRowCount, delta),
-    )
-  }
-
-  /**
-   * Sets [PodDbo.resourceRowCount] to what a recovery actually loaded — but only while it still
-   * holds [expected]. Returns whether the write landed.
-   *
-   * The one caller is `PodRepositoryCache`, and re-baselining there is what keeps the alarm a
-   * report of an event rather than a state a pod cannot leave: without it a pod whose rows were
-   * restored through the write path would count them twice — the stale number plus the ones it just
-   * saw arrive — and report a loss on every recovery from then on.
-   *
-   * **Compare-and-set rather than a plain `$set`**, because a recovery's number is a snapshot and
-   * another process may be writing the same pod while it is taken. A bare `$set` would discard a
-   * concurrent [bumpResourceRowCount] — and a discarded *negative* delta leaves the count above the
-   * collection, which is the one direction that raises a false alarm. Guarding on the value that
-   * was read means a delta landing in between makes this miss instead, which costs nothing: the
-   * count is then the writer's, which is the newer of the two.
-   *
-   * `Filters.eq(field, null)` matches an absent field as well as a stored null, so [expected] of
-   * `null` is the guard for a row that predates the count.
-   */
-  internal fun setResourceRowCount(podId: ObjectId, expected: Long?, count: Long): Boolean =
-    pods.updateOne(
-      Filters.and(
-        Filters.eq(PodDboFields.id, podId),
-        Filters.eq(PodDboFields.resourceRowCount, expected),
-      ),
-      Updates.set(PodDboFields.resourceRowCount, count),
-    ).matchedCount > 0L
-
-  /**
-   * Raises [PodDbo.resourceRowCount] to [count], and only ever raises: the update matches a row
-   * whose count is absent or below [count], never one already at or above it. Returns whether it
-   * landed.
-   *
-   * This is how a pod that predates the field gets its first count, and the condition is the whole
-   * of what makes that safe to issue blind. Two things can have touched the row since the recovery
-   * read it as absent, and they need opposite answers: a stray `$inc` (which *creates* the field)
-   * leaves a small number that has to be lifted to the loaded rows, while another replica recovering
-   * the same pod leaves the loaded rows themselves, which must be left exactly alone. A
-   * compare-and-set cannot tell them apart, and adding on top turns the second into double the
-   * collection — a false loss of the pod's whole history at the next recovery. Comparing against the
-   * value instead answers both: below means it is not a baseline yet, at or above means it is.
-   *
-   * A **negative** value is a third thing and is deliberately overwritten rather than preserved: a
-   * count cannot legitimately go below zero, so it can only be a delete set's up-front subtraction
-   * landing on a row that never had a baseline. Keeping it looks like the careful choice and is not,
-   * because the sink subtracts *before* it removes the row, so which way the arithmetic errs depends
-   * on where the caller's row read fell:
-   *
-   * | | rows read before the delete | rows read after it |
-   * |---|---|---|
-   * | overwriting (what this does) | one too high — reported by the next recovery and lowered | exact |
-   * | preserving the subtraction | exact | one too low — nothing ever reports it |
-   *
-   * Overwriting is exact or self-correcting; preserving is exact or silently short for good. Every
-   * outcome of this update is therefore one a later recovery can reach, and it can never write a
-   * count above what the caller loaded, so it cannot manufacture an alarm out of nothing either.
-   */
-  internal fun raiseResourceRowCountTo(podId: ObjectId, count: Long): Boolean =
-    pods.updateOne(
-      Filters.and(
-        Filters.eq(PodDboFields.id, podId),
-        Filters.or(
-          Filters.exists(PodDboFields.resourceRowCount, false),
-          Filters.lt(PodDboFields.resourceRowCount, count),
-        ),
-      ),
-      Updates.set(PodDboFields.resourceRowCount, count),
-    ).matchedCount > 0L
 
   /** Removes the registration stored under [id]. Returns `true` if a row was actually deleted. */
   internal fun delete(id: ObjectId): Boolean =

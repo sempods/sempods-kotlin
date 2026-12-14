@@ -1,0 +1,350 @@
+package org.sempods.pods.journal
+
+import com.google.inject.Inject
+import com.mongodb.client.MongoDatabase
+import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Updates
+import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Statement
+import org.eclipse.rdf4j.model.impl.LinkedHashModel
+import org.eclipse.rdf4j.model.util.Values
+import org.eclipse.rdf4j.model.vocabulary.RDF
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.sempods.SempodsCollections
+import org.sempods.SempodsFacade
+import org.sempods.SempodsIntegrationTest
+import org.sempods.pods.InMemoryPodRepository
+import org.sempods.pods.PodId
+import org.sempods.pods.PodRepositoryCache
+import org.sempods.pods.changes.PodChangeDispatcher
+import org.sempods.pods.mongo.persist.PodDao
+import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.mongo.persist.RdfResourceBackupDao
+import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.store.spi.GraphChange
+import org.sempods.rdf.RdfWriterUtil
+import java.net.URI
+import java.time.Instant
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * The journal under faults: each test makes a commit fail where a crash or a lost answer would, then
+ * loads the pod again as a restart does, with a new [PodRepositoryCache]. The counterexamples are
+ * the graph store proposal's invariant table and #143's acceptance list.
+ */
+class PodJournalFaultTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var db: MongoDatabase
+
+  @Inject
+  private lateinit var sempodsFacade: SempodsFacade
+
+  @Inject
+  private lateinit var rows: RdfResourceBackupDao
+
+  @Inject
+  private lateinit var podDao: PodDao
+
+  /** A crash: nothing in the write path catches it. */
+  private class Crash : Error("simulated crash")
+
+  private class Faults : JournalFaults {
+    var afterStage: (ChangeRecord) -> Unit = {}
+    var afterHeadMove: (ChangeRecord) -> Unit = {}
+    var beforeApply: (ChangeRecord) -> Unit = {}
+    var beforeCheckpoint: (ChangeRecord) -> Unit = {}
+
+    override fun afterStage(record: ChangeRecord) = afterStage.invoke(record)
+    override fun afterHeadMove(record: ChangeRecord) = afterHeadMove.invoke(record)
+    override fun beforeApply(record: ChangeRecord) = beforeApply.invoke(record)
+    override fun beforeCheckpoint(record: ChangeRecord) = beforeCheckpoint.invoke(record)
+  }
+
+  private val faults = Faults()
+  private val journal by lazy { PodJournal(db, faults) }
+  private val base by lazy { RestartBase(rows, journal, faults) }
+  private val writer by lazy { JournalWriter(journal, base, faults) }
+
+  private val name = Values.iri("https://schema.org/name")
+  private val event = Values.iri("https://schema.org/Event")
+
+  @AfterEach
+  fun noFaults() {
+    faults.afterStage = {}
+    faults.afterHeadMove = {}
+    faults.beforeApply = {}
+    faults.beforeCheckpoint = {}
+  }
+
+  /** What a server start builds: a cache that loads each pod from the restart base and the journal. */
+  private fun start() = PodRepositoryCache(sempodsFacade, rows, podDao, PodChangeDispatcher(emptySet()), journal, writer, base)
+
+  private fun PodRepositoryCache.store(pod: PodDbo) = assertNotNull(get(pod.name)) as InMemoryPodRepository
+
+  private val PodDbo.pid: PodId get() = id!!.toPodId()
+
+  private fun context(pod: PodDbo): IRI = Values.iri("https://pods.test/${pod.name}/contexts/main")
+
+  private fun named(pod: PodDbo, resource: String, value: String): List<Statement> {
+    val subject = Values.iri("https://pods.test/${pod.name}/$resource")
+    return listOf(
+      Values.getValueFactory().createStatement(subject, RDF.TYPE, event, context(pod)),
+      Values.getValueFactory().createStatement(subject, name, Values.literal(value), context(pod)),
+    )
+  }
+
+  private fun add(store: InMemoryPodRepository, statements: List<Statement>) =
+    store.commit(GraphChange.Delta(statements.first().context as IRI, added = statements, removed = emptyList()))
+
+  private fun recordsOf(pod: PodDbo): List<ChangeRecord> = journal.records(pod.pid, after = 0, upTo = Long.MAX_VALUE)
+
+  private fun deleteRecord(pod: PodDbo, sequence: Long) {
+    db.getCollection(SempodsCollections.JOURNAL)
+      .deleteOne(Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", sequence)))
+  }
+
+  private fun newPod() = sempodsTestFactory.newPod(createPublicContext = false)
+
+  @Test
+  fun `a crash after the head moved and before the apply is applied once by the restart`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeApply = { throw Crash() }
+
+    assertFailsWith<Crash> { add(store, named(pod, "b", "B")) }
+    noFaults()
+
+    val restarted = start().store(pod)
+    assertEquals(2, restarted.applied)
+    assertTrue(restarted.statementsNow().containsAll(named(pod, "b", "B")), "the decided write is there after the restart")
+    assertEquals(listOf(1L, 2L), recordsOf(pod).map { it.sequence }, "one record per write")
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertEquals(2L, base.checkpoint(pod.pid), "the load brought the restart base up to the head")
+  }
+
+  @Test
+  fun `a crash after the record was staged and before the head moved leaves no write, and the next write replaces the record`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    faults.afterStage = { throw Crash() }
+
+    assertFailsWith<Crash> { add(store, named(pod, "b", "B")) }
+    noFaults()
+    assertEquals(0L, journal.head(pod.pid)?.sequence, "the head did not move")
+    assertEquals(listOf(1L), recordsOf(pod).map { it.sequence }, "the record is staged above the head")
+
+    val restarted = start().store(pod)
+    assertFalse(restarted.statementsNow().containsAll(named(pod, "b", "B")), "a record above the head is not decided")
+    assertEquals(emptyList(), restarted.recoveryFindings)
+
+    add(restarted, named(pod, "c", "C"))
+    val records = recordsOf(pod)
+    assertEquals(listOf(1L), records.map { it.sequence })
+    assertTrue(records.single().added.containsAll(named(pod, "c", "C")), "the staged record gave way to the decided one")
+  }
+
+  @Test
+  fun `a second apply of a record leaves the store and the restart base as they were`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    val record = recordsOf(pod).last()
+    val before = store.statementsNow()
+    val rowsBefore = rows.fetchAllByPod(pod.id!!).map { it.nquads }
+
+    store.apply(record)
+    base.apply(record)
+
+    assertEquals(before, store.statementsNow())
+    assertEquals(1, store.applied)
+    assertEquals(rowsBefore, rows.fetchAllByPod(pod.id!!).map { it.nquads })
+  }
+
+  @Test
+  fun `the old writer's first decision after a handover fails and changes nothing`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    val before = store.statementsNow()
+
+    writer.handOver(pod.pid, to = "replica-2")
+
+    assertFailsWith<IllegalStateException> { add(store, named(pod, "b", "B")) }
+    assertEquals(before, store.statementsNow())
+    assertEquals("replica-2", journal.head(pod.pid)?.writer)
+  }
+
+  @Test
+  fun `a record staged on the head from before a handover is not decided, and the handover stays`() {
+    val pod = newPod()
+    start().store(pod)
+    val oldHead = assertNotNull(journal.head(pod.pid))
+    writer.handOver(pod.pid, to = "replica-2")
+
+    val change = ChangeRecord.Change.Data(context(pod), named(pod, "b", "B").toModel(), LinkedHashModel())
+    val late = ChangeRecord(pod.pid, oldHead.sequence + 1, "late", Instant.now(), oldHead.state, change)
+
+    assertTrue(journal.decide(late, oldHead) is PodJournal.Decision.Refused)
+    val records = recordsOf(pod)
+    assertEquals(listOf(ChangeRecord.Change.Handover("replica-2")), records.map { it.change }, "the handover record is still there")
+  }
+
+  @Test
+  fun `a lost answer to the head's move is settled at the head, and the write is decided once`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    var lost = true
+    faults.afterHeadMove = { if (lost) { lost = false; throw IllegalStateException("the answer is lost") } }
+
+    assertTrue(add(store, named(pod, "b", "B")).changed)
+    add(store, named(pod, "c", "C"))
+
+    assertEquals(listOf(1L, 2L), recordsOf(pod).map { it.sequence })
+    assertEquals(recordsOf(pod).last().writeId, journal.head(pod.pid)?.writeId)
+    assertTrue(store.statementsNow().containsAll(named(pod, "b", "B") + named(pod, "c", "C")))
+  }
+
+  @Test
+  fun `a context's removal holds across a restart before its registry step`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+
+    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+    // The crash: `PodFacade.removeContext` would delete the registry row next (#541).
+
+    val restarted = start().store(pod)
+    assertTrue(restarted.statementsNow().isEmpty())
+    assertTrue(recordsOf(pod).last().change is ChangeRecord.Change.ContextRemoved)
+    assertEquals(emptyList(), restarted.recoveryFindings)
+  }
+
+  @Test
+  fun `removing an empty context leaves a record`() {
+    val pod = newPod()
+    val store = start().store(pod)
+
+    assertFalse(store.commit(GraphChange.DropContext(context(pod))).changed)
+
+    val record = recordsOf(pod).single()
+    assertTrue(record.change is ChangeRecord.Change.ContextRemoved)
+    assertEquals(1L, journal.head(pod.pid)?.sequence)
+  }
+
+  @Test
+  fun `a deleted record below the head is reported as a gap with pod and sequence`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    add(store, named(pod, "b", "B"))
+    add(store, named(pod, "c", "C"))
+    noFaults()
+    deleteRecord(pod, 2)
+
+    val restarted = start().store(pod)
+
+    val finding = restarted.recoveryFindings.single()
+    assertEquals(RecoveryFinding.Kind.GAP, finding.kind)
+    assertEquals(pod.pid, finding.pod)
+    assertEquals(2L, finding.sequence)
+    assertFailsWith<IllegalStateException>("a store below its head refuses writes") { add(restarted, named(pod, "d", "D")) }
+  }
+
+  @Test
+  fun `a lost last record is reported against the head`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    add(store, named(pod, "b", "B"))
+    add(store, named(pod, "c", "C"))
+    noFaults()
+    deleteRecord(pod, 3)
+
+    val finding = start().store(pod).recoveryFindings.single()
+
+    assertEquals(RecoveryFinding.Kind.LOST_TAIL, finding.kind)
+    assertEquals(3L, finding.sequence)
+  }
+
+  @Test
+  fun `a crash between the restart base's rows and its checkpoint reaches the head's state`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw Crash() }
+
+    assertFailsWith<Crash> { add(store, named(pod, "b", "B")) }
+    noFaults()
+    assertEquals(1L, base.checkpoint(pod.pid), "the rows hold record 2, the checkpoint does not")
+
+    val restarted = start().store(pod)
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertEquals(2, restarted.applied)
+    assertTrue(restarted.statementsNow().containsAll(named(pod, "a", "A") + named(pod, "b", "B")))
+  }
+
+  @Test
+  fun `a row deleted from the restart base is reported against the hash`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    add(store, named(pod, "b", "B"))
+    rows.delete(pod.id!!, URI("https://pods.test/${pod.name}/a"), URI(context(pod).stringValue()))
+
+    val finding = start().store(pod).recoveryFindings.single()
+
+    assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, finding.kind)
+    assertEquals(pod.pid, finding.pod)
+    assertEquals(2L, finding.sequence)
+  }
+
+  @Test
+  fun `an existing pod with rows missing against its count is reported before record 0`() {
+    val pod = newPod()
+    val statements = named(pod, "a", "A")
+    rows.upsert(pod.id!!, URI("https://pods.test/${pod.name}/a"), URI(context(pod).stringValue()), RdfWriterUtil.writeNQuads(statements.toModel()))
+    setRowCount(pod, 2)
+
+    val store = start().store(pod)
+
+    val finding = store.recoveryFindings.single()
+    assertEquals(RecoveryFinding.Kind.ROWS_MISSING_AGAINST_COUNT, finding.kind)
+    assertEquals(0L, finding.sequence)
+    assertEquals(StateHash.of(statements), journal.head(pod.pid)?.state, "record 0 carries the hash of what was there")
+  }
+
+  @Test
+  fun `an existing pod loads from its rows as the restart base at sequence 0`() {
+    val pod = newPod()
+    val statements = named(pod, "a", "A")
+    rows.upsert(pod.id!!, URI("https://pods.test/${pod.name}/a"), URI(context(pod).stringValue()), RdfWriterUtil.writeNQuads(statements.toModel()))
+    setRowCount(pod, 1)
+
+    val store = start().store(pod)
+
+    assertEquals(emptyList(), store.recoveryFindings)
+    assertEquals(statements.toModel(), store.statementsNow())
+    assertEquals(ChangeRecord.Change.Start, journal.records(pod.pid, after = -1, upTo = 0).single().change)
+    assertEquals(0L, base.checkpoint(pod.pid))
+
+    add(store, named(pod, "b", "B"))
+    val restarted = start().store(pod)
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertEquals(store.statementsNow(), restarted.statementsNow())
+  }
+
+  private fun setRowCount(pod: PodDbo, count: Long) {
+    db.getCollection(SempodsCollections.PODS).updateOne(Filters.eq("_id", pod.id), Updates.set("resourceRowCount", count))
+  }
+
+  private fun List<Statement>.toModel() = LinkedHashModel(this)
+}

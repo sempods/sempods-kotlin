@@ -17,8 +17,8 @@ import java.net.URI
 import kotlin.test.assertTrue
 
 /**
- * On reload the MemoryStore is reconstructed from the per-context backup collection — the pod's
- * only durable persistence, with no legacy fallback left.
+ * On reload the MemoryStore is loaded from the restart base's per-context rows, then the journal's
+ * records after the base's checkpoint.
  *
  * The tests assert against the reconstructed store directly through its reads, the most direct
  * evidence that recovery repopulated the store.

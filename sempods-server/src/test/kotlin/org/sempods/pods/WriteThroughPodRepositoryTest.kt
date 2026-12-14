@@ -21,9 +21,9 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * Write-through contract (`pods/write-through.md`): writes go against the MemoryStore first
- * (source of truth), and the backup sink mirrors the committed change into `resources` —
- * without invalidating the pod cache.
+ * The write path (`pods/write-through.md`): the journal decides each write, the MemoryStore applies
+ * it, and the restart base rewrites the touched rows of `resources` — without invalidating the pod
+ * cache.
  */
 class WriteThroughPodRepositoryTest : SempodsIntegrationTest() {
 

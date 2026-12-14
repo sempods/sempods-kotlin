@@ -104,7 +104,11 @@ import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
 import org.sempods.pods.store.spi.PodGraphStores
-import org.sempods.pods.changes.BackupSinkPodChangeListener
+import org.sempods.pods.journal.JournalFaults
+import org.sempods.pods.journal.JournalWriter
+import org.sempods.pods.journal.NoJournalFaults
+import org.sempods.pods.journal.PodJournal
+import org.sempods.pods.journal.RestartBase
 import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.changes.PodChangeListener
 import org.sempods.pods.contexts.persist.PodContextsDao
@@ -201,12 +205,17 @@ class SempodsModule : BaseModule() {
     bind<PodWriteBlocks>().asSingleton()
     bind<PodFacade>().asSingleton()
 
-    // Change-event fan-out for committed pod writes. New sinks (audit, search index, …) subscribe
-    // by contributing to this set binder — no change to the write path.
+    // The pods' journal: it decides each write of the in-memory store, and the restart base
+    // follows it (`pods/write-through.md`).
+    bind<JournalFaults>().toInstance(NoJournalFaults)
+    bind<PodJournal>().asSingleton()
+    bind<JournalWriter>().asSingleton()
+    bind<RestartBase>().asSingleton()
+
+    // Change-event fan-out for applied pod writes. Sinks (audit, search index, …) subscribe by
+    // contributing to this set binder — no change to the write path. None is bound here.
     bind<PodChangeDispatcher>().asSingleton()
-    bind<BackupSinkPodChangeListener>().asSingleton()
-    val changeListeners = Multibinder.newSetBinder(binder(), PodChangeListener::class.java)
-    changeListeners.addBinding().to(BackupSinkPodChangeListener::class.java)  // critical
+    Multibinder.newSetBinder(binder(), PodChangeListener::class.java)
     bind<PodResourceWriteService>().asSingleton()
     bind<PodResourceReadService>().asSingleton()
     bind<PodContextWriteAuthorizer>().asSingleton()

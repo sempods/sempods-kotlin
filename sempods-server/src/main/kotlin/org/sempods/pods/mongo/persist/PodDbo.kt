@@ -43,17 +43,10 @@ internal data class PodDbo(
   val lastModifiedAt: Instant = Instant.now().truncatedTo(ChronoUnit.DAYS),
 
   /**
-   * How many `resources` rows the write path believes this pod has — one per
-   * `(resource, context)`, the granularity `RdfResourceBackupDao` stores at, not a count of
-   * resources. Maintained by `BackupSinkPodChangeListener` as rows appear and vanish, and compared
-   * by `PodRepositoryCache` against what a recovery actually loaded: an empty recovery against a
-   * count of fifty is durable state gone missing, while an empty recovery against a count of zero is
-   * a pod nothing was written to, or one whose owner deleted its last resource. Reading that off the
-   * current state cannot tell the two apart, which is why the number is written at the transition.
-   *
-   * Null for a row that predates the field, and only for that — every pod registered since carries a
-   * count from its first moment. A recovery establishes the baseline for such a row from what it
-   * loaded and the pod is tracked from then on, so nothing has to be backfilled.
+   * How many `resources` rows the write path recorded for this pod before the journal existed, one
+   * per `(resource, context)`. Read once, at the pod's first load with the journal: rows short of it
+   * are reported before record 0 is written. Record 0's state hash replaces it, and nothing writes it
+   * any more. Null for a pod registered since, and for one older than the count.
    */
   val resourceRowCount: Long? = null,
 
