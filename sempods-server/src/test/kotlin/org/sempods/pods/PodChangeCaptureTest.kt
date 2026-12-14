@@ -20,16 +20,20 @@ import org.sempods.pods.changes.PodChangeListener
 import org.sempods.pods.changes.PodChangeSet
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.store.spi.GraphChange
-import java.net.URISyntaxException
+import io.mockk.mockk
+import org.sempods.pods.journal.ChangeRecord
+import org.sempods.pods.journal.StateHash
+import org.sempods.pods.store.spi.CommitReceipt
+import java.time.Instant
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Docker-free unit test of what a commit hands its listeners: drives [InMemoryPodRepository]
- * against a real [MemoryStore] and asserts the receipt and the [PodChangeSet] built from it
- * (operation, net delta, grouping per resource). The dispatcher carries a recording listener only.
+ * Docker-free unit test of what applying a record hands the listeners: drives [InMemoryPodRepository]
+ * against a real [MemoryStore], applying each change as the journal writer does once the head moved,
+ * and asserts the receipt and the [PodChangeSet] built from it (operation, net delta, grouping per
+ * resource). The dispatcher carries a recording listener only.
  */
 class PodChangeCaptureTest {
 
@@ -46,7 +50,7 @@ class PodChangeCaptureTest {
 
   private class RecordingListener : PodChangeListener {
     val received = mutableListOf<PodChangeSet>()
-    override val durability = Durability.CRITICAL
+    override val durability = Durability.BEST_EFFORT
     override fun onChange(changeSet: PodChangeSet) {
       received.add(changeSet)
     }
@@ -64,7 +68,9 @@ class PodChangeCaptureTest {
       podName = "test-pod",
       rdfRepository = rdfRepository,
       podChangeDispatcher = PodChangeDispatcher(setOf(recorder)),
-    )
+      journalWriter = mockk(),
+      onDiscard = {},
+    ).apply { loadedAt(0) }
   }
 
   @AfterEach
@@ -79,7 +85,7 @@ class PodChangeCaptureTest {
     val nameA = statement(iri, name, Values.literal("A"))
     val nameB = statement(iri, name, Values.literal("B"))
 
-    val receipt = repo.commit(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
+    val receipt = repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
 
     assertEquals(2, receipt.added.size)
     val created = recorder.last().resources.single()
@@ -89,7 +95,7 @@ class PodChangeCaptureTest {
     assertEquals(2, created.added.size)
     assertTrue(created.removed.isEmpty())
 
-    repo.commit(GraphChange.Delta(ctx, added = listOf(nameB), removed = listOf(nameA)))
+    repo.commitApplied(GraphChange.Delta(ctx, added = listOf(nameB), removed = listOf(nameA)))
 
     val updated = recorder.last().resources.single()
     assertEquals(ChangeOperation.UPDATED, updated.operation)
@@ -103,16 +109,16 @@ class PodChangeCaptureTest {
     val iri = Values.iri("https://example.org/e-net")
     val typed = statement(iri, type, event)
     val nameA = statement(iri, name, Values.literal("A"))
-    repo.commit(GraphChange.Delta(ctx, added = listOf(typed), removed = emptyList()))
+    repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed), removed = emptyList()))
     val afterCreate = recorder.received.size
 
-    val receipt = repo.commit(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = listOf(statement(iri, name, Values.literal("never held")))))
+    val receipt = repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = listOf(statement(iri, name, Values.literal("never held")))))
 
     assertEquals(setOf(nameA), receipt.added.withoutContext(), "the type was held already")
     assertTrue(receipt.removed.isEmpty(), "a statement that was not held is not removed")
     assertEquals(afterCreate + 1, recorder.received.size)
 
-    val again = repo.commit(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
+    val again = repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
 
     assertFalse(again.changed)
     assertEquals(afterCreate + 1, recorder.received.size, "an unchanged commit sends no change set")
@@ -122,9 +128,9 @@ class PodChangeCaptureTest {
   fun `removing a resource's last statements reports it deleted`() {
     val iri = Values.iri("https://example.org/e2")
     val typed = statement(iri, type, event)
-    repo.commit(GraphChange.Delta(ctx, added = listOf(typed), removed = emptyList()))
+    repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed), removed = emptyList()))
 
-    assertTrue(repo.commit(GraphChange.Delta(ctx, added = emptyList(), removed = listOf(typed))).changed)
+    assertTrue(repo.commitApplied(GraphChange.Delta(ctx, added = emptyList(), removed = listOf(typed))).changed)
 
     val change = recorder.last().resources.single()
     assertEquals(ChangeOperation.DELETED, change.operation)
@@ -134,9 +140,9 @@ class PodChangeCaptureTest {
   }
 
   @Test
-  fun `a listener failure undoes the commit`() {
+  fun `a listener failure leaves the write applied`() {
     val failing = object : PodChangeListener {
-      override val durability = Durability.CRITICAL
+      override val durability = Durability.BEST_EFFORT
       override fun onChange(changeSet: PodChangeSet) = throw RuntimeException("boom")
     }
     val failingRepo = InMemoryPodRepository(
@@ -144,29 +150,29 @@ class PodChangeCaptureTest {
       podName = "test-pod",
       rdfRepository = rdfRepository,
       podChangeDispatcher = PodChangeDispatcher(setOf(failing)),
-    )
+      journalWriter = mockk(),
+      onDiscard = {},
+    ).apply { loadedAt(0) }
     val iri = Values.iri("https://example.org/e6")
 
-    assertFailsWith<IllegalStateException> {
-      failingRepo.commit(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList()))
-    }
+    // The journal decided the write before the store applied it, so no listener can take it back.
+    assertTrue(failingRepo.commitApplied(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList())).changed)
 
     rdfRepository.connection.use { conn ->
-      assertFalse(conn.hasStatement(iri, null, null, false))
+      assertTrue(conn.hasStatement(iri, null, null, false))
     }
   }
 
   @Test
-  fun `a subject a change set cannot name leaves the store as it was`() {
-    // An IRI RDF4J accepts and `java.net.URI` does not.
+  fun `a subject a change set cannot name is applied and reaches no listener`() {
+    // An IRI RDF4J accepts and `java.net.URI` does not. The pod layer refuses it before the journal
+    // (`ResourceBoundary`); a commit that gets here anyway is decided, so it stands.
     val unnamed = values.createIRI("urn:an event")
 
-    assertFailsWith<URISyntaxException> {
-      repo.commit(GraphChange.Delta(ctx, added = listOf(statement(unnamed, type, event)), removed = emptyList()))
-    }
+    repo.commitApplied(GraphChange.Delta(ctx, added = listOf(statement(unnamed, type, event)), removed = emptyList()))
 
     rdfRepository.connection.use { conn ->
-      assertFalse(conn.hasStatement(unnamed, null, null, false))
+      assertTrue(conn.hasStatement(unnamed, null, null, false))
     }
     assertTrue(recorder.received.isEmpty())
   }
@@ -176,11 +182,11 @@ class PodChangeCaptureTest {
     val iri1 = Values.iri("https://example.org/e4")
     val iri2 = Values.iri("https://example.org/e5")
     listOf(iri1, iri2).forEachIndexed { i, iri ->
-      repo.commit(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList()))
-      repo.commit(GraphChange.Delta(otherCtx, added = listOf(statement(iri, name, Values.literal("kept-$i"))), removed = emptyList()))
+      repo.commitApplied(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList()))
+      repo.commitApplied(GraphChange.Delta(otherCtx, added = listOf(statement(iri, name, Values.literal("kept-$i"))), removed = emptyList()))
     }
 
-    val receipt = repo.commit(GraphChange.DropContext(ctx))
+    val receipt = repo.commitApplied(GraphChange.DropContext(ctx))
 
     assertEquals(2, receipt.removed.size)
     val change = recorder.last()
@@ -196,8 +202,18 @@ class PodChangeCaptureTest {
 
   @Test
   fun `dropping a context that holds nothing changes nothing`() {
-    assertFalse(repo.commit(GraphChange.DropContext(Values.iri("https://pods.test/ctx/empty"))).changed)
+    assertFalse(repo.commitApplied(GraphChange.DropContext(Values.iri("https://pods.test/ctx/empty"))).changed)
     assertTrue(recorder.received.isEmpty())
+  }
+
+  private var sequence = 0L
+
+  /** What the journal writer does once the head moved: the store applies the record. */
+  private fun InMemoryPodRepository.commitApplied(change: GraphChange): CommitReceipt {
+    val net = net(change) ?: return CommitReceipt.unchanged()
+    val record = ChangeRecord(podId, ++sequence, "write-$sequence", Instant.now(), StateHash.EMPTY, net)
+    apply(record)
+    return CommitReceipt(record.added, record.removed)
   }
 
   private fun statement(subject: IRI, predicate: IRI, value: Value): Statement =

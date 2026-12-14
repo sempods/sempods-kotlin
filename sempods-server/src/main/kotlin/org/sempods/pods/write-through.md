@@ -1,27 +1,31 @@
-# Write-through Store + Change Dispatch (IST)
+# The pod's journal and write path (IST)
 
-Current pod write behavior. [#531](https://github.com/sempods/sempods-kotlin/issues/531) owns its redesign, with the durable change record as
-[#143](https://github.com/sempods/sempods-kotlin/issues/143); the design is the [graph store proposal](../../../../../../../docs/proposals/graph-store.md).
+Current pod write behavior. [#531](https://github.com/sempods/sempods-kotlin/issues/531) owns the
+graph store's redesign; the design is the
+[graph store proposal](../../../../../../../docs/proposals/graph-store.md). Split records and
+deleting old records are still open in [#143](https://github.com/sempods/sempods-kotlin/issues/143).
 
 ## Principle
 
-The in-memory RDF store (`MemoryStore` behind each `InMemoryPodRepository`) is the **source of
-truth on write**. A committed write produces a `PodChangeSet` that the `PodChangeDispatcher` fans out to
-every registered `PodChangeListener` (package `org.sempods.pods.changes`). One sink subscribes
-today:
+A pod's **journal** decides each write. A write happened once the pod's head moved to its change
+record; the store applies it afterwards. Three collections hold it (package `journal`):
 
-- **Backup sink** (`BackupSinkPodChangeListener`, *critical*) — mirrors each changed resource
-  **per context** into the `resources` collection (`(podId, resourceUri, context)`
-  unique → N-Quads). The MemoryStore is volatile, so this collection is the pod's **only durable
-  persistence** and the recovery source for whole-pod *or* per-context reconstruction (see
-  "Recovery" below). It is critical for exactly that reason: a write it did not record must not be
-  reported as successful, because the next restart would silently drop it.
+- `journal` — the change records, one per commit that changed something and one per context's
+  removal, numbered per pod without gaps. Record 0 starts the chain.
+- `journal.heads` — one document per pod: the sequence decided last, the write id of its record, the
+  pod's writer and the state hash after it.
+- `journal.checkpoints` — how far each consumer of the journal has applied it.
 
-Pod media assignments are registry state, outside this write path. Their cascades live in
-`PodFacade.removeContext` and `SempodsFacade.deletePod`.
+Every write to them waits for a majority's on-disk journal (`WriteConcern.MAJORITY` with `j`),
+whatever the connection string asks for. A decided write has been answered, so it has to survive a
+crash of MongoDB.
 
-Additional sinks can subscribe by contributing to the listener set binder in `SempodsModule`;
-the write path does not change. Each declares a `Durability` — at most one may be `CRITICAL` (see below).
+The in-memory store (`MemoryStore` behind each `InMemoryPodRepository`) is volatile. It comes back
+from the **restart base**: the consumer of the journal that keeps the pod's quads as `resources`
+rows, one per `(resource, context)`, with its checkpoint.
+
+Pod media assignments, grants and the context registry are outside the journal. Their cascades live
+in `PodFacade.removeContext` and `SempodsFacade.deletePod`.
 
 ## Write flow
 
@@ -51,64 +55,58 @@ Every change names one context
 Deleting a context (`PodFacade.removeContext`) commits a `GraphChange.DropContext`; deleting a pod
 goes through `PodGraphStores.drop` (see "Pod deletion" below).
 
-### The commit (`InMemoryPodRepository`)
+### The commit
 
-`commit(change)` runs in one `begin(SNAPSHOT)` / `commit()` transaction under the store's write
-lock:
+`InMemoryPodRepository.commit` hands the change to `JournalWriter`, under the store's write lock:
 
-1. **Apply net.** A `Delta` removes the statements of `removed` the store holds and adds those of
-   `added` it does not hold yet. A `DropContext` reads the context's statements, then clears it. What
-   actually changed is the `CommitReceipt`. An empty receipt rolls back and dispatches nothing.
-2. **Build the `PodChangeSet`** from the receipt, in the transaction before it commits, so a failure
-   here rolls the change back: blank nodes are forbidden, so every
-   statement's subject IS the owning resource IRI — affected resources and per-resource partitioning
-   are a direct group-by subject. Per resource the post-image is read in the transaction and the
-   operation (`CREATED` / `UPDATED` / `DELETED`) is derived from post-image and receipt (pre-image =
-   `after − added + removed`). The full post-image is carried in the event so a sink can persist it
-   without a store connection.
-3. **Dispatch** the `PodChangeSet` to the listeners (synchronous, post-commit). The backup sink
-   writes only the **touched** contexts (`ResourceChange.contexts`): per context it upserts the
-   N-Quads if the resource still has statements there, else deletes that `(resource, context)` row.
+1. **Net.** The store says what the change changes now: the statements of `added` it does not hold
+   and those of `removed` it holds, or every statement of a dropped context. A delta that changes
+   nothing ends here, with no record. A delta that would leave a restart base row over 15 MiB fails
+   here too: the base could never write that row, and would stop at its record for good.
+2. **Stage.** The writer writes the record under `head + 1`, with the state hash moved by the net
+   delta. A record above the head is not decided.
+3. **Decide.** It moves the head to `head + 1` in one update of the head document, on the condition
+   that the head still names the sequence it read and this writer. Once the head moved, the write
+   happened.
+4. **Apply.** The store applies the record, in one `SNAPSHOT` transaction. Readers see the change
+   from here on.
+5. **Restart base.** The base rewrites the rows of the resources and contexts the record touches,
+   then moves its checkpoint.
+6. **Listeners.** The `PodChangeSet` built in the apply's transaction goes to the
+   `PodChangeDispatcher`.
 
-The receipt is the one source for the changed-resource set, the change events and the undo log.
+Dropping a context always takes a record, so removing an empty context leaves a trace. One record
+carries the removal and the quads it removes; the registry row goes after it.
+
+**One record per commit** is what makes a write all or nothing. Before the journal, one commit
+became one row write per `(resource, context)`, and a failure part-way left the durable state a mix
+of before and after. Now the head's one update decides the whole change, and every row follows from
+the record.
 
 ### Failure semantics
 
-Dispatch is two-phase by `Durability`. The single **critical** listener runs first; if it throws
-(e.g. MongoDB fails), the store change is rolled back by a **compensating transaction** that
-replays the receipt as an undo log (remove what was added, re-add what was removed), and
-the request fails. Then **best-effort** listeners run; their failures are logged and swallowed —
-a lagging index or media cleanup never rolls a user's write back.
+| Where it fails | What happened | What follows |
+|---|---|---|
+| Before the head moved | Nothing. A staged record is above the head | The writer deletes it; a later write by the same writer replaces one a crash left |
+| The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is dropped and loads again |
+| The head names another writer | Nothing | The write fails (R1) |
+| The apply | The write happened | The store is dropped; the pod's next request loads it with the record |
+| The restart base | The write happened | The base catches up with the next commit or the next load. It stops before a missing record, so its checkpoint never passes one |
+| A listener | The write happened | Logged |
 
-The compensation only undoes the store, so it is sound exactly because at most **one** critical
-listener is allowed (enforced by a guard in `PodChangeDispatcher`): a second critical sink's
-already-applied side effects could not be undone. Worst-case data loss stays at one write (a crash
-between store commit and backup persist). `WriteCompensationTest` pins the behaviour, including that
-a failed *update* restores the previous state rather than an empty one.
+A record is at most 15 MiB of N-Quads; a larger change fails before it is staged. Splitting it into
+parts is [#143](https://github.com/sempods/sempods-kotlin/issues/143)'s second step.
 
-**Partial application.** One logical change becomes N row writes — one per touched
-`(resource, context)` — and the compensation above undoes only the store. A multi-resource change
-set (a context drop is the big one) is therefore **not atomic against the backup collection**: if a
-row write fails part-way, the request reports failure while the backup holds a mix of pre- and
-post-image, and a later restart materializes that mix. Both directions occur — surviving upserts
-make part of a rejected write real, surviving deletes drop data the store still holds.
+A context's removal is held to the same limit, and fails late. `PodFacade.removeContext` revokes the
+context's grants and pulls it out of its media assignments before the journal sees the removal. A
+context holding more than 15 MiB of quads keeps its statements and its registry row, but loses its
+grants, and media left with no context become sweep candidates. A retry fails the same way. Until
+split records land, a context stays below the limit.
 
-Two things bound this; neither closes it. The rows are idempotent full replacements, so
-`BackupSinkPodChangeListener` **retries the whole set** and a transient failure self-heals to a full
-apply. A persistent failure is logged at ERROR naming the affected resources, so the divergence can
-be reconciled rather than merely suspected. Single-resource, single-context writes — the common case
-— are one row and unaffected either way.
+A caller that still holds a store the cache dropped goes on in the store loaded after it, for the
+same pod. A closed Sail would open again empty.
 
-The pod's row count is inside the same window. A hard kill after the up-front subtraction but before
-the closing write leaves the count short by up to the set's planned deletes while the rows are still
-there — the silent direction, and the one the sign rule below cannot reach, because nothing was
-wrong about what the sink did, the process simply stopped. It is bounded by the set (one row for the
-common write, more for a context drop) and it closes with everything else here: one durable record
-per change set.
-
-Closing it needs the change to become **one** durable record instead of N. A MongoDB transaction
-would do it but needs a replica set (declined); the intended answer is a durable change record.
-The recovery design linked above must settle when retries can be retired.
+`PodJournalFaultTest` makes each of these fail as a crash or a lost answer would.
 
 ### Resource boundary — no blank nodes, RFC 3987 IRIs only
 
@@ -136,7 +134,7 @@ owner = subject, and context removal is a single `clear(context)` (no orphan pru
 ### Context awareness
 
 Context (named graph) is first-class in sempods (it carries authorization). Change events keep it:
-the delta Models are quads (every statement keeps its graph), the backup serializes context-aware
+the delta Models are quads (every statement keeps its graph), records and rows are context-aware
 N-Quads, and `ResourceChange.contexts` surfaces the touched graphs explicitly for context-scoped
 consumers, such as the ChangeStreams of the [vision](../../../../../../../docs/vision.md#future-directions).
 
@@ -161,138 +159,66 @@ application as SPARQL-native queries over the pod — sempods exposes only gener
 
 ## Recovery
 
-The MemoryStore is volatile, so on first access to a pod (`PodRepositoryCache.get` → lazy
-`initialize`, and after `invalidate`) it is reconstructed from MongoDB. Recovery reads the
-**backup collection** `resources` unconditionally: each row is self-contained N-Quads
-carrying its named graph (blank nodes are forbidden, so a resource's per-context statements never
-reach into another context), so the rows just get parsed and added — `reconstructModel` is the one
-shared N-Quads → Model decode path (also used by pod deletion's media cleanup).
+On first access to a pod (`PodRepositoryCache.get`, and after `invalidate`), the cache loads its
+store:
 
-### The row count
+1. the restart base's rows, parsed and added;
+2. the journal's records after the base's checkpoint up to the head, each applied;
+3. a check of the state reached against the head's hash.
 
-A pod with **no** rows recovers empty, and the collection's own contents cannot say whether that is a
-loss. Three different pods look identical from there: one nothing was ever written to (provisioning
-writes context registry rows, not RDF), one whose owner deleted its last resource, and one whose
-durable state went missing. The first two are the ordinary case, so a warning on all three warns
-mostly about nothing — and reading the answer off `lastModifiedAt` does not help either, because a
-legitimate delete removes the rows and bumps the registry row in the same call.
+The rows may already hold part of the record after the checkpoint, when the base stopped before it
+moved the checkpoint. Replaying that record leaves the same state, because the store and the base
+both apply a record as `state − removed + added`. The base computes each row from the row and the
+record alone: a retry never writes a resource's state from an earlier read over a newer write.
 
-So the number is written **at the transition** instead. `PodDbo.resourceRowCount` on the pod registry
-row is how many `resources` rows the write path believes the pod has, maintained by
-`BackupSinkPodChangeListener`: the DAO reports every row that actually appeared or vanished, and the
-sink applies them to the registry row with `$inc`. A change set that only replaces rows moves nothing
-and issues no command, so the common write pays nothing. The tally runs **across retry attempts** (a
-row inserted by a failed attempt comes back as a replacement in the next one) and the closing write
-is in a `finally` (rows written are on disk whether or not the set completed, and the count names the
-collection, not the request).
+A base that fails a record during the load applies no later one, so its checkpoint never passes a
+record it missed. It catches up with the next commit.
 
-**Down before the rows go, up after they arrive.** The set's deletes are subtracted up front —
-pessimistically, before a single row is dropped — and everything that adds is applied after its row
-exists. Two documents always have a gap where they disagree; this ordering decides which way. The
-count is never *above* the collection while a set is in flight, only below it, so a recovery reading
-mid-set sees the harmless direction rather than the shape of a loss. Subtracting up front is a guess
-— a delete of a row that was already gone moves nothing — so the closing write adds back whatever did
-not happen, along with the inserts that did.
+**The state hash** is the sum, modulo 2²⁵⁶, of the SHA-256 of each quad's line in canonical N-Quads
+(`StateHash`). The writer moves it with the net delta. `"é"` and `"\u00E9"` parse to one literal and
+give one line.
 
-Recovery then compares:
+**Record 0.** On first load, the pod's rows are the state at sequence 0, and record 0 carries
+their hash. A pod whose rows predate the journal has a
+`resourceRowCount` on its registry row. Record 0 keeps how many rows fell short of it
+(`missingRows`), and every load reports them again; the chain starts from the rows that are there.
+Nothing maintains the count any more.
 
-| | |
+**Partial restores.** A missing head permits initialization only if there is no restart checkpoint
+and no record above 0. Record 0 alone can be left by an interrupted first load. If a checkpoint
+survives a missing head or exceeds the restored head, or a later record survives a missing head,
+recovery leaves the journal untouched. The highest record could still be staged. Starting at 0
+would let the next write discard decided records.
+
+The load reports, at ERROR and with pod and sequence (`RecoveryFinding`):
+
+| Finding | Example |
 |---|---|
-| recorded > loaded | rows the write path recorded are gone, and not through a delete — **ERROR**, naming both numbers |
-| recorded == loaded | consistent, new pod and emptied pod alike — `debug` |
-| recorded < loaded | the count is behind (a bump that did not land, or a recovery that raced one) — `info`, and **left alone** |
-| no count recorded | the row predates the field; this recovery establishes its baseline — `info`, once per pod |
+| An inconsistent head | The checkpoint is 2 and the head is missing or at 1 |
+| A gap below the head | Record 5 is gone while 4 and 6 are there |
+| A lost tail | The head is at 9, the last record is 8; or the record at the head is gone |
+| A state that fails the head's hash | A row was deleted from `resources` |
+| Rows short of the old count | Record 0 says 2 rows were missing |
 
-A confirmed shortfall then writes what the recovery loaded back as the new baseline. That is
-load-bearing rather than tidiness: restoring a pod's rows through the write path adds them to a count
-that already claims them, so without it a repaired pod would report the same loss on every recovery
-for ever. With it, one incident produces one line. The price is that a recovery — reached from read
-paths as well as writes — writes one document, once per pod per process.
-
-Rows on disk that predate the field need no backfill: `$inc` on an absent field starts from zero, so
-such a pod's count sits *below* the collection, which never raises the alarm, and the first recovery
-sets it right.
-
-**Neither number is a snapshot of the other, and the recovery never raises the count.** Another
-replica may be moving both while a recovery reads them. A recovery landing in that gap sees rows
-whose delta has not been applied yet — so writing what it loaded would count them a second time when
-the delta lands, leaving the count *above* the collection. Waiting for the two to agree does not
-help: both numbers are stable throughout that gap, so a stability check has nothing to see. Three
-things divide the work, and each covers what the others cannot:
-
-- **The sink's ordering** (above) keeps a set in flight from ever putting the count above the
-  collection, which is what a still, mid-set gap would otherwise produce.
-- **The shortfall re-check** — count re-read, rows counted over the `(podId, …)` index — rules out
-  values still in motion, a set that started or finished between the recovery's two reads.
-- **The direction of the recovery's own writes.** A count left *below* the collection raises nothing
-  — it costs sensitivity equal to the drift, and a loss larger than the drift still reports — while
-  one left *above* is the shape of a loss. So the recovery only ever lowers: `recorded < loaded` is
-  stated and left alone, and the two writes that remain are the confirmed shortfall and the first
-  baseline of a row that predates the field. That baseline is a pod's one and only lift, and the
-  alternative to leaving such a pod permanently blind. Both are compare-and-set on the value that was
-  read, so a delta landing in between makes them *miss* rather than discard it.
-
-What is left is what a write cannot tell the sink: past the driver's own retry, a throw means the
-outcome is **unknown**, not that nothing happened. That is true of the `$inc` itself, of a delete
-whose row may or may not have gone, and of an upsert that may or may not have created its row — and
-a retry cannot recover any of them, because `$inc` is not idempotent and the second attempt sees only
-the end state.
-
-**An unknown outcome always resolves the same way here: toward the count being high.** The two
-mistakes are not symmetric. A count above the collection is reported by the next recovery and lowered
-in the same breath — one line, then gone. A count below it is what `recorded < loaded` deliberately
-leaves alone, so it never repairs and quietly costs that much detection for ever.
-
-The **sign of the delta** is what says how to get there, and it points opposite ways:
-
-| | repeating it risks | dropping it risks | so |
-|---|---|---|---|
-| a delta that **adds** | applying it twice — high | losing it — low | it is retried |
-| a delta that **removes** | subtracting twice — low | losing it — high | it is issued once |
-
-The only delta that removes is the up-front subtraction; the closing write cannot be negative,
-because a set never sees more deletes happen than it planned. Alongside that, every planned delete
-the sink could not confirm is added back, for the same reason. (The in-flight ordering above prefers
-the opposite direction and does not contradict this: a gap that closes when the set finishes is
-transient, and below is what raises nothing while it lasts. This is about drift that outlives the
-set.)
-
-One shape escapes even that, and is left standing: an upsert that inserted but could not say so
-leaves the count low by a row. There is nothing to key an idempotent retry on until a change set
-becomes one durable record — the durable-record design linked above.
-
-**The one lift a recovery still makes** is the first baseline of a pod that predates the field, and
-it is *raised to* what was loaded rather than set or added, because two different things can have
-touched the row since it was read as absent and they need opposite answers. A stray `$inc` creates
-the field, leaving a small number — one against a pod holding fifty — which has to be lifted, or the
-pod stays blind for good, `recorded < loaded` being exactly what is left untouched. Another replica
-recovering the same pod, which a rolling deploy makes ordinary, leaves the loaded rows themselves,
-which must be left alone, or the count becomes twice the collection and the next recovery reports the
-pod's whole history as missing. Nothing can tell the two apart by how they arrived; the value answers
-both, so the update matches only a count that is absent or below what this recovery loaded. It can
-therefore never write a count above the collection, which is the shape that raises an alarm.
-
-A **negative** value there is a third case — it can only be a delete set's up-front subtraction on a
-row that never had a baseline — and it is overwritten rather than preserved, which looks like the
-careless choice and is not. The sink subtracts before it removes the row, so overwriting is one too
-high when the rows were read before that delete and exact when after, while preserving the
-subtraction is exact in the first case and one too *low* in the second. The first pair is reported by
-the next recovery and lowered; the second is never reported at all.
-
-What this does **not** cover is a write that bypasses `commit` (a SPARQL UPDATE or bulk load, should
-one open up): it reaches neither the sink nor the count, so the two stay consistent with each
-other while the store diverges from both.
+After an inconsistent head, a gap, a lost tail or a failed hash the store serves the state it
+reached and refuses writes. With an inconsistent head only the loaded rows are available: no
+record is replayed, so a read may see the record after the checkpoint half written, where the base
+stopped between its rows.
+Below the head it cannot apply the next record. On a state that fails its hash, a write would move
+the hash by a delta against the wrong state: writing a lost resource again would count its quads
+twice, and the hash would never match again. Rows short of the old count refuse nothing, since
+record 0 accepted the state without them. What an operator does then is open
+([graph store proposal](../../../../../../../docs/proposals/graph-store.md#open-questions)).
 
 ## Pod deletion
 
 A pod's store is set up through `PodGraphStores.create` before its registry row is written
-(`AdminPodsEndpoint`); the in-memory backend has nothing to set up, since a pod with no backup rows
-loads empty.
+(`AdminPodsEndpoint`). The in-memory backend starts a new pod's chain at its first load.
 
 `SempodsFacade.deletePod` drops the pod's store through `PodGraphStores.drop` while the registry row
-is still there: here the backup rows and the cached `MemoryStore`. It removes the backup rows by the
-pod's id as well, whatever the binding, since a deployment that moved to a store of its own can
-still hold rows from before. The rest of the cascade, and its order, are the facade's.
+is still there: here the restart base's rows, the journal and the cached `MemoryStore`. It removes the
+rows and the journal by the pod's id as well, whatever the binding, since a deployment that moved to
+a store of its own can still hold them from before. The rest of the cascade, and its order, are the facade's.
 
 Both run in the pod's write block, the create from its existence check on. A write that holds the
 block finishes before the delete starts; one that waits for it finds no pod afterwards and answers

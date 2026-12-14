@@ -1,9 +1,11 @@
 # Graph store seam
 
-> **Disposition: proposed — the seam and the write block are implemented; the journal, the
-> sequence and the other backends are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
+> **Disposition: proposed — the seam and the write block are implemented, and the in-memory
+> backend's commits are decided in the journal and recovered from the restart base; split records,
+> deleting records, other consumers and the other backends are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
 > owns the decisions, the iterations and the adoption links; [#532](https://github.com/sempods/sempods-kotlin/issues/532)
-> adopted the reads, [#540](https://github.com/sempods/sempods-kotlin/issues/540) the writes. Current behaviour is in
+> adopted the reads, [#540](https://github.com/sempods/sempods-kotlin/issues/540) the writes,
+> [#143](https://github.com/sempods/sempods-kotlin/issues/143) the journal. Current behaviour is in
 > [`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md) and the
 > [seam table](../concepts/modularity.md#seams-that-exist).
 
@@ -143,7 +145,7 @@ records but does not number them, so the sequence is a header of its own.
 ### The head
 
 One document per pod, apart from the journal, holds the head: the sequence decided last, the write
-id of its record and the pod's writer. One atomic update of that document decides a write
+id of its record, the pod's writer and the state hash after it. One atomic update of that document decides a write
 (§"The commit"), so no transaction spans two documents. A head above the last record in the journal
 reports a lost tail.
 

@@ -12,34 +12,31 @@ import java.net.URI
  * [PodChangeListener].
  *
  * Deliberately storage-agnostic: it lives next to (not inside) the repository implementation so
- * subscribers — the backup sink, media cleanup, and future ones like audit, ChangeStreams or
- * pod-local search indexing — can subscribe without touching the write path.
+ * subscribers — audit, ChangeStreams or pod-local search indexing — can subscribe without touching
+ * the write path. The pod's durable record is its journal (`write-through.md`), not a listener.
  */
 interface PodChangeListener {
 
   /**
-   * How a failure of this listener is handled (see [PodChangeDispatcher]).
-   *
-   * - [Durability.CRITICAL]: a failure propagates, the write path compensates (rolls the store
-   *   change back) and the request fails. At most **one** critical listener may exist, because the
-   *   compensation only undoes the store, not a critical sink's already-applied side effects.
-   *   That one critical sink is [BackupSinkPodChangeListener] — the pod's only durable persistence,
-   *   so a write it did not record must not be reported as successful.
-   * - [Durability.BEST_EFFORT]: a failure is logged and swallowed; it never rolls the store back.
-   *   For indexes / audit / external side effects where a lag is reconcilable.
+   * How a failure of this listener is handled. Since the pod's journal decides each write, every
+   * failure is logged and swallowed: the write has happened ([PodChangeDispatcher]).
    */
   val durability: Durability
 
   /**
-   * Invoked synchronously after the store commit, before the HTTP response. For a
-   * [Durability.CRITICAL] listener an exception propagates and the write is rolled back; for a
-   * [Durability.BEST_EFFORT] listener it is caught and logged.
+   * Invoked synchronously after the store applied a decided write, before the HTTP response. An
+   * exception is caught and logged.
    */
   fun onChange(changeSet: PodChangeSet)
 }
 
 /** Failure-handling contract of a [PodChangeListener]. */
-enum class Durability { CRITICAL, BEST_EFFORT }
+enum class Durability {
+  /** Treated as [BEST_EFFORT]. */
+  @Deprecated("A decided write cannot be rolled back, so no listener can fail it; use BEST_EFFORT.")
+  CRITICAL,
+  BEST_EFFORT,
+}
 
 /** What happened to a resource as a whole within one committed write. */
 enum class ChangeOperation { CREATED, UPDATED, DELETED }

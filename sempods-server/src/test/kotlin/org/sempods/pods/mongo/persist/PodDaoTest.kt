@@ -71,7 +71,7 @@ class PodDaoTest : SempodsIntegrationTest() {
     assertEquals(owner, read.owner)
     assertEquals("Alice's pod", read.displayName)
     assertEquals(LAST_MODIFIED, read.lastModifiedAt)
-    assertEquals(0L, read.resourceRowCount, "a pod is registered with a baseline, not without one")
+    assertNull(read.resourceRowCount, "the journal's hash replaced the count, so a new pod has none")
     assertEquals("Notes and lists", read.description)
 
     assertEquals(read, podDao.fetchById(assertNotNull(alice.id)), "both lookups answer the same row")
@@ -99,82 +99,6 @@ class PodDaoTest : SempodsIntegrationTest() {
     // Absent, and read back as "unknown" rather than as zero: a row written before the count
     // existed says nothing about how many resource rows the pod has, and `0` would claim it does.
     assertNull(read.resourceRowCount)
-  }
-
-  @Test
-  fun `the resource row count moves by increments and can be re-baselined`() {
-    // What the backup sink and the recovery do to it. `$inc` because two replicas write the same
-    // pod, `$set` because a recovery has counted the rows itself and its number wins.
-    val id = legacyRow(name = "alice")
-
-    podDao.bumpResourceRowCount(id, 3L)
-    assertEquals(
-      3L,
-      assertNotNull(podDao.fetchByName("alice")).resourceRowCount,
-      "an increment on an absent field starts from zero — below what the collection holds, which is the harmless direction",
-    )
-
-    podDao.bumpResourceRowCount(id, -1L)
-    assertEquals(2L, assertNotNull(podDao.fetchByName("alice")).resourceRowCount)
-
-    assertTrue(podDao.setResourceRowCount(id, expected = 2L, count = 50L), "a recovery's own count replaces it")
-    assertEquals(50L, assertNotNull(podDao.fetchByName("alice")).resourceRowCount)
-    assertEquals(1, podDao.fetchAll().size, "an update in place, not a second row")
-  }
-
-  @Test
-  fun `the re-baseline gives way to a delta that landed after it read`() {
-    // The recovery's number is a snapshot, and another replica may be writing the same pod while it
-    // is taken. Guarding on the value that was read is what stops the snapshot from discarding a
-    // delta — a discarded negative one would leave the count above the collection, which is the one
-    // direction that raises a false alarm.
-    val id = legacyRow(name = "alice")
-    podDao.bumpResourceRowCount(id, 5L)
-
-    assertFalse(
-      podDao.setResourceRowCount(id, expected = 4L, count = 4L),
-      "the count moved after the recovery read it, so the re-baseline must miss rather than win",
-    )
-    assertEquals(5L, assertNotNull(podDao.fetchByName("alice")).resourceRowCount, "the writer's count stands")
-
-    // And the guard for a row that predates the field: an absent value, not a stored zero.
-    val fresh = legacyRow(name = "bobby")
-    assertTrue(podDao.setResourceRowCount(fresh, expected = null, count = 7L))
-    assertEquals(7L, assertNotNull(podDao.fetchByName("bobby")).resourceRowCount)
-    assertFalse(podDao.setResourceRowCount(fresh, expected = null, count = 9L), "it is no longer absent")
-  }
-
-  @Test
-  fun `the baseline lifts a row that has none and one a stray delta created`() {
-    // The two states a legacy pod can be in when its baseline is written. `$inc` creates the field,
-    // so a write arriving mid-baseline leaves a small number rather than an absence — and leaving a
-    // pod of fifty rows sitting at a count of one is the silent failure this whole count exists to
-    // remove.
-    val absent = legacyRow(name = "alice")
-    assertTrue(podDao.raiseResourceRowCountTo(absent, 50L))
-    assertEquals(50L, assertNotNull(podDao.fetchByName("alice")).resourceRowCount)
-
-    val strayDelta = legacyRow(name = "bobby")
-    podDao.bumpResourceRowCount(strayDelta, 1L)
-    assertTrue(podDao.raiseResourceRowCountTo(strayDelta, 50L), "one is below fifty, so it is not a baseline")
-    assertEquals(50L, assertNotNull(podDao.fetchByName("bobby")).resourceRowCount)
-  }
-
-  @Test
-  fun `the baseline leaves a count another recovery already established`() {
-    // A rolling deploy makes this ordinary: two replicas first-recover the same legacy pod, both
-    // read the field as absent, both load the same rows. Adding on top would make the count twice
-    // the collection and have the next recovery report the pod's whole history as missing.
-    val id = legacyRow(name = "alice")
-    assertTrue(podDao.raiseResourceRowCountTo(id, 50L), "the first replica establishes it")
-
-    assertFalse(podDao.raiseResourceRowCountTo(id, 50L), "the second finds it already there and writes nothing")
-    assertEquals(50L, assertNotNull(podDao.fetchByName("alice")).resourceRowCount)
-
-    // Nor does it pull a higher count down — that is the shortfall branch's business, not this one.
-    podDao.bumpResourceRowCount(id, 5L)
-    assertFalse(podDao.raiseResourceRowCountTo(id, 50L))
-    assertEquals(55L, assertNotNull(podDao.fetchByName("alice")).resourceRowCount)
   }
 
   @Test

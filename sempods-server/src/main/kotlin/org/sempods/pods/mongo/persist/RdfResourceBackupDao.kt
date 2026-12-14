@@ -20,15 +20,13 @@ import java.net.URI
 import java.time.Instant
 
 /**
- * Data access for `resources`, keyed per `(podId, resourceUri, context)` — the pod's durable
- * persistence, from which the volatile MemoryStore is rebuilt (see `pods/write-through.md`).
- * Writes are serialized per pod by the repository write lock, so the fetch-then-save upsert needs
- * no extra concurrency control.
+ * Data access for `resources`, keyed per `(podId, resourceUri, context)` — the restart base's rows,
+ * from which the volatile MemoryStore is loaded before the journal is replayed (see
+ * `pods/write-through.md`). Writes are serialized per pod by the repository write lock, so the
+ * fetch-then-save upsert needs no extra concurrency control.
  *
- * The collection was `pods.resources.backup` and the class is still named for it. Neither word
- * was ever accurate: nothing else holds this data, so it is the primary copy rather than a backup
- * of one — which is why the collection dropped both. Renaming the class is a separate edit and a
- * larger one, to consider with the durable-record design linked from `pods/write-through.md`.
+ * The collection was `pods.resources.backup` and the class is still named for it. The rows are the
+ * restart base now, a consumer of the pod's journal; renaming the class is a separate edit.
  *
  * **On the MongoDB driver, mapped by hand** — see `sempods-commons-mongo/docs/document-contract.md`. The document this writes is identical
  * to what Morphia's `PojoCodec` wrote for the same entity — field order included — which is pinned
@@ -160,6 +158,15 @@ class RdfResourceBackupDao internal constructor(db: MongoDatabase, collectionNam
    */
   internal fun deleteByPod(podId: ObjectId): Long =
     backups.deleteMany(Filters.eq(RdfResourceBackupDboFields.podId, podId)).deletedCount
+
+  /** Drop every row of [context] in the pod: the restart base applying the context's removal. */
+  internal fun deleteByPodAndContext(podId: ObjectId, context: URI): Long =
+    backups.deleteMany(
+      Filters.and(
+        Filters.eq(RdfResourceBackupDboFields.podId, podId),
+        Filters.eq(RdfResourceBackupDboFields.context, context.toString()),
+      ),
+    ).deletedCount
 
   private fun find(filter: Bson): List<RdfResourceBackupDbo> =
     backups.find(filter).map { it.toDbo() }.toList()
