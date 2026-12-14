@@ -2,6 +2,7 @@ package org.sempods.pods.journal
 
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.sempods.pods.PodId
@@ -30,6 +31,9 @@ internal interface JournaledStore {
    */
   fun net(change: GraphChange): ChangeRecord.Change?
 
+  /** [resource]'s statements in [context], as this store holds them now. */
+  fun statementsOf(resource: IRI, context: IRI): Model
+
   /** Applies [record] on top of [applied]; a record at or below it changes nothing (R3). */
   fun apply(record: ChangeRecord)
 
@@ -41,7 +45,8 @@ internal interface JournaledStore {
  * The pod's writer: it decides each commit of a [JournaledStore] in the pod's journal, then has the
  * store apply it and the restart base follow (`write-through.md` §"The commit").
  *
- * 1. The net change against the store, which holds the state at the head.
+ * 1. The net change against the store, which holds the state at the head. A change that would
+ *    leave a restart base row bigger than one document holds fails here.
  * 2. Stage the record under `head + 1`, and move the head to it ([PodJournal.decide]). Once the head
  *    moved, the write happened.
  *    Where the decision ends without an answer, the store is dropped and loads again.
@@ -71,6 +76,7 @@ internal class JournalWriter @Inject constructor(
       "the store of $pod is at ${store.applied} while its head is at ${head.sequence}; it refuses writes until it is loaded again"
     }
     val net = store.net(change) ?: return CommitReceipt.unchanged()
+    restartBase.requireRowsFit(pod, net, store::statementsOf)
     val added = (net as? ChangeRecord.Change.Data)?.added ?: EMPTY
     val removed = when (net) {
       is ChangeRecord.Change.Data -> net.removed

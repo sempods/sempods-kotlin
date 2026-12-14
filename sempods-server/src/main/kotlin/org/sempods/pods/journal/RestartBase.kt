@@ -1,6 +1,7 @@
 package org.sempods.pods.journal
 
 import com.google.inject.Inject
+import io.github.oshai.kotlinlogging.KotlinLogging
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
@@ -42,10 +43,39 @@ internal class RestartBase @Inject constructor(
     journal.moveCheckpoint(record.pod, CONSUMER, record.sequence)
   }
 
-  /** Applies the records of [pod] after the checkpoint up to [upTo]. */
+  /**
+   * Applies the records of [pod] after the checkpoint up to [upTo], in order. It stops before a
+   * missing record: a checkpoint past it would hide the record's change from every later load.
+   */
   fun catchUp(pod: PodId, upTo: Long) {
-    val from = checkpoint(pod) ?: 0
-    if (from < upTo) journal.records(pod, after = from, upTo = upTo).forEach(::apply)
+    var last = checkpoint(pod) ?: 0
+    if (last >= upTo) return
+    for (record in journal.records(pod, after = last, upTo = upTo)) {
+      if (record.sequence != last + 1) {
+        logger.error { "The restart base of pod $pod stops at $last: record ${last + 1} is missing below the head" }
+        return
+      }
+      apply(record)
+      last = record.sequence
+    }
+  }
+
+  /**
+   * Fails where [change] would leave a row bigger than one MongoDB document holds. A row the base
+   * cannot write would stop it at that record for good, so the writer asks before it decides.
+   * [current] answers a resource's statements in a context as the store holds them at the head.
+   */
+  fun requireRowsFit(pod: PodId, change: ChangeRecord.Change, current: (IRI, IRI) -> Model) {
+    if (change !is ChangeRecord.Change.Data) return
+    change.added.groupBy { RowKey(it.subject as IRI, it.context as IRI) }.keys.forEach { key ->
+      val row = LinkedHashModel(current(key.resource, key.context))
+      row.removeAll(change.removed.filter { key.holds(it) }.toSet())
+      row.addAll(change.added.filter { key.holds(it) })
+      val bytes = RdfWriterUtil.writeNQuads(row).toByteArray(Charsets.UTF_8).size
+      check(bytes <= MAX_ROW_BYTES) {
+        "the row of ${key.resource} in ${key.context} of $pod would be $bytes bytes, more than one row holds ($MAX_ROW_BYTES)"
+      }
+    }
   }
 
   /** Each touched row ends as `row − removed + added`; a row left empty goes. */
@@ -75,5 +105,10 @@ internal class RestartBase @Inject constructor(
   companion object {
     /** The base's name among a pod's consumers. */
     const val CONSUMER = "restart-base"
+
+    /** Below MongoDB's 16 MiB document limit, with room for the row's other fields. */
+    const val MAX_ROW_BYTES = 15 * 1024 * 1024
+
+    private val logger = KotlinLogging.logger {}
   }
 }

@@ -106,9 +106,15 @@ class PodRepositoryCache @Inject internal constructor(
 
     val repo = SailRepository(MemoryStore())
     repo.init()
-    val store = InMemoryPodRepository(podId.toPodId(), pod, repo, podChangeDispatcher, journalWriter) {
-      invalidate(pod, podId)
-    }
+    val store = InMemoryPodRepository(
+      podId = podId.toPodId(),
+      podName = pod,
+      rdfRepository = repo,
+      podChangeDispatcher = podChangeDispatcher,
+      journalWriter = journalWriter,
+      onDiscard = { invalidate(pod, podId) },
+      successor = { (get(pod) as? InMemoryPodRepository)?.takeIf { it.podId == podId.toPodId() } },
+    )
     try {
       recover(store, repo, pod, podId)
     } catch (e: Exception) {
@@ -132,7 +138,8 @@ class PodRepositoryCache @Inject internal constructor(
    * against `PodDbo.resourceRowCount` as the write path left it, and record 0 carries their hash and
    * how many rows were missing. Every load reports those rows again.
    *
-   * What it finds wrong — a gap below the head, a lost tail, a state that fails its hash — is logged
+   * What it finds wrong — a gap below the head, a lost tail or a missing record at the head, a state
+   * that fails its hash — is logged
    * at ERROR and kept on the store. The store then serves the state it reached, and refuses writes.
    */
   private fun recover(store: InMemoryPodRepository, repo: SailRepository, pod: String, podId: ObjectId) {
@@ -198,6 +205,14 @@ class PodRepositoryCache @Inject internal constructor(
       findings += RecoveryFinding(
         RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
         "the journal ends at ${store.applied} below the head at ${head.sequence}",
+      )
+    }
+    // With the checkpoint at the head there is nothing to replay, and the record the head names
+    // must still be there: a consumer behind it needs it.
+    if (store.applied == head.sequence && podJournal.records(pid, after = head.sequence - 1, upTo = head.sequence).isEmpty()) {
+      findings += RecoveryFinding(
+        RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
+        "the record at the head, ${head.sequence}, is missing",
       )
     }
     if (store.applied == head.sequence) {

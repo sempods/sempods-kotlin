@@ -48,6 +48,8 @@ internal class InMemoryPodRepository(
   private val podChangeDispatcher: PodChangeDispatcher,
   private val journalWriter: JournalWriter,
   private val onDiscard: (InMemoryPodRepository) -> Unit,
+  /** The store the cache holds for this pod now, where it holds one for the same pod. */
+  private val successor: () -> InMemoryPodRepository? = { null },
 ) : ConnectionGraphStore(WholeConnection), JournaledStore {
 
   /** One commit, one apply or one replay at a time, whoever calls. */
@@ -67,11 +69,32 @@ internal class InMemoryPodRepository(
   override val writeRefusal: String?
     get() = recoveryFindings.firstOrNull { it.kind.refusesWrites }?.toString()
 
-  override fun <T> withConnection(block: (RepositoryConnection) -> T): T =
-    rdfRepository.connection.use(block)
+  /** Set once the cache dropped this store; a caller still holding it goes on in its [successor]. */
+  @Volatile
+  private var closed = false
+
+  /**
+   * The store to serve from instead of this one, once it is closed: the one loaded after it. A
+   * closed Sail would open again empty, and answer a read or a commit from no data.
+   */
+  private fun replacement(): InMemoryPodRepository? {
+    if (!closed) return null
+    return checkNotNull(successor()) { "the store of pod $podName was closed, and no store of the same pod replaced it" }
+  }
+
+  override fun <T> withConnection(block: (RepositoryConnection) -> T): T {
+    val next = replacement()
+    return if (next != null) next.withConnection(block) else rdfRepository.connection.use(block)
+  }
 
   /** Decided in the pod's journal, then applied ([JournalWriter.commit]). */
-  override fun commit(change: GraphChange): CommitReceipt = writeLock.withLock { journalWriter.commit(this, change) }
+  override fun commit(change: GraphChange): CommitReceipt {
+    replacement()?.let { return it.commit(change) }
+    return writeLock.withLock {
+      // Closed while this commit waited for the lock: the next store holds the state at the head.
+      replacement()?.commit(change) ?: journalWriter.commit(this, change)
+    }
+  }
 
   override fun net(change: GraphChange): ChangeRecord.Change? = withConnection { conn ->
     when (change) {
@@ -139,6 +162,10 @@ internal class InMemoryPodRepository(
     return { podChangeDispatcher.dispatch(changeSet) }
   }
 
+  override fun statementsOf(resource: IRI, context: IRI): Model = withConnection { conn ->
+    LinkedHashModel().also { model -> conn.getStatements(resource, null, null, false, context).use { it.forEach(model::add) } }
+  }
+
   /** Every statement of the pod, as loaded and applied. */
   internal fun statementsNow(): Model = withConnection { conn ->
     LinkedHashModel().also { model -> conn.getStatements(null, null, null, false).use { it.forEach(model::add) } }
@@ -148,6 +175,7 @@ internal class InMemoryPodRepository(
     hasStatement(st.subject, st.predicate, st.`object`, false, st.context)
 
   internal fun shutDown() {
+    closed = true
     try {
       rdfRepository.shutDown()
     } catch (_: Exception) {

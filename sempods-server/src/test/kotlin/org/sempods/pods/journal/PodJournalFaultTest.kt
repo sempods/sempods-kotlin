@@ -338,6 +338,80 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a store dropped after a failure serves a caller that still holds it from the store loaded after it`() {
+    val pod = newPod()
+    val cache = start()
+    val held = cache.store(pod)
+    add(held, named(pod, "a", "A"))
+    faults.afterStage = { throw IllegalStateException("the database is unreachable") }
+    val removeA = GraphChange.Delta(context(pod), added = emptyList(), removed = named(pod, "a", "A"))
+
+    assertFailsWith<IllegalStateException> { held.commit(removeA) }
+    noFaults()
+
+    assertEquals(2, held.commit(removeA).removed.size, "the retry on the held store removes A")
+    assertEquals(emptyList(), cache.store(pod).statementsNow().toList())
+
+    faults.beforeApply = { throw IllegalStateException("the apply fails") }
+    add(held, named(pod, "b", "B"))
+    noFaults()
+    assertEquals(named(pod, "b", "B").toModel(), held.statementsNow(), "a read on the held store sees the decided write")
+  }
+
+  @Test
+  fun `the restart base stops its catch-up before a missing record, and the load reports the gap`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    faults.beforeCheckpoint = { throw IllegalStateException("the checkpoint cannot move") }
+    add(store, named(pod, "a", "A"))
+    add(store, named(pod, "b", "B"))
+    deleteRecord(pod, 2)
+    noFaults()
+
+    add(store, named(pod, "c", "C"))
+
+    assertEquals(1L, base.checkpoint(pod.pid), "the checkpoint stays below the missing record")
+    val finding = start().store(pod).recoveryFindings.single()
+    assertEquals(RecoveryFinding.Kind.GAP, finding.kind)
+    assertEquals(2L, finding.sequence)
+  }
+
+  @Test
+  fun `a missing record at the head is reported when there is nothing to replay`() {
+    val pod = newPod()
+    add(start().store(pod), named(pod, "a", "A"))
+    deleteRecord(pod, 1)
+
+    val reloaded = start().store(pod)
+
+    val finding = reloaded.recoveryFindings.single()
+    assertEquals(RecoveryFinding.Kind.LOST_TAIL, finding.kind)
+    assertEquals(1L, finding.sequence)
+    assertEquals(named(pod, "a", "A").toModel(), reloaded.statementsNow())
+  }
+
+  @Test
+  fun `a write that would leave a row bigger than one document holds is refused before it is decided`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    val subject = Values.iri("https://pods.test/${pod.name}/big")
+    fun slot(predicate: String) = listOf(
+      Values.getValueFactory().createStatement(
+        subject, Values.iri("https://schema.org/$predicate"), Values.literal("x".repeat(8 * 1024 * 1024)), context(pod),
+      ),
+    )
+    add(store, slot("description"))
+
+    val refused = assertFailsWith<IllegalStateException> { add(store, slot("text")) }
+
+    assertTrue("more than one row holds" in refused.message.orEmpty(), refused.message)
+    assertEquals(1L, journal.head(pod.pid)?.sequence, "the refused write took no number")
+    assertEquals(1L, base.checkpoint(pod.pid))
+    add(store, named(pod, "a", "A"))
+    assertEquals(emptyList(), start().store(pod).recoveryFindings)
+  }
+
+  @Test
   fun `a row deleted from the restart base is reported against the hash, and the store refuses writes`() {
     val pod = newPod()
     val store = start().store(pod)

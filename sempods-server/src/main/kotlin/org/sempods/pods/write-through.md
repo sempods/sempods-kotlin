@@ -61,7 +61,8 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
 
 1. **Net.** The store says what the change changes now: the statements of `added` it does not hold
    and those of `removed` it holds, or every statement of a dropped context. A delta that changes
-   nothing ends here, with no record.
+   nothing ends here, with no record. A delta that would leave a restart base row over 15 MiB fails
+   here too: the base could never write that row, and would stop at its record for good.
 2. **Stage.** The writer writes the record under `head + 1`, with the state hash moved by the net
    delta. A record above the head is not decided.
 3. **Decide.** It moves the head to `head + 1` in one update of the head document, on the condition
@@ -90,11 +91,20 @@ the record.
 | The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is dropped and loads again |
 | The head names another writer | Nothing | The write fails (R1) |
 | The apply | The write happened | The store is dropped; the pod's next request loads it with the record |
-| The restart base | The write happened | The base catches up with the next commit or the next load |
+| The restart base | The write happened | The base catches up with the next commit or the next load. It stops before a missing record, so its checkpoint never passes one |
 | A listener | The write happened | Logged |
 
 A record is at most 15 MiB of N-Quads; a larger change fails before it is staged. Splitting it into
 parts is [#143](https://github.com/sempods/sempods-kotlin/issues/143)'s second step.
+
+A context's removal is held to the same limit, and fails late. `PodFacade.removeContext` revokes the
+context's grants and pulls it out of its media assignments before the journal sees the removal. A
+context holding more than 15 MiB of quads keeps its statements and its registry row, but loses its
+grants, and media left with no context become sweep candidates. A retry fails the same way. Until
+split records land, a context stays below the limit.
+
+A caller that still holds a store the cache dropped goes on in the store loaded after it, for the
+same pod. A closed Sail would open again empty.
 
 `PodJournalFaultTest` makes each of these fail as a crash or a lost answer would.
 
@@ -179,7 +189,7 @@ The load reports, at ERROR and with pod and sequence (`RecoveryFinding`):
 | Finding | Example |
 |---|---|
 | A gap below the head | Record 5 is gone while 4 and 6 are there |
-| A lost tail | The head is at 9, the last record is 8 |
+| A lost tail | The head is at 9, the last record is 8; or the record at the head is gone |
 | A state that fails the head's hash | A row was deleted from `resources` |
 | Rows short of the old count | Record 0 says 2 rows were missing |
 
