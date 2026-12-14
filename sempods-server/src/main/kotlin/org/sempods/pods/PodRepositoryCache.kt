@@ -158,6 +158,9 @@ class PodRepositoryCache @Inject internal constructor(
     }
 
     store.loadedAt(restartBase.checkpoint(pid) ?: 0)
+    // Once the base failed a record, it applies no later one: its checkpoint would pass the record
+    // it missed. It catches up from there with the next commit.
+    var baseFollows = true
     for (record in podJournal.records(pid, after = store.applied, upTo = head.sequence)) {
       if (record.sequence != store.applied + 1) {
         findings += RecoveryFinding(
@@ -167,10 +170,13 @@ class PodRepositoryCache @Inject internal constructor(
         break
       }
       store.apply(record, live = false)
-      try {
-        restartBase.apply(record)
-      } catch (e: Exception) {
-        logger.warn(e) { "The restart base of pod $pod could not apply record ${record.sequence}; it catches up later" }
+      if (baseFollows) {
+        try {
+          restartBase.apply(record)
+        } catch (e: Exception) {
+          baseFollows = false
+          logger.warn(e) { "The restart base of pod $pod could not apply record ${record.sequence}; it catches up later" }
+        }
       }
     }
     if (store.applied < head.sequence && findings.none { it.kind == RecoveryFinding.Kind.GAP }) {

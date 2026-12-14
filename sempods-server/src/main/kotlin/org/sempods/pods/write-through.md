@@ -83,7 +83,7 @@ the record.
 | Where it fails | What happened | What follows |
 |---|---|---|
 | Before the head moved | Nothing. A staged record is above the head | The writer deletes it; a later write by the same writer replaces one a crash left |
-| The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided |
+| The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is dropped and loads again |
 | The head names another writer | Nothing | The write fails (R1) |
 | The apply | The write happened | The store is dropped; the pod's next request loads it with the record |
 | The restart base | The write happened | The base catches up with the next commit or the next load |
@@ -156,6 +156,9 @@ The rows may already hold part of the record after the checkpoint, when the base
 moved the checkpoint. Replaying that record leaves the same state, because the store and the base
 both apply a record as `state − removed + added`. The base computes each row from the row and the
 record alone: a retry never writes a resource's state from an earlier read over a newer write.
+
+A base that fails a record during the load applies no later one, so its checkpoint never passes a
+record it missed. It catches up with the next commit.
 
 **The state hash** is the sum, modulo 2²⁵⁶, of the SHA-256 of each quad's line in canonical N-Quads
 (`StateHash`). The writer moves it with the net delta. `"é"` and `"\u00E9"` parse to one literal and

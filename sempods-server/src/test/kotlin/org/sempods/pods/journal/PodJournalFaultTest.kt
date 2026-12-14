@@ -30,6 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertTrue
 
 /**
@@ -290,6 +291,42 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(emptyList(), restarted.recoveryFindings)
     assertEquals(2, restarted.applied)
     assertTrue(restarted.statementsNow().containsAll(named(pod, "a", "A") + named(pod, "b", "B")))
+  }
+
+  @Test
+  fun `a load whose restart base fails a record moves its checkpoint no further`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    add(store, named(pod, "b", "B"))
+    add(store, named(pod, "c", "C"))
+    faults.beforeCheckpoint = { if (it.sequence == 2L) throw IllegalStateException("the base fails record 2") }
+
+    val restarted = start().store(pod)
+
+    assertEquals(3, restarted.applied, "the store replays every record")
+    assertEquals(1L, base.checkpoint(pod.pid), "the checkpoint stays below the record the base missed")
+    noFaults()
+    add(restarted, named(pod, "d", "D"))
+    assertEquals(4L, base.checkpoint(pod.pid), "the next commit catches the base up")
+    assertEquals(emptyList(), start().store(pod).recoveryFindings)
+  }
+
+  @Test
+  fun `a decision that ends without an answer drops the store, and the next request loads it again`() {
+    val pod = newPod()
+    val cache = start()
+    val store = cache.store(pod)
+    faults.afterStage = { throw IllegalStateException("the database is unreachable") }
+
+    assertFailsWith<IllegalStateException> { add(store, named(pod, "b", "B")) }
+    noFaults()
+
+    val reloaded = cache.store(pod)
+    assertNotSame(store, reloaded)
+    add(reloaded, named(pod, "c", "C"))
+    assertEquals(1L, journal.head(pod.pid)?.sequence)
   }
 
   @Test

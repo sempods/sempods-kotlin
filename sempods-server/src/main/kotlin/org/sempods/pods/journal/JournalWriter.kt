@@ -41,6 +41,7 @@ internal interface JournaledStore {
  * 1. The net change against the store, which holds the state at the head.
  * 2. Stage the record under `head + 1`, and move the head to it ([PodJournal.decide]). Once the head
  *    moved, the write happened.
+ *    Where the decision ends without an answer, the store is dropped and loads again.
  * 3. The store applies the record. Where that fails, the store is dropped and the pod's next request
  *    loads it with the record.
  * 4. The restart base applies the records up to it. Where that fails, the base catches up with the
@@ -80,9 +81,16 @@ internal class JournalWriter @Inject constructor(
       state = head.state.plus(added).minus(removed),
       change = net,
     )
-    when (val decision = journal.decide(record, head)) {
-      is PodJournal.Decision.Refused -> throw IllegalStateException("the write to $pod was not decided: ${decision.reason}")
-      is PodJournal.Decision.Decided -> Unit
+    val decision = try {
+      journal.decide(record, head)
+    } catch (e: Exception) {
+      // Whether the head moved is unknown, so this store may stand below it. The next request
+      // loads the store again, with the record if it was decided.
+      store.discard()
+      throw e
+    }
+    if (decision is PodJournal.Decision.Refused) {
+      throw IllegalStateException("the write to $pod was not decided: ${decision.reason}")
     }
     try {
       faults.beforeApply(record)
