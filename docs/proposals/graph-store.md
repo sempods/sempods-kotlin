@@ -14,8 +14,8 @@ A pod's store can be any of these backends:
 - a store whose single writer publishes each commit to a log;
 - a router that sends each pod to one of the others.
 
-A write is decided when its change record is appended to the pod's journal, under the next number of
-the pod's sequence. The store applies it afterwards.
+A write is decided when the pod's head moves to its change record, the next number of the pod's
+sequence. The store applies it afterwards.
 
 ## Constraints from the specification
 
@@ -60,17 +60,20 @@ remote backend.
 
 ## The commit
 
-The journal is the pod's ordered list of change records. A commit runs in this order:
+The journal is the pod's ordered list of change records, and the head names the last one decided
+(§"The head"). A commit runs in this order:
 
-1. **Delta.** The write block stages the net delta against the state it read at the head.
-2. **Append.** It appends the record under `head + 1`, on the condition that the head is still the
-   one it read. The append is the decision: once it succeeds, the write happened.
-3. **Apply.** The store applies the record. Readers see the change from here on.
-4. **Receipt.** The pod layer answers.
+1. **Delta.** The write block computes the net delta against the state it read at the head.
+2. **Stage.** It writes the record under `head + 1`. A record above the head is not decided, so
+   the pod's one writer (§"One writer per pod") replaces a record it finds staged there.
+3. **Decide.** It moves the head to `head + 1` in one atomic update, on the condition that the head
+   still names the sequence it read and this writer. Once the head has moved, the write happened.
+4. **Apply.** The store applies the record. Readers see the change from here on.
+5. **Receipt.** The pod layer answers.
 
 A failed or unanswered apply is repeated before the pod serves the next request. A store that
 applies by consuming the journal ([#538](https://github.com/sempods/sempods-kotlin/issues/538))
-applies on its own: the receipt follows the append, and §"Reads behind the head" says what a reader
+applies on its own: the receipt follows the decision, and §"Reads behind the head" says what a reader
 sees.
 
 ### Invariants
@@ -82,13 +85,13 @@ named.
 
 | | Invariant | Known way | Counterexample |
 |---|---|---|---|
-| R1 | A replaced writer appends nothing more. | A handover appends a record that names the new writer. The old writer's next append then collides on the unique index `(pod, sequence)`, and a writer that reads a handover it did not make stops. | The old writer's first append after a handover ([#534](https://github.com/sempods/sempods-kotlin/issues/534), [#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
-| R2 | The store holds what the journal says. | The writer reads the touched resources at the head and computes their target state itself; a Sail does both in its open transaction. A backend on a store that keeps literals by value canonicalizes the delta before the append. | Writing `"01"^^xsd:integer` to a store that keeps `"1"` (kit, [#536](https://github.com/sempods/sempods-kotlin/issues/536)) |
+| R1 | A replaced writer decides nothing more. | A handover moves the head to a record that names the new writer. The old writer's next decision then fails on the head's condition, whenever its staged record arrives, and a writer that reads a handover it did not make stops. | The old writer's first decision after a handover, also when its staged record arrives after the records around the handover were deleted ([#534](https://github.com/sempods/sempods-kotlin/issues/534), [#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
+| R2 | The store holds what the journal says. | The writer reads the touched resources at the head and computes their target state itself; a Sail does both in its open transaction. A backend on a store that keeps literals by value canonicalizes the delta before the record is staged. | Writing `"01"^^xsd:integer` to a store that keeps `"1"` (kit, [#536](https://github.com/sempods/sempods-kotlin/issues/536)) |
 | R3 | A late apply changes nothing. | The store keeps the last applied sequence with its data and applies record *n* only on top of *n* − 1. Over SPARQL that is one `DELETE … INSERT … WHERE` request conditioned on that marker. | Apply 18, then 19, then 18 again (kit) |
 | R4 | Readers see only complete states ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)). | The store applies a record atomically. A store that cannot is not eligible as a backend. | A GET while a PATCH applies (kit, [#536](https://github.com/sempods/sempods-kotlin/issues/536)) |
-| R5 | A write is decided at most once. | Each record carries an internal id of the write. A writer whose append answer was lost looks the record up by that id. | The append's answer is lost ([#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
-| R6 | A large commit is applied whole or not at all. | Dropping a context is one pattern `DELETE` conditioned on the marker, so the apply stays small. Replay applies a split record only when all its parts are there. | A middle part is missing while the closing part is there ([#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
-| R7 | A context's removal takes effect with exactly one record. | One record carries the removal and the removed quads. The registry row goes after it, and [#541](https://github.com/sempods/sempods-kotlin/issues/541) makes that step resumable. | A crash between the append and the registry ([#143](https://github.com/sempods/sempods-kotlin/issues/143), [#541](https://github.com/sempods/sempods-kotlin/issues/541)) |
+| R5 | A write is decided at most once. | Each record carries an internal id of the write, and the head names the id of the record at it. A writer that lost the answer to its decision reads the head. | The answer to the head's move is lost ([#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
+| R6 | A large commit is applied whole or not at all. | Dropping a context is one pattern `DELETE` conditioned on the marker, so the apply stays small. Every part is staged before the head moves, and replay applies a split record only when all its parts are there. | A middle part is missing from a record the head has passed ([#143](https://github.com/sempods/sempods-kotlin/issues/143)) |
+| R7 | A context's removal takes effect with exactly one record. | One record carries the removal and the removed quads. The registry row goes after it, and [#541](https://github.com/sempods/sempods-kotlin/issues/541) makes that step resumable. | A crash between the head's move and the registry ([#143](https://github.com/sempods/sempods-kotlin/issues/143), [#541](https://github.com/sempods/sempods-kotlin/issues/541)) |
 
 A store with its own log is the journal itself and keeps the same invariants. It also names the pod
 and answers each write with its sequence. A log that records every add and delete call is not net
@@ -112,10 +115,11 @@ One record per commit that changed something, and one per handover:
 | Field | Meaning |
 |---|---|
 | pod | The `PodId` |
-| sequence | The pod's next number, without gaps, from 1 |
+| sequence | The pod's next number, without gaps. Record 0 starts the chain (§"Recovery") |
 | previous | The sequence before it, so a reader can check the chain |
 | write id | An internal id of the write (R5) |
 | change | One of: the net data change as quads with their context; a context created; a context removed, with the quads it removes (R7); a handover naming the new writer (R1) |
+| state | A hash of all the pod's quads after this record (§"Recovery") |
 | time | The commit time |
 
 A data change adds no quad that was present and deletes none that was absent. Creating or removing
@@ -126,8 +130,7 @@ deployment's work ([deployment responsibilities](../concepts/modularity.md#deplo
 The actor can join later; `PodChangeSet` already notes it as missing.
 
 A large record, such as a big context's removal, is split into parts of bounded size under one
-sequence. Appending the closing part decides the commit, and the closing part holds the count and a
-checksum of the parts (R6).
+sequence. All parts are staged before the head moves, and each names how many there are (R6).
 
 The sequence belongs to the pod. It survives a pod moving to another backend, and a reader sees a
 missed record as a gap. A store's own position, such as a log offset, sits beside it for
@@ -137,18 +140,79 @@ On the wire a record can be [RDF Patch](https://jena.apache.org/documentation/rd
 `D` rows for the quads, headers for pod and sequence. RDF Patch's own `id`/`prev` header pair links
 records but does not number them, so the sequence is a header of its own.
 
+### The head
+
+One document per pod, apart from the journal, holds the head: the sequence decided last, the write
+id of its record and the pod's writer. One atomic update of that document decides a write
+(§"The commit"), so no transaction spans two documents. A head above the last record in the journal
+reports a lost tail.
+
 ### Recovery
 
-A snapshot carries the sequence it was taken at and a check of its content. Recovery loads the latest
-snapshot and replays the records after it; a store that keeps its data, such as the native Sail,
-replays only the records after its marker (R3). A gap in the sequence reports a lost record. A snapshot
-that fails its content check reports lost snapshot rows, which `resourceRowCount` reports today; the
-count can go once snapshots check their content.
+A store that keeps its data, such as the native Sail, replays the records after its marker (R3).
+
+A store that loses its data on restart, such as the in-memory one, starts from its **restart base**:
+a consumer (§"Consumers") that keeps the pod's quads as rows, one per resource and context, with the
+sequence it has applied as its checkpoint. Recovery loads the rows, replays the records after the
+checkpoint up to the head, and checks the state it reached against the head's hash. The rows may
+already hold part of the record after the checkpoint, when the base crashed before it moved the
+checkpoint. Replaying that record leaves the same state, so the check waits for the head.
+
+**Record 0** starts a pod's chain. It changes nothing and carries the hash of the state the pod
+starts from, empty for a new pod. The rows the server writes today become the restart base at
+sequence 0: the first load checks them against `resourceRowCount` as today, then writes record 0
+with their hash and sets the head to it. From then on the hash replaces the count.
+
+A gap below the head reports a lost record, and a record above the head is not decided and is
+deleted. A state that does not match its record's hash reports lost or changed rows. Both name pod
+and sequence.
+
+The hash is the sum, modulo 2²⁵⁶, of the SHA-256 of each quad's line in canonical N-Quads
+([RDF Dataset Canonicalization](https://www.w3.org/TR/rdf-canon/)). A pod has no blank nodes, so no
+quad needs a new label. Two spellings of one literal, such as `"é"` and `"\u00E9"`, give one line
+and one hash. The writer updates the sum from the net delta alone, since a record adds only absent
+quads and removes only present ones. The hash finds loss and damage; it does not stop someone who
+can write rows.
+
+The restart base, a backup and a replica keep all of a pod's quads and check their state this way.
+A consumer that keeps a projection, such as a search index, cannot rebuild the quads from it. It
+checks itself by its own means, or it is rebuilt from an image.
 
 ### Consumers
 
-Everything that reads the journal is a consumer: snapshots, a search index, replication. A consumer
-never undoes a commit.
+Everything that reads the journal is a consumer: the restart base, a backup, a replica, a search
+index. A consumer reads a pod's records in order from its checkpoint, applies each, and then moves
+the checkpoint. After a crash between the two it receives those records again. So a consumer stores
+its effect and its checkpoint together, or keeps an effect that is safe to repeat. A set of quads is
+safe: records are net, so applying them again in order up to the head reaches the same state. A
+count of terms is not. A consumer never undoes a commit.
+
+A consumer is required or optional. The restart base of a store that loses its data is required. A
+backup, a replica or an index is optional.
+
+- A record is deleted once the store's marker (R3) and every required consumer's checkpoint are
+  past it. The record a checkpoint names stays, so a consumer that has applied everything still has
+  the hash to check against.
+- An optional consumer holds deletion back up to a bound. Behind the bound it starts again from an
+  image of the pod at a sequence and reports that it did.
+- An image is taken at a sequence *c*. The new consumer holds deletion from *c* on before the image
+  is read, so the records after *c* stay for it. From the restart base, the base applies nothing
+  while its rows are read, so they are exactly the state at *c*. From a store that keeps its data,
+  the statements and the marker are read in one request.
+
+A backup is an optional consumer that writes to another place and keeps states longer than the
+journal does. It reads the journal the way the restart base does; where it writes and how long it
+keeps a state are its own.
+
+| Counterexample | Issue |
+|---|---|
+| A crash after the restart base wrote a record's rows and before it moved its checkpoint: the restart reaches the head's state | [#143](https://github.com/sempods/sempods-kotlin/issues/143) |
+| A row deleted from the restart base: recovery reports it against the hash | [#143](https://github.com/sempods/sempods-kotlin/issues/143) |
+| An existing pod's first load with a row missing against `resourceRowCount`: reported before record 0 is written | [#143](https://github.com/sempods/sempods-kotlin/issues/143) |
+| A literal written as `"é"` and as `"\u00E9"`: one hash | [#143](https://github.com/sempods/sempods-kotlin/issues/143) |
+| A store without consumers at marker 10 while the head moves to 11: record 11 stays until the store has applied it | [#535](https://github.com/sempods/sempods-kotlin/issues/535) |
+| An optional consumer behind the bound: it starts again from an image, reports it, and reaches the head's state | [#533](https://github.com/sempods/sempods-kotlin/issues/533) |
+| An image taken while the restart base applies records: the new consumer reaches the head's state | [#533](https://github.com/sempods/sempods-kotlin/issues/533) |
 
 A write that must not answer before a consumer has its record waits until that consumer's checkpoint
 reaches the receipt's sequence, up to a deadline. At the deadline the answer is "committed, consumer
@@ -216,8 +280,9 @@ pods, one dataset each or one dataset with each pod's graphs; the router does no
 
 ## Open questions
 
-- Where the pod's head is recorded apart from the journal, so that losing the journal's last records
-  is visible ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
+- What a pod does once recovery reports a gap, a lost tail or a state that fails its hash: serve
+  reads and refuse writes until an operator resolves it, or refuse both
+  ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
 - How requests reach a pod's writer, and how the write pause of a handover works
   ([#534](https://github.com/sempods/sempods-kotlin/issues/534)).
 - Whether a store must keep the lexical form of literals. That is a question for sempods-spec,
