@@ -21,6 +21,14 @@ class StateHashTest {
   }
 
   @Test
+  fun `a language tag in another case removes what it added`() {
+    val lower = parse("<https://ex.org/s> <https://ex.org/p> \"hello\"@en <https://ex.org/g> .\n")
+    val upper = parse("<https://ex.org/s> <https://ex.org/p> \"hello\"@EN <https://ex.org/g> .\n")
+
+    assertEquals(StateHash.EMPTY, StateHash.EMPTY.plus(lower).minus(upper))
+  }
+
+  @Test
   fun `a line is canonical N-Quads`() {
     val st = Values.getValueFactory().createStatement(
       Values.iri("https://ex.org/s"),

@@ -8,6 +8,7 @@ import org.eclipse.rdf4j.model.Value
 import org.eclipse.rdf4j.model.vocabulary.XSD
 import java.math.BigInteger
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * A hash of a pod's quads: the sum, modulo 2²⁵⁶, of the SHA-256 of each quad's line in canonical
@@ -16,7 +17,8 @@ import java.security.MessageDigest
  *
  * A sum, so the writer moves it with the net delta alone: [plus] the quads a record adds, [minus]
  * the ones it removes. That holds because a record adds only absent quads and removes only present
- * ones. Two spellings of one literal, `"é"` and `"é"`, parse to one value and give one line.
+ * ones. Two spellings of one literal, `"é"` and `"\u00E9"`, parse to one value and give one line;
+ * so do `"hi"@en` and `"hi"@EN`, which RDF4J holds as one statement.
  *
  * It finds loss and damage. It does not stop someone who can write rows.
  */
@@ -79,7 +81,9 @@ internal class StateHash private constructor(private val sum: BigInteger) {
 
     private fun literal(literal: Literal): String {
       val lexical = "\"${escape(literal.label)}\""
-      val language = literal.language.orElse(null)
+      // Lowercase, as RDF4J compares language tags: `"hi"@EN` removes a stored `"hi"@en`, and the
+      // hash has to move back by the line it moved forward by.
+      val language = literal.language.orElse(null)?.lowercase(Locale.ROOT)
       return when {
         language != null -> "$lexical@$language"
         literal.datatype == XSD.STRING -> lexical
