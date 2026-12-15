@@ -11,4 +11,5 @@ internal object PodContextDboFields {
   const val isPublic = "isPublic"
   const val createdAt = "createdAt"
   const val createdBy = "createdBy"
+  const val removingSince = "removingSince"
 }

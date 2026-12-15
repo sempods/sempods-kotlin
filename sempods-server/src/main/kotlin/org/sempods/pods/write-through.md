@@ -41,7 +41,9 @@ run in it too (see "Pod deletion" below). Inside it `PodFacade`:
 1. reads the subject's statements in the one context the write names;
 2. checks the write's preconditions against that read;
 3. stages the net `GraphChange.Delta`: what the target state adds to the read, and what it drops;
-4. commits the delta, and moves the pod's `lastModifiedAt` when the receipt says the store changed.
+4. for a delta that adds statements, asks the registry that the context is registered and not being
+   removed, and answers `409` otherwise;
+5. commits the delta, and moves the pod's `lastModifiedAt` when the receipt says the store changed.
 
 An empty delta ends the write there, with no commit. A tag the response echoes is read in the same
 block, after the commit.
@@ -81,6 +83,14 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
 
 Dropping a context always takes a record, so removing an empty context leaves a trace. One record
 carries the removal and the quads it removes; the registry row goes after it.
+
+**A context's removal can be resumed.** `PodFacade.removeContext` first marks the registry row
+(`removingSince`), then revokes the grants, pulls the media assignments, drops the context, revokes
+late grants and deletes the row. Every step is safe to repeat. While the mark stands, the context
+reads as gone, and a creation under its IRI or a write that adds to it answers `409`. A removal that
+stops halfway is finished by the next `DELETE` of the context, or at the next start
+(`ContextRemovalResumption`). For example, a crash after the grants are revoked leaves the
+statements and the marked row; the next start drops the statements and deletes the row.
 
 **One record per commit** is what makes a write all or nothing. Before the journal, one commit
 became one row write per `(resource, context)`, and a failure part-way left the durable state a mix
