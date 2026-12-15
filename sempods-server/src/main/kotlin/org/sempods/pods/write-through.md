@@ -207,6 +207,9 @@ the hash by a delta against the wrong state: writing a lost resource again would
 twice, and the hash would never match again. Rows short of the old count refuse nothing, since
 record 0 accepted the state without them. What an operator does then is open
 ([graph store proposal](../../../../../../../docs/proposals/graph-store.md#open-questions)).
+Until it is decided, one way out accepts the rows as they stand: delete the pod's documents in
+`journal` and `journal.checkpoints` (`podId`) and in `journal.heads` (`_id`), and restart the
+server. The next load starts the pod's journal again at record 0, and what the rows lack is gone.
 
 ## Pod deletion
 
