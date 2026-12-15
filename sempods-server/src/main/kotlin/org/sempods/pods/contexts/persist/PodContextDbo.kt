@@ -38,4 +38,9 @@ internal data class PodContextDbo(
    * resumed and nothing is created under its IRI meanwhile.
    */
   val removingSince: Instant? = null,
+  /**
+   * When the removal's drop of the context's statements was decided, absent until then. A removal
+   * that resumes skips the drop where this is set, so the journal holds one record of it.
+   */
+  val statementsRemovedAt: Instant? = null,
 )

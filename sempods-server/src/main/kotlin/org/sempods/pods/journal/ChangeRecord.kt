@@ -25,9 +25,8 @@ import java.time.Instant
  * - **R6** A large commit is applied whole or not at all. Every part is staged before the head
  *   moves, and replay applies a record only when all its parts are there.
  * - **R7** A context's removal takes effect with exactly one record: [Change.ContextRemoved]
- *   carries the removal and the quads it removes. The registry row goes after it. A removal that
- *   resumes finds its record by the write id its drop names
- *   ([org.sempods.pods.store.spi.GraphChange.DropContext.removal]) and commits no second one.
+ *   carries the removal and the quads it removes. The registry row goes after it, and notes the
+ *   decided drop, so a removal that resumes skips it (`PodFacade.removeContext`).
  */
 internal class ChangeRecord(
   val pod: PodId,

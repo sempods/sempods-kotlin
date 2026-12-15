@@ -123,7 +123,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     fun label(value: String) = LinkedHashModel().apply { add(resource.toIri(), RDFS.LABEL, Values.literal(value), context.toIri()) }
 
     fun assertMarked() {
-      assertTrue(podContextsDao.isRemoving(podId, context.toString()), "the mark stands")
+      assertNotNull(podContextsDao.fetchRow(podId, context.toString())?.removingSince, "the mark stands")
       assertNull(podFacade.findContext(pod.name, context), "a marked context reads as gone")
       assertFalse(podFacade.contextExists(pod.toHostedPod(sempodsUriBuilder), context))
       assertFalse(context in podFacade.getContexts(pod.name))
@@ -131,7 +131,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     }
 
     fun assertRemoved() {
-      assertFalse(podContextsDao.isRemoving(podId, context.toString()), "the mark went with the row")
+      assertNull(podContextsDao.fetchRow(podId, context.toString()), "the mark went with the row")
       assertNull(podFacade.findContext(pod.name, context))
       assertEquals(emptyList(), podGrantsDao.fetchByContext(podId, context.toString()), "the grants are gone")
       assertNull(podFacade.getResource(ref, resource, listOf(context)), "the statements are gone")
@@ -188,7 +188,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     podFacade.resumeContextRemovals()
 
     seeded.assertRemoved()
-    assertFalse(podContextsDao.isRemoving(orphan, "https://pod.test/gone/_system/contexts/notes"))
+    assertNull(podContextsDao.fetchRow(orphan, "https://pod.test/gone/_system/contexts/notes"))
   }
 
   @Test

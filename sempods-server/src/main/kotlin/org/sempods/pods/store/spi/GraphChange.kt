@@ -61,19 +61,8 @@ sealed interface GraphChange {
     override fun toString(): String = "Delta($context, +${added.size}, -${removed.size})"
   }
 
-  /**
-   * Every statement in [context] goes. The context's registry row is the pod layer's.
-   *
-   * [removal] names the context's removal this drop belongs to, where it is one; a removal that
-   * stopped commits it again when it resumes. A store that records its commits, as the journaled
-   * one does, records one drop per [removal]: it answers a later commit of the same [removal] with
-   * an empty receipt and changes nothing. A store that records nothing drops the context again,
-   * which by then holds nothing.
-   */
-  data class DropContext @JvmOverloads constructor(
-    override val context: IRI,
-    val removal: String? = null,
-  ) : GraphChange
+  /** Every statement in [context] goes. The context's registry row is the pod layer's. */
+  data class DropContext(override val context: IRI) : GraphChange
 
   private companion object {
     val values: SimpleValueFactory = SimpleValueFactory.getInstance()

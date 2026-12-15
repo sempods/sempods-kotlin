@@ -164,9 +164,10 @@ class PodFacade @Inject internal constructor(
    * be resumed: every step is safe to repeat, and a second call, or [resumeContextRemovals] at the
    * next start, runs them all again on the marked row. While the mark stands the context reads as
    * gone to every registry lookup, a creation under its IRI fails with
-   * [ContextRemovalInProgressException], and so does every write to its statements. The drop names
-   * the removal by the row's id ([GraphChange.DropContext.removal]), so a resumed removal commits no
-   * second record of it (R7).
+   * [ContextRemovalInProgressException], and so does every write to its statements. Once the drop
+   * is decided, the row notes it ([PodContextDbo.statementsRemovedAt]), and a resumed removal skips
+   * the drop, so the journal holds one record of it (R7). A stop between the drop and that note
+   * leaves a second record, which removes nothing.
    *
    * The media half is a registry write and nothing more: the bytes stay, and a media left with no
    * assignment at all becomes a candidate for the sweep after its grace period
@@ -245,8 +246,10 @@ class PodFacade @Inject internal constructor(
       logger.info { "Removed context $context from $mediaUnassigned media assignment(s) of pod ${podDbo.name}" }
     }
     removalFaults.after(ContextRemovalStep.MEDIA_UNASSIGNED, context)
-    val pod = podDbo.toRef(sempodsUriBuilder)
-    commit(pod, GraphChange.DropContext(context.toIri(), removal = rowId.toHexString()))
+    if (row.statementsRemovedAt == null) {
+      commit(podDbo.toRef(sempodsUriBuilder), GraphChange.DropContext(context.toIri()))
+      podContextsDao.markStatementsRemoved(rowId, now = Instant.now())
+    }
     removalFaults.after(ContextRemovalStep.STATEMENTS_REMOVED, context)
     // Again after the mark: a grant write writes, then asks the registry
     // (`PodGrantsFacade.replaceGrants`), which reads a marked row as gone, so one of the two sees
@@ -260,7 +263,8 @@ class PodFacade @Inject internal constructor(
     //   delete above plus the grant/service-client revocations, and likewise
     //   `createContext` / `setContextPublic` / `replaceContext`, emit no change event. When audit or a context-scoped
     //   ChangeStream needs it, emit a `ContextChange` event from here — see the note on
-    //   `PodChangeSet`.
+    //   `PodChangeSet`. Give it the row's id, so a consumer recognises the second, empty
+    //   `ContextRemoved` record a stop between the drop and its note leaves.
   }
 
   /**
@@ -391,7 +395,7 @@ class PodFacade @Inject internal constructor(
       isPublic = public,
     ) ?: run {
       // The row there may be one a removal marked: the context is not there to be found.
-      if (podContextsDao.isRemoving(podId, contextUri.toString())) throw ContextRemovalInProgressException(contextUri)
+      if (podContextsDao.fetchRow(podId, contextUri.toString())?.removingSince != null) throw ContextRemovalInProgressException(contextUri)
       null
     }
   }

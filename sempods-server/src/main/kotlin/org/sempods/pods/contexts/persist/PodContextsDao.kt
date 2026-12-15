@@ -64,12 +64,6 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
   internal fun fetchByContextUri(podId: ObjectId, contextUri: String): PodContextDbo? =
     contexts.find(liveKey(podId, contextUri)).first()?.toDbo()
 
-  /** Whether [contextUri] of [podId] is being removed: its row carries the removal's mark. */
-  internal fun isRemoving(podId: ObjectId, contextUri: String): Boolean =
-    contexts.find(Filters.and(keyFilter(podId, contextUri), Filters.exists(PodContextDboFields.removingSince)))
-      .limit(1)
-      .first() != null
-
   /** The row of [contextUri] of [podId], marked or not; `null` where there is none. */
   internal fun fetchRow(podId: ObjectId, contextUri: String): PodContextDbo? =
     contexts.find(keyFilter(podId, contextUri)).first()?.toDbo()
@@ -93,6 +87,13 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
   /** The row stored under [id] while it carries the removal's mark; `null` once it is gone or live. */
   internal fun fetchMarked(id: ObjectId): PodContextDbo? =
     contexts.find(Filters.and(Filters.eq(PodContextDboFields.id, id), Filters.exists(PodContextDboFields.removingSince))).first()?.toDbo()
+
+  /** Notes on the marked row stored under [id] that the removal's drop was decided at [now]. */
+  internal fun markStatementsRemoved(id: ObjectId, now: Instant): Boolean =
+    contexts.updateOne(
+      Filters.and(Filters.eq(PodContextDboFields.id, id), Filters.exists(PodContextDboFields.removingSince)),
+      Updates.set(PodContextDboFields.statementsRemovedAt, Date.from(now.truncatedTo(ChronoUnit.MILLIS))),
+    ).matchedCount > 0L
 
   /** Deletes the row stored under [id], the one a removal marked, and no row created after it. */
   internal fun deleteMarked(id: ObjectId): Boolean =
@@ -252,6 +253,7 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
       .putInstant(PodContextDboFields.createdAt, createdAt)
       .putNotNull(PodContextDboFields.createdBy, createdBy)
       .putInstant(PodContextDboFields.removingSince, removingSince)
+      .putInstant(PodContextDboFields.statementsRemovedAt, statementsRemovedAt)
 
     private fun Document.toDbo(): PodContextDbo = PodContextDbo(
       id = getObjectId(PodContextDboFields.id),
@@ -270,6 +272,7 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
       },
       createdBy = getString(PodContextDboFields.createdBy),
       removingSince = getInstant(PodContextDboFields.removingSince),
+      statementsRemovedAt = getInstant(PodContextDboFields.statementsRemovedAt),
     )
   }
 }

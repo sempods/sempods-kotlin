@@ -7,7 +7,7 @@ graph store's redesign; the design is the
 ## Principle
 
 A pod's **journal** decides each write. A write happened once the pod's head moved to its change
-record; the store applies it afterwards. Four collections hold it (package `journal`):
+record; the store applies it afterwards. Three collections hold it (package `journal`):
 
 - `journal` — the change records, one per commit that changed something and one per context's
   removal, numbered per pod without gaps. Record 0 starts the chain. A record over 15 MiB of N-Quads
@@ -16,8 +16,6 @@ record; the store applies it afterwards. Four collections hold it (package `jour
 - `journal.heads` — one document per pod: the sequence decided last, the write id of its record, the
   pod's writer and the state hash after it.
 - `journal.checkpoints` — how far each consumer of the journal has applied it.
-- `journal.removals` — the write id and sequence of each context removal whose record retention
-  deleted, so a removal that resumes later finds its drop decided. They stay until the pod goes.
 
 Every write to them waits for a majority's on-disk journal (`WriteConcern.MAJORITY` with `j`),
 whatever the connection string asks for. A decided write has been answered, so it has to survive a
@@ -97,11 +95,9 @@ which resumes each marked row by its id: a context created again under the IRI s
 stays. For example, a crash after the grants are revoked leaves the statements and the marked row;
 the next start drops the statements and deletes the row.
 
-The drop names its removal by the row's id (`GraphChange.DropContext.removal`), and the record takes
-it as its write id. A resumed removal commits the drop again, and the journal answers it with an
-empty receipt where it already decided that removal: its record is at or below the head, or
-`journal.removals` notes it. So a crash after the head moved, a later write that moves the
-checkpoint past the record, and then the resumed removal still leave one record.
+Once the drop is decided, the row notes it (`statementsRemovedAt`), and a resumed removal skips the
+drop. So the journal holds one record of the removal, however late it resumes. A stop between the
+drop and that note leaves a second record, which removes nothing.
 
 **One record per commit** is what makes a write all or nothing. Before the journal, one commit
 became one row write per `(resource, context)`, and a failure part-way left the durable state a mix
@@ -233,7 +229,7 @@ twice, and the hash would never match again. Rows short of the old count refuse 
 record 0 accepted the state without them. What an operator does then is open
 ([graph store proposal](../../../../../../../docs/proposals/graph-store.md#open-questions)).
 Until it is decided, one way out accepts the rows as they stand: delete the pod's documents in
-`journal`, `journal.checkpoints` and `journal.removals` (`podId`) and in `journal.heads` (`_id`), and restart the
+`journal` and `journal.checkpoints` (`podId`) and in `journal.heads` (`_id`), and restart the
 server. The next load starts the pod's journal again at record 0, and what the rows lack is gone.
 
 ## Pod deletion
