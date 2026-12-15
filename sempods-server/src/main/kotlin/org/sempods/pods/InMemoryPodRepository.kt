@@ -191,10 +191,14 @@ internal class InMemoryPodRepository(
    */
   private fun buildChangeSet(conn: RepositoryConnection, added: Model, removed: Model): PodChangeSet {
     val affected = (added.subjects() + removed.subjects()).filterIsInstance<IRI>().toSet()
+    // One pass over each side: a context removal carries every quad of the context, and this runs
+    // under the pod's write lock.
+    val addedBySubject = added.groupBy { it.subject }
+    val removedBySubject = removed.groupBy { it.subject }
     val resources = affected.map { resourceIri ->
       val after = readResource(conn, resourceIri)
-      val addedR = LinkedHashModel(added.filter { it.subject == resourceIri })
-      val removedR = LinkedHashModel(removed.filter { it.subject == resourceIri })
+      val addedR = LinkedHashModel(addedBySubject[resourceIri].orEmpty())
+      val removedR = LinkedHashModel(removedBySubject[resourceIri].orEmpty())
       ResourceChange(
         uri = URI(resourceIri.stringValue()),
         operation = classify(after, addedR, removedR),
