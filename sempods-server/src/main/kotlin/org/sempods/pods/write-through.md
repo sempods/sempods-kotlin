@@ -2,8 +2,7 @@
 
 Current pod write behavior. [#531](https://github.com/sempods/sempods-kotlin/issues/531) owns the
 graph store's redesign; the design is the
-[graph store proposal](../../../../../../../docs/proposals/graph-store.md). Deleting old records is
-still open in [#143](https://github.com/sempods/sempods-kotlin/issues/143).
+[graph store proposal](../../../../../../../docs/proposals/graph-store.md).
 
 ## Principle
 
@@ -12,7 +11,8 @@ record; the store applies it afterwards. Three collections hold it (package `jou
 
 - `journal` — the change records, one per commit that changed something and one per context's
   removal, numbered per pod without gaps. Record 0 starts the chain. A record over 15 MiB of N-Quads
-  is stored in parts, one document each.
+  is stored in parts, one document each. Only record 0 and the records from the restart base's
+  checkpoint up to the head are kept.
 - `journal.heads` — one document per pod: the sequence decided last, the write id of its record, the
   pod's writer and the state hash after it.
 - `journal.checkpoints` — how far each consumer of the journal has applied it.
@@ -73,7 +73,9 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
 4. **Apply.** The store applies the record, in one `SNAPSHOT` transaction. Readers see the change
    from here on.
 5. **Restart base.** The base rewrites the rows of the resources and contexts the record touches,
-   then moves its checkpoint.
+   then moves its checkpoint and deletes the records below it. Record 0 stays, and so does the
+   record at the checkpoint: a load whose checkpoint is at the head checks it is there. With the
+   head at 9 and the checkpoint at 7, the journal holds records 0, 7, 8 and 9.
 6. **Listeners.** The `PodChangeSet` built in the apply's transaction goes to the
    `PodChangeDispatcher`.
 
@@ -168,8 +170,10 @@ moved the checkpoint. Replaying that record leaves the same state, because the s
 both apply a record as `state − removed + added`. The base computes each row from the row and the
 record alone: a retry never writes a resource's state from an earlier read over a newer write.
 
-A base that fails a record during the load applies no later one, so its checkpoint never passes a
-record it missed. It catches up with the next commit.
+The base applies the replayed records only after the load passes its checks, because it deletes
+the records it passes. After a finding that refuses writes, the records may be the only copy of what
+the rows lack, and they stay. A base that fails a record applies no later one, so its checkpoint
+never passes a record it missed. It catches up with the next commit.
 
 **The state hash** is the sum, modulo 2²⁵⁶, of the SHA-256 of each quad's line in canonical N-Quads
 (`StateHash`). The writer moves it with the net delta. `"é"` and `"\u00E9"` parse to one literal and

@@ -143,7 +143,8 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val restarted = start().store(pod)
     assertEquals(2, restarted.applied)
     assertTrue(restarted.statementsNow().containsAll(named(pod, "b", "B")), "the decided write is there after the restart")
-    assertEquals(listOf(1L, 2L), recordsOf(pod).map { it.sequence }, "one record per write")
+    assertEquals(2L, journal.head(pod.pid)?.sequence, "one record per write")
+    assertEquals(listOf(2L), recordsOf(pod).map { it.sequence }, "record 1 is below the checkpoint and gone")
     assertEquals(emptyList(), restarted.recoveryFindings)
     assertEquals(2L, base.checkpoint(pod.pid), "the load brought the restart base up to the head")
   }
@@ -225,8 +226,8 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertTrue(add(store, named(pod, "b", "B")).changed)
     add(store, named(pod, "c", "C"))
 
-    assertEquals(listOf(1L, 2L), recordsOf(pod).map { it.sequence })
-    assertEquals(recordsOf(pod).last().writeId, journal.head(pod.pid)?.writeId)
+    assertEquals(2L, journal.head(pod.pid)?.sequence, "one record per write")
+    assertEquals(recordsOf(pod).single().writeId, journal.head(pod.pid)?.writeId)
     assertTrue(store.statementsNow().containsAll(named(pod, "b", "B") + named(pod, "c", "C")))
   }
 
@@ -517,14 +518,14 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     add(store, named(pod, "a", "A"))
     add(store, named(pod, "b", "B"))
     val ids = recordsOf(pod).map { it.writeId }
-    assertEquals(2, ids.size)
+    assertEquals(1, ids.size, "record 1 is below the checkpoint and gone; record 2 is at it")
     db.getCollection(SempodsCollections.JOURNAL_HEADS).deleteOne(Filters.eq("_id", pod.id))
     db.getCollection(SempodsCollections.JOURNAL_CHECKPOINTS).deleteMany(Filters.eq("podId", pod.id))
 
     val loaded = start().store(pod)
     assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
 
-    assertEquals(ids, recordsOf(pod).map { it.writeId }, "both original records must survive")
+    assertEquals(ids, recordsOf(pod).map { it.writeId }, "the decided record must survive")
     assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, loaded.recoveryFindings.single().kind)
     assertTrue(journal.head(pod.pid) == null)
     assertTrue(base.checkpoint(pod.pid) == null)
@@ -619,14 +620,14 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     add(store, many(pod, 40))
     noFaults()
     val before = store.statementsNow()
+    assertTrue(partsOf(pod, 1) > 1, "the data record has several parts")
+    assertEquals(before, splitJournal.records(pod.pid, after = 0, upTo = 1).complete.single().added, "the parts make up the record")
 
     assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
 
-    assertTrue(partsOf(pod, 1) > 1, "the data record has several parts")
     assertTrue(partsOf(pod, 2) > 1, "the removal has several parts")
-    val records = splitJournal.records(pod.pid, after = 0, upTo = 2).complete
-    assertEquals(before, records.first().added, "the parts make up the record")
-    assertEquals(before, records.last().removed)
+    assertEquals(0L, partsOf(pod, 1), "every part of record 1, below the checkpoint, is gone")
+    assertEquals(before, splitJournal.records(pod.pid, after = 1, upTo = 2).complete.single().removed)
     val restarted = startSplit().store(pod)
     assertTrue(restarted.statementsNow().isEmpty())
     assertEquals(emptyList(), restarted.recoveryFindings)
@@ -748,6 +749,86 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
 
     assertEquals(emptyList(), restarted.recoveryFindings)
     assertTrue(restarted.statementsNow().containsAll(odd))
+  }
+
+  @Test
+  fun `the records the restart base passed are deleted, and record 0 and the one at its checkpoint stay`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    add(store, named(pod, "b", "B"))
+    add(store, named(pod, "c", "C"))
+
+    assertEquals(3L, base.checkpoint(pod.pid))
+    assertEquals(listOf(0L, 3L), journal.records(pod.pid, after = -1, upTo = Long.MAX_VALUE).complete.map { it.sequence })
+    val restarted = start().store(pod)
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertEquals((named(pod, "a", "A") + named(pod, "b", "B") + named(pod, "c", "C")).toModel(), restarted.statementsNow())
+  }
+
+  @Test
+  fun `a restart base behind its head keeps the records from its checkpoint on until it catches up`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the checkpoint cannot move") }
+    add(store, named(pod, "b", "B"))
+    add(store, named(pod, "c", "C"))
+    noFaults()
+
+    assertEquals(1L, base.checkpoint(pod.pid))
+    assertEquals(listOf(1L, 2L, 3L), recordsOf(pod).map { it.sequence }, "the base still needs them")
+    assertEquals(emptyList(), start().store(pod).recoveryFindings)
+
+    assertEquals(3L, base.checkpoint(pod.pid), "the load brought the base up to the head")
+    assertEquals(listOf(3L), recordsOf(pod).map { it.sequence })
+  }
+
+  @Test
+  fun `a load that fails the head's hash keeps the records its restart base has not passed`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the checkpoint cannot move") }
+    add(store, named(pod, "b", "B"))
+    noFaults()
+    val a = URI("https://pods.test/${pod.name}/a")
+    rows.delete(pod.id!!, a, URI(context(pod).stringValue()))
+
+    assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, start().store(pod).recoveryFindings.single().kind)
+
+    assertEquals(1L, base.checkpoint(pod.pid), "the base does not follow a load that failed")
+    assertEquals(listOf(1L, 2L), recordsOf(pod).map { it.sequence }, "record 1 is the only copy of A")
+    rows.upsert(pod.id!!, a, URI(context(pod).stringValue()), RdfWriterUtil.writeNQuads(named(pod, "a", "A").toModel()))
+    val repaired = start().store(pod)
+    assertEquals(emptyList(), repaired.recoveryFindings)
+    assertEquals((named(pod, "a", "A") + named(pod, "b", "B")).toModel(), repaired.statementsNow())
+    assertEquals(listOf(2L), recordsOf(pod).map { it.sequence }, "a load the checks accept lets the base follow")
+  }
+
+  @Test
+  fun `the old writer's staged record arriving after the records around a handover were deleted is not decided`() {
+    val pod = newPod()
+    start().store(pod)
+    val oldHead = assertNotNull(journal.head(pod.pid))
+    writer.handOver(pod.pid, to = "replica-2")
+    val handedOver = assertNotNull(journal.head(pod.pid))
+    val change = ChangeRecord.Change.Data(context(pod), named(pod, "b", "B").toModel(), LinkedHashModel())
+    val next = ChangeRecord(pod.pid, handedOver.sequence + 1, "replica-2-write", Instant.now(), handedOver.state.plus(change.added), change)
+    assertTrue(journal.decide(next, handedOver) is PodJournal.Decision.Decided)
+    base.catchUp(pod.pid, next.sequence)
+    assertEquals(listOf(next.sequence), recordsOf(pod).map { it.sequence }, "the handover record is deleted")
+
+    val late = ChangeRecord(
+      pod.pid, oldHead.sequence + 1, "late", Instant.now(), oldHead.state,
+      ChangeRecord.Change.Data(context(pod), named(pod, "a", "A").toModel(), LinkedHashModel()),
+    )
+
+    assertTrue(journal.decide(late, oldHead) is PodJournal.Decision.Refused)
+    val head = assertNotNull(journal.head(pod.pid))
+    assertEquals(next.sequence, head.sequence)
+    assertEquals("replica-2", head.writer)
+    assertEquals(0L, partsOf(pod, late.sequence), "the late record is not left behind")
   }
 
   /** [count] resources of about 100 bytes of N-Quads each. */

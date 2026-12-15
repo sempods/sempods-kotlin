@@ -211,6 +211,21 @@ internal class PodJournal internal constructor(
     )
   }
 
+  /**
+   * Deletes [pod]'s records after record 0 and below [sequence], all their parts. Record 0 stays: it
+   * keeps the hash the chain started from and the rows it accepted as missing. The record at
+   * [sequence] stays too, so a load whose checkpoint is at the head still finds it.
+   */
+  fun deleteBelow(pod: PodId, sequence: Long) {
+    records.deleteMany(
+      Filters.and(
+        Filters.eq(Fields.POD, pod.objectId()),
+        Filters.gt(Fields.SEQUENCE, 0L),
+        Filters.lt(Fields.SEQUENCE, sequence),
+      ),
+    )
+  }
+
   /** Removes [pod]'s records, head and checkpoints. Part of deleting the pod. */
   fun deleteByPod(pod: PodId) {
     records.deleteMany(Filters.eq(Fields.POD, pod.objectId()))
