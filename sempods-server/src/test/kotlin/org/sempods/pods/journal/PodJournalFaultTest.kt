@@ -57,11 +57,13 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   private class Crash : Error("simulated crash")
 
   private class Faults : JournalFaults {
+    var afterStagePart: (ChangeRecord, Int) -> Unit = { _, _ -> }
     var afterStage: (ChangeRecord) -> Unit = {}
     var afterHeadMove: (ChangeRecord) -> Unit = {}
     var beforeApply: (ChangeRecord) -> Unit = {}
     var beforeCheckpoint: (ChangeRecord) -> Unit = {}
 
+    override fun afterStagePart(record: ChangeRecord, part: Int) = afterStagePart.invoke(record, part)
     override fun afterStage(record: ChangeRecord) = afterStage.invoke(record)
     override fun afterHeadMove(record: ChangeRecord) = afterHeadMove.invoke(record)
     override fun beforeApply(record: ChangeRecord) = beforeApply.invoke(record)
@@ -73,11 +75,22 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   private val base by lazy { RestartBase(rows, journal, faults) }
   private val writer by lazy { JournalWriter(journal, base, faults) }
 
+  /** A journal whose records split at a few KiB, so a test commit spans several parts (R6). */
+  private val splitJournal by lazy {
+    PodJournal(
+      db, SempodsCollections.JOURNAL, SempodsCollections.JOURNAL_HEADS, SempodsCollections.JOURNAL_CHECKPOINTS,
+      faults, maxPartBytes = 2048,
+    )
+  }
+  private val splitBase by lazy { RestartBase(rows, splitJournal, faults) }
+  private val splitWriter by lazy { JournalWriter(splitJournal, splitBase, faults) }
+
   private val name = Values.iri("https://schema.org/name")
   private val event = Values.iri("https://schema.org/Event")
 
   @AfterEach
   fun noFaults() {
+    faults.afterStagePart = { _, _ -> }
     faults.afterStage = {}
     faults.afterHeadMove = {}
     faults.beforeApply = {}
@@ -86,6 +99,10 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
 
   /** What a server start builds: a cache that loads each pod from the restart base and the journal. */
   private fun start() = PodRepositoryCache(sempodsFacade, rows, podDao, PodChangeDispatcher(emptySet()), journal, writer, base)
+
+  /** The same, over [splitJournal]. */
+  private fun startSplit() =
+    PodRepositoryCache(sempodsFacade, rows, podDao, PodChangeDispatcher(emptySet()), splitJournal, splitWriter, splitBase)
 
   private fun PodRepositoryCache.store(pod: PodDbo) = assertNotNull(get(pod.name)) as InMemoryPodRepository
 
@@ -104,7 +121,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   private fun add(store: InMemoryPodRepository, statements: List<Statement>) =
     store.commit(GraphChange.Delta(statements.first().context as IRI, added = statements, removed = emptyList()))
 
-  private fun recordsOf(pod: PodDbo): List<ChangeRecord> = journal.records(pod.pid, after = 0, upTo = Long.MAX_VALUE)
+  private fun recordsOf(pod: PodDbo): List<ChangeRecord> = journal.records(pod.pid, after = 0, upTo = Long.MAX_VALUE).complete
 
   private fun deleteRecord(pod: PodDbo, sequence: Long) {
     db.getCollection(SempodsCollections.JOURNAL)
@@ -593,6 +610,153 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertFailsWith<IllegalStateException> { add(held, named(pod, "b", "B")) }
     assertEquals(1L, journal.head(next.pid)?.sequence)
   }
+
+  @Test
+  fun `a large context removal is staged in parts, and a restart replays it whole`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    add(store, many(pod, 40))
+    noFaults()
+    val before = store.statementsNow()
+
+    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+
+    assertTrue(partsOf(pod, 1) > 1, "the data record has several parts")
+    assertTrue(partsOf(pod, 2) > 1, "the removal has several parts")
+    val records = splitJournal.records(pod.pid, after = 0, upTo = 2).complete
+    assertEquals(before, records.first().added, "the parts make up the record")
+    assertEquals(before, records.last().removed)
+    val restarted = startSplit().store(pod)
+    assertTrue(restarted.statementsNow().isEmpty())
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertEquals(2L, splitBase.checkpoint(pod.pid))
+  }
+
+  @Test
+  fun `a record the head has passed whose middle part is missing is not replayed, and the load reports it`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    add(store, many(pod, 40))
+    noFaults()
+    assertTrue(partsOf(pod, 1) > 2)
+    db.getCollection(SempodsCollections.JOURNAL).deleteOne(
+      Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 1L), Filters.eq("part", 1)),
+    )
+
+    val restarted = startSplit().store(pod)
+
+    val finding = restarted.recoveryFindings.single()
+    assertEquals(RecoveryFinding.Kind.INCOMPLETE_RECORD, finding.kind)
+    assertEquals(1L, finding.sequence)
+    assertEquals(0L, restarted.applied, "the replay does not apply the record")
+    assertEquals(0L, splitBase.checkpoint(pod.pid), "the restart base does not pass it either")
+    assertFailsWith<IllegalStateException> { add(restarted, named(pod, "a", "A")) }
+  }
+
+  @Test
+  fun `a record at the head with a part missing is reported when there is nothing to replay`() {
+    val pod = newPod()
+    add(startSplit().store(pod), many(pod, 40))
+    assertEquals(1L, splitBase.checkpoint(pod.pid))
+    db.getCollection(SempodsCollections.JOURNAL).deleteOne(
+      Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 1L), Filters.eq("part", 0)),
+    )
+
+    val finding = startSplit().store(pod).recoveryFindings.single()
+
+    assertEquals(RecoveryFinding.Kind.INCOMPLETE_RECORD, finding.kind)
+    assertEquals(1L, finding.sequence)
+  }
+
+  @Test
+  fun `a crash between two parts leaves no write, and the next write replaces them`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    faults.afterStagePart = { _, part -> if (part == 1) throw Crash() }
+
+    assertFailsWith<Crash> { add(store, many(pod, 40)) }
+    noFaults()
+    assertEquals(0L, splitJournal.head(pod.pid)?.sequence, "the head did not move")
+    assertEquals(2L, partsOf(pod, 1), "two parts are staged above the head")
+
+    val restarted = startSplit().store(pod)
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertTrue(restarted.statementsNow().isEmpty())
+    add(restarted, named(pod, "a", "A"))
+
+    assertEquals(1L, partsOf(pod, 1), "the staged parts gave way to the decided record")
+    assertEquals(named(pod, "a", "A").toModel(), startSplit().store(pod).statementsNow())
+  }
+
+  @Test
+  fun `staged parts without their part 0 above the head give way to the next write`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    faults.afterStagePart = { _, part -> if (part == 1) throw Crash() }
+    assertFailsWith<Crash> { add(store, many(pod, 40)) }
+    noFaults()
+    // A partial restore: the leftover lost its part 0, which an interrupted delete never leaves.
+    db.getCollection(SempodsCollections.JOURNAL).deleteOne(
+      Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 1L), Filters.eq("part", 0)),
+    )
+
+    val restarted = startSplit().store(pod)
+    add(restarted, named(pod, "a", "A"))
+
+    assertEquals(1L, partsOf(pod, 1), "the leftover part gave way to the decided record")
+    val reloaded = startSplit().store(pod)
+    assertEquals(emptyList(), reloaded.recoveryFindings)
+    assertEquals(named(pod, "a", "A").toModel(), reloaded.statementsNow())
+  }
+
+  @Test
+  fun `staged parts of another writer without their part 0 refuse the write and stay`() {
+    val pod = newPod()
+    startSplit().store(pod)
+    val head = assertNotNull(splitJournal.head(pod.pid))
+    val leftover = ChangeRecord(
+      pod.pid, head.sequence + 1, "other", Instant.now(), head.state,
+      ChangeRecord.Change.Data(context(pod), many(pod, 40).toModel(), LinkedHashModel()),
+    )
+    faults.afterStagePart = { _, part -> if (part == 1) throw Crash() }
+    assertFailsWith<Crash> { splitJournal.decide(leftover, head.copy(writer = "replica-2")) }
+    noFaults()
+    db.getCollection(SempodsCollections.JOURNAL).deleteOne(
+      Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 1L), Filters.eq("part", 0)),
+    )
+    val change = ChangeRecord.Change.Data(context(pod), named(pod, "a", "A").toModel(), LinkedHashModel())
+    val mine = ChangeRecord(pod.pid, head.sequence + 1, "mine", Instant.now(), head.state, change)
+
+    assertTrue(splitJournal.decide(mine, head) is PodJournal.Decision.Refused)
+    assertEquals(0L, splitJournal.head(pod.pid)?.sequence, "the head did not move")
+    assertEquals(1L, partsOf(pod, 1), "the other writer's part is left alone")
+  }
+
+  @Test
+  fun `a quad whose literal holds a line break and other characters survives a split record`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    val odd = named(pod, "odd", "a line\nand another, \"quoted\", é and \u00E9")
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    add(store, many(pod, 40) + odd)
+    noFaults()
+    assertTrue(partsOf(pod, 1) > 1)
+
+    val restarted = startSplit().store(pod)
+
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertTrue(restarted.statementsNow().containsAll(odd))
+  }
+
+  /** [count] resources of about 100 bytes of N-Quads each. */
+  private fun many(pod: PodDbo, count: Int): List<Statement> =
+    (1..count).flatMap { named(pod, "r$it", "resource number $it") }
+
+  private fun partsOf(pod: PodDbo, sequence: Long): Long =
+    db.getCollection(SempodsCollections.JOURNAL)
+      .countDocuments(Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", sequence)))
 
   private fun setRowCount(pod: PodDbo, count: Long) {
     db.getCollection(SempodsCollections.PODS).updateOne(Filters.eq("_id", pod.id), Updates.set("resourceRowCount", count))

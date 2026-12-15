@@ -1,8 +1,8 @@
 # Graph store seam
 
 > **Disposition: proposed — the seam and the write block are implemented, and the in-memory
-> backend's commits are decided in the journal and recovered from the restart base; split records,
-> deleting records, other consumers and the other backends are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
+> backend's commits are decided in the journal and recovered from the restart base, with split
+> records; deleting records, other consumers and the other backends are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
 > owns the decisions, the iterations and the adoption links; [#532](https://github.com/sempods/sempods-kotlin/issues/532)
 > adopted the reads, [#540](https://github.com/sempods/sempods-kotlin/issues/540) the writes,
 > [#143](https://github.com/sempods/sempods-kotlin/issues/143) the journal. Current behaviour is in

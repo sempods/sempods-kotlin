@@ -45,18 +45,23 @@ internal class RestartBase @Inject constructor(
 
   /**
    * Applies the records of [pod] after the checkpoint up to [upTo], in order. It stops before a
-   * missing record: a checkpoint past it would hide the record's change from every later load.
+   * missing record or a record with a missing part: a checkpoint past it would hide the record's
+   * change from every later load.
    */
   fun catchUp(pod: PodId, upTo: Long) {
     var last = checkpoint(pod) ?: 0
     if (last >= upTo) return
-    for (record in journal.records(pod, after = last, upTo = upTo)) {
+    val read = journal.records(pod, after = last, upTo = upTo)
+    for (record in read.complete) {
       if (record.sequence != last + 1) {
         logger.error { "The restart base of pod $pod stops at $last: record ${last + 1} is missing below the head" }
         return
       }
       apply(record)
       last = record.sequence
+    }
+    read.incomplete?.let {
+      logger.error { "The restart base of pod $pod stops at $last: record ${it.sequence} is incomplete, ${it.detail}" }
     }
   }
 
