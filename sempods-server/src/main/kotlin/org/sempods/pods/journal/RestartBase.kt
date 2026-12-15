@@ -32,7 +32,11 @@ internal class RestartBase @Inject constructor(
   /** The sequence the base has applied for [pod], or `null` where it has applied none. */
   fun checkpoint(pod: PodId): Long? = journal.checkpoint(pod, CONSUMER)
 
-  /** Applies [record] to the rows, then moves the checkpoint to it. */
+  /**
+   * Applies [record] to the rows, then moves the checkpoint to it and deletes the records below it.
+   * The base is the journal's one consumer, so no one reads a record it has passed, except the one at
+   * its checkpoint.
+   */
   fun apply(record: ChangeRecord) {
     when (val change = record.change) {
       is ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> Unit
@@ -41,6 +45,7 @@ internal class RestartBase @Inject constructor(
     }
     faults.beforeCheckpoint(record)
     journal.moveCheckpoint(record.pod, CONSUMER, record.sequence)
+    journal.deleteBelow(record.pod, record.sequence)
   }
 
   /**
