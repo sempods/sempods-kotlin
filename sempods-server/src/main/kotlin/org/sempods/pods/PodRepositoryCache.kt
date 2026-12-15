@@ -197,7 +197,8 @@ class PodRepositoryCache @Inject internal constructor(
     // Once the base failed a record, it applies no later one: its checkpoint would pass the record
     // it missed. It catches up from there with the next commit.
     var baseFollows = true
-    for (record in podJournal.records(pid, after = store.applied, upTo = head.sequence)) {
+    val read = podJournal.records(pid, after = store.applied, upTo = head.sequence)
+    for (record in read.complete) {
       if (record.sequence != store.applied + 1) {
         findings += RecoveryFinding(
           RecoveryFinding.Kind.GAP, pid, store.applied + 1,
@@ -215,7 +216,14 @@ class PodRepositoryCache @Inject internal constructor(
         }
       }
     }
-    if (store.applied < head.sequence && findings.none { it.kind == RecoveryFinding.Kind.GAP }) {
+    // A record with a part missing ends the replay where the records before it are all there.
+    read.incomplete?.takeIf { it.sequence == store.applied + 1 }?.let {
+      findings += RecoveryFinding(
+        RecoveryFinding.Kind.INCOMPLETE_RECORD, pid, it.sequence,
+        "record ${it.sequence} below the head at ${head.sequence} is not replayed: ${it.detail}",
+      )
+    }
+    if (store.applied < head.sequence && findings.none { it.kind == RecoveryFinding.Kind.GAP || it.kind == RecoveryFinding.Kind.INCOMPLETE_RECORD }) {
       findings += RecoveryFinding(
         RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
         "the journal ends at ${store.applied} below the head at ${head.sequence}",
@@ -223,11 +231,21 @@ class PodRepositoryCache @Inject internal constructor(
     }
     // With the checkpoint at the head there is nothing to replay, and the record the head names
     // must still be there: a consumer behind it needs it.
-    if (store.applied == head.sequence && podJournal.records(pid, after = head.sequence - 1, upTo = head.sequence).isEmpty()) {
-      findings += RecoveryFinding(
-        RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
-        "the record at the head, ${head.sequence}, is missing",
-      )
+    if (store.applied == head.sequence) {
+      val atHead = podJournal.records(pid, after = head.sequence - 1, upTo = head.sequence)
+      atHead.incomplete?.let {
+        findings += RecoveryFinding(
+          RecoveryFinding.Kind.INCOMPLETE_RECORD, pid, head.sequence,
+          "the record at the head, ${head.sequence}, is incomplete: ${it.detail}",
+        )
+      } ?: run {
+        if (atHead.complete.isEmpty()) {
+          findings += RecoveryFinding(
+            RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
+            "the record at the head, ${head.sequence}, is missing",
+          )
+        }
+      }
     }
     if (store.applied == head.sequence) {
       val reached = StateHash.of(store.statementsNow())

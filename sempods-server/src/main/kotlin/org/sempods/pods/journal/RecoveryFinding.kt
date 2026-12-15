@@ -23,6 +23,9 @@ internal data class RecoveryFinding(val kind: Kind, val pod: PodId, val sequence
     /** A record below the head is missing. */
     GAP(refusesWrites = true),
 
+    /** A record the head has passed is missing a part (R6). */
+    INCOMPLETE_RECORD(refusesWrites = true),
+
     /** The head names a sequence above the last record. */
     LOST_TAIL(refusesWrites = true),
 
