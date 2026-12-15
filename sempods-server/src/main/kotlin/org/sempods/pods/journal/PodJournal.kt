@@ -28,8 +28,9 @@ import org.sempods.rdf.RdfWriterUtil
 import java.time.Instant
 
 /**
- * The pods' journals in MongoDB: the records in `journal`, one head per pod in `journal.heads`, and
- * the consumers' checkpoints in `journal.checkpoints`.
+ * The pods' journals in MongoDB: the records in `journal`, one head per pod in `journal.heads`, the
+ * consumers' checkpoints in `journal.checkpoints`, and in `journal.removals` the context removals
+ * whose records retention deleted ([decidedRemoval]).
  *
  * MongoDB here runs without a replica set, so no transaction spans two documents. A write is
  * decided by one conditional update of the pod's head document ([decide]); everything else is
@@ -43,6 +44,7 @@ internal class PodJournal internal constructor(
   recordsName: String,
   headsName: String,
   checkpointsName: String,
+  removalsName: String,
   private val faults: JournalFaults,
   /** The most bytes of quads one part of a record holds. A parameter so a test can split small records. */
   private val maxPartBytes: Int = MAX_PART_BYTES,
@@ -55,15 +57,17 @@ internal class PodJournal internal constructor(
     SempodsCollections.JOURNAL,
     SempodsCollections.JOURNAL_HEADS,
     SempodsCollections.JOURNAL_CHECKPOINTS,
+    SempodsCollections.JOURNAL_REMOVALS,
     faults,
   )
 
   private val records: MongoCollection<Document> = db.getCollection(recordsName).withWriteConcern(WRITE_CONCERN)
   private val heads: MongoCollection<Document> = db.getCollection(headsName).withWriteConcern(WRITE_CONCERN)
   private val checkpoints: MongoCollection<Document> = db.getCollection(checkpointsName).withWriteConcern(WRITE_CONCERN)
+  private val removals: MongoCollection<Document> = db.getCollection(removalsName).withWriteConcern(WRITE_CONCERN)
 
   /** The write concern of each collection, for a test. */
-  internal val writeConcerns: List<WriteConcern> get() = listOf(records, heads, checkpoints).map { it.writeConcern }
+  internal val writeConcerns: List<WriteConcern> get() = listOf(records, heads, checkpoints, removals).map { it.writeConcern }
 
   init {
     // One document per part of a record (R6).
@@ -72,6 +76,7 @@ internal class PodJournal internal constructor(
       IndexOptions().unique(true),
     )
     checkpoints.createIndex(Indexes.ascending(Fields.POD, Fields.CONSUMER), IndexOptions().unique(true))
+    removals.createIndex(Indexes.ascending(Fields.POD, Fields.WRITE_ID), IndexOptions().unique(true))
   }
 
   /** [pod]'s head, or `null` if its head document is absent. */
@@ -212,11 +217,48 @@ internal class PodJournal internal constructor(
   }
 
   /**
+   * Whether [head] has passed the context removal decided under [writeId]: its record is there at
+   * or below the head, or retention deleted it and noted the removal ([deleteBelow]). A record
+   * staged above the head is not decided.
+   */
+  fun decidedRemoval(pod: PodId, writeId: String, head: PodHead): Boolean {
+    val recorded = records.find(
+      Filters.and(
+        Filters.eq(Fields.POD, pod.objectId()),
+        Filters.eq(Fields.WRITE_ID, writeId),
+        Filters.lte(Fields.SEQUENCE, head.sequence),
+      ),
+    ).projection(Document(Fields.ID, 1)).first() != null
+    return recorded ||
+      removals.find(Filters.and(Filters.eq(Fields.POD, pod.objectId()), Filters.eq(Fields.WRITE_ID, writeId))).first() != null
+  }
+
+  /**
    * Deletes [pod]'s records after record 0 and below [sequence], all their parts. Record 0 stays: it
    * keeps the hash the chain started from and the rows it accepted as missing. The record at
    * [sequence] stays too, so a load whose checkpoint is at the head still finds it.
+   *
+   * A context removal among them leaves a note in `journal.removals` first, its write id and
+   * sequence, so a removal that resumes later still finds it decided ([decidedRemoval]). The notes
+   * stay until the pod goes.
    */
   fun deleteBelow(pod: PodId, sequence: Long) {
+    records.find(
+      Filters.and(
+        Filters.eq(Fields.POD, pod.objectId()),
+        Filters.gt(Fields.SEQUENCE, 0L),
+        Filters.lt(Fields.SEQUENCE, sequence),
+        Filters.eq(Fields.KIND, Kinds.CONTEXT_REMOVED),
+        Filters.eq(Fields.PART, 0),
+      ),
+    ).projection(Document(Fields.WRITE_ID, 1).append(Fields.SEQUENCE, 1)).forEach { removed ->
+      val writeId = removed.getString(Fields.WRITE_ID)
+      removals.updateOne(
+        Filters.and(Filters.eq(Fields.POD, pod.objectId()), Filters.eq(Fields.WRITE_ID, writeId)),
+        Updates.setOnInsert(Fields.SEQUENCE, removed[Fields.SEQUENCE]),
+        UpdateOptions().upsert(true),
+      )
+    }
     records.deleteMany(
       Filters.and(
         Filters.eq(Fields.POD, pod.objectId()),
@@ -226,11 +268,12 @@ internal class PodJournal internal constructor(
     )
   }
 
-  /** Removes [pod]'s records, head and checkpoints. Part of deleting the pod. */
+  /** Removes [pod]'s records, head, checkpoints and removal notes. Part of deleting the pod. */
   fun deleteByPod(pod: PodId) {
     records.deleteMany(Filters.eq(Fields.POD, pod.objectId()))
     heads.deleteOne(Filters.eq(Fields.ID, pod.objectId()))
     checkpoints.deleteMany(Filters.eq(Fields.POD, pod.objectId()))
+    removals.deleteMany(Filters.eq(Fields.POD, pod.objectId()))
   }
 
   /**

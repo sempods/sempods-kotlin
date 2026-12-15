@@ -12,6 +12,7 @@ import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.media.persist.PodMediaDao
 import org.sempods.pods.mongo.persist.PodDao
+import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.objectId
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.mongo.persist.toHostedPod
@@ -80,20 +81,24 @@ class PodFacade @Inject internal constructor(
   private fun write(pod: PodRef, subject: IRI, context: IRI, current: Model, target: Model): Boolean {
     val delta = netDelta(context, current = current, target = target)
     ResourceBoundary.requireWithinBoundary(subject, delta.added)
-    if (!delta.added.isEmpty()) requireLiveContext(pod, context)
-    return !delta.isEmpty() && commit(pod, delta)
+    if (delta.isEmpty()) return false
+    requireWritableContext(pod, context, adding = !delta.added.isEmpty())
+    return commit(pod, delta)
   }
 
   /**
-   * Fails with `409` unless [context] is registered and not being removed, asked inside the write
-   * block: the request's own check ran before it, and a removal that started since must not meet
-   * statements added after its own. A write that only removes needs no context (`SPS-MEDIA-007`).
+   * Fails with `409` while [context] is being removed, and, for a write [adding] statements, where
+   * it is not registered. Asked inside the write block, where [removeContext] sets its mark too, so
+   * a write the request's own check let through either commits before the mark or meets it here.
+   * A write that only removes statements reaches a context that was never registered, so data
+   * stored outside the registry can still go.
    */
-  private fun requireLiveContext(pod: PodRef, context: IRI) {
+  private fun requireWritableContext(pod: PodRef, context: IRI, adding: Boolean) {
     val podId = sempodsFacade.getPodId(pod.name) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
     val uri = context.stringValue()
-    if (podContextsDao.exists(podId, uri)) return
-    if (podContextsDao.isRemoving(podId, uri)) throw ContextRemovalInProgressException(URI(uri))
+    val row = podContextsDao.fetchRow(podId, uri)
+    if (row?.removingSince != null) throw ContextRemovalInProgressException(URI(uri))
+    if (row != null || !adding) return
     throw ApiException(
       statusCode = 409,
       errorId = CONTEXT_NOT_REGISTERED,
@@ -150,11 +155,18 @@ class PodFacade @Inject internal constructor(
    * context from every RDF resource (resources with no remaining statements are deleted), and
    * removes the [PodContextDbo] registry row. `false` where no row exists, marked or not.
    *
+   * **The whole removal runs in the pod's write block** ([PodWriteBlocks]), the mark included. No
+   * write to the pod and no other removal of a context of it runs meanwhile, so a write either
+   * commits before the mark or meets it ([requireWritableContext]), and a second removal of the
+   * same context waits until this one is done and then finds no row.
+   *
    * **The mark comes first and the row goes last**, so a removal that stops between two steps can
    * be resumed: every step is safe to repeat, and a second call, or [resumeContextRemovals] at the
-   * next start, runs them all again. While the mark stands the context reads as gone to every
-   * registry lookup, a creation under its IRI fails with [ContextRemovalInProgressException], and so
-   * does a write that would add statements to it ([requireLiveContext]).
+   * next start, runs them all again on the marked row. While the mark stands the context reads as
+   * gone to every registry lookup, a creation under its IRI fails with
+   * [ContextRemovalInProgressException], and so does every write to its statements. The drop names
+   * the removal by the row's id ([GraphChange.DropContext.removal]), so a resumed removal commits no
+   * second record of it (R7).
    *
    * The media half is a registry write and nothing more: the bytes stay, and a media left with no
    * assignment at all becomes a candidate for the sweep after its grace period
@@ -176,15 +188,51 @@ class PodFacade @Inject internal constructor(
    * delegations that were only backed by them — including ones naming a surviving descendant — go
    * with them.
    */
-  internal fun removeContext(podName: String, context: URI): Boolean {
-    val podDbo = podDao.fetchByName(podName)
-      ?: throw ApiErrors.throwNotFoundError("pod", podName)
-    val podId = checkNotNull(podDbo.id)
-    val contextUri = context.toString()
-    if (!podContextsDao.markRemoving(podId = podId, contextUri = contextUri, now = Instant.now())) return false
+  internal fun removeContext(podName: String, context: URI): Boolean = writeBlocks.run(podName) {
+    val podDbo = podDao.fetchByName(podName) ?: throw ApiErrors.throwNotFoundError("pod", podName)
+    val row = podContextsDao.markRemoving(podId = checkNotNull(podDbo.id), contextUri = context.toString(), now = Instant.now())
+      ?: return@run false
     logger.info { "Removing context $context from pod $podName" }
-    removalFaults.after(ContextRemovalStep.MARKED, context)
+    remove(podDbo, row)
+    true
+  }
+
+  /**
+   * Resumes every context removal a stop left marked ([removeContext]), on every pod this process
+   * serves. A removal that fails again is logged and stays marked for the next start.
+   *
+   * Each row is resumed by its id, in its pod's write block: a removal another caller finished
+   * meanwhile, and a context created again under the IRI since, are no longer that row and stay.
+   */
+  internal fun resumeContextRemovals() {
+    podContextsDao.fetchRemoving().forEach { row ->
+      val rowId = checkNotNull(row.id)
+      try {
+        val podName = podDao.fetchById(row.podId)?.name ?: run {
+          // The pod went, and its deletion stopped before its contexts did.
+          podContextsDao.deleteMarked(rowId)
+          return@forEach
+        }
+        writeBlocks.run(podName) {
+          val podDbo = podDao.fetchById(row.podId)?.takeIf { it.name == podName } ?: return@run
+          val marked = podContextsDao.fetchMarked(rowId) ?: return@run
+          logger.info { "Resuming the removal of context ${marked.contextUri} from pod $podName, begun at ${marked.removingSince}" }
+          remove(podDbo, marked)
+        }
+      } catch (e: Exception) {
+        logger.error(e) { "The removal of context ${row.contextUri} of pod ${row.podId} failed again; the next start resumes it" }
+      }
+    }
+  }
+
+  /** [removeContext]'s steps after the mark, for the marked [row] of [podDbo], in the pod's write block. */
+  private fun remove(podDbo: PodDbo, row: PodContextDbo) {
+    val podId = row.podId
+    val rowId = checkNotNull(row.id)
+    val contextUri = row.contextUri
+    val context = URI(contextUri)
     val hosted = podDbo.toHostedPod(sempodsUriBuilder)
+    removalFaults.after(ContextRemovalStep.MARKED, context)
 
     podGrantsFacade.revokeContextGrants(hosted, contextUri)
     removalFaults.after(ContextRemovalStep.GRANTS_REVOKED, context)
@@ -194,18 +242,18 @@ class PodFacade @Inject internal constructor(
     // only on a deployment that configured a store (`docs/media.md` §"The seam").
     val mediaUnassigned = podMediaDao.removeContextFromAll(podId = podId, context = contextUri, now = Instant.now())
     if (mediaUnassigned > 0) {
-      logger.info { "Removed context $context from $mediaUnassigned media assignment(s) of pod $podName" }
+      logger.info { "Removed context $context from $mediaUnassigned media assignment(s) of pod ${podDbo.name}" }
     }
     removalFaults.after(ContextRemovalStep.MEDIA_UNASSIGNED, context)
     val pod = podDbo.toRef(sempodsUriBuilder)
-    writeBlock(pod) { commit(pod, GraphChange.DropContext(context.toIri())) }
+    commit(pod, GraphChange.DropContext(context.toIri(), removal = rowId.toHexString()))
     removalFaults.after(ContextRemovalStep.STATEMENTS_REMOVED, context)
     // Again after the mark: a grant write writes, then asks the registry
     // (`PodGrantsFacade.replaceGrants`), which reads a marked row as gone, so one of the two sees
     // the other.
     podGrantsFacade.revokeAnchoredAfterRemoval(hosted, contextUri)
     removalFaults.after(ContextRemovalStep.LATE_GRANTS_REVOKED, context)
-    podContextsDao.delete(podId = podId, contextUri = contextUri)
+    podContextsDao.deleteMarked(rowId)
 
     // TODO: the data side of this removal is evented via the change dispatch (stripped statements
     //   arrive as `removed` with their graph), but the context lifecycle itself is not: the registry
@@ -213,26 +261,6 @@ class PodFacade @Inject internal constructor(
     //   `createContext` / `setContextPublic` / `replaceContext`, emit no change event. When audit or a context-scoped
     //   ChangeStream needs it, emit a `ContextChange` event from here — see the note on
     //   `PodChangeSet`.
-    return true
-  }
-
-  /**
-   * Resumes every context removal a stop left marked ([removeContext]), on every pod this process
-   * serves. A removal that fails again is logged and stays marked for the next start.
-   */
-  internal fun resumeContextRemovals() {
-    podContextsDao.fetchRemoving().forEach { row ->
-      val podName = podDao.fetchById(row.podId)?.name ?: run {
-        podContextsDao.delete(podId = row.podId, contextUri = row.contextUri)
-        return@forEach
-      }
-      try {
-        logger.info { "Resuming the removal of context ${row.contextUri} from pod $podName, begun at ${row.removingSince}" }
-        removeContext(podName, URI(row.contextUri))
-      } catch (e: Exception) {
-        logger.error(e) { "The removal of context ${row.contextUri} from pod $podName failed again; the next start resumes it" }
-      }
-    }
   }
 
   /**

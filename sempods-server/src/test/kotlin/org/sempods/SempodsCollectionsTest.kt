@@ -30,6 +30,7 @@ class SempodsCollectionsTest {
         "journal",
         "journal.heads",
         "journal.checkpoints",
+        "journal.removals",
         "grants",
         "webIdGrants",
         "media",

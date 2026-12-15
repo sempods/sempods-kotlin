@@ -46,7 +46,8 @@ internal interface JournaledStore {
  * store apply it and the restart base follow (`write-through.md` §"The commit").
  *
  * 1. The net change against the store, which holds the state at the head. A change that would
- *    leave a restart base row bigger than one document holds fails here.
+ *    leave a restart base row bigger than one document holds fails here. A context's drop whose
+ *    removal the journal already decided changes nothing ([GraphChange.DropContext.removal]).
  * 2. Stage the record under `head + 1`, and move the head to it ([PodJournal.decide]). Once the head
  *    moved, the write happened.
  *    Where the decision ends without an answer, the store is dropped and loads again.
@@ -75,6 +76,9 @@ internal class JournalWriter @Inject constructor(
     check(store.applied == head.sequence) {
       "the store of $pod is at ${store.applied} while its head is at ${head.sequence}; it refuses writes until it is loaded again"
     }
+    // A removal that resumes commits its drop again; the journal decided it once (R7).
+    val removal = (change as? GraphChange.DropContext)?.removal?.let(::removalWriteId)
+    if (removal != null && journal.decidedRemoval(pod, removal, head)) return CommitReceipt.unchanged()
     val net = store.net(change) ?: return CommitReceipt.unchanged()
     restartBase.requireRowsFit(pod, net, store::statementsOf)
     val added = (net as? ChangeRecord.Change.Data)?.added ?: EMPTY
@@ -86,7 +90,7 @@ internal class JournalWriter @Inject constructor(
     val record = ChangeRecord(
       pod = pod,
       sequence = head.sequence + 1,
-      writeId = newWriteId(),
+      writeId = removal ?: newWriteId(),
       time = Instant.now(),
       state = head.state.plus(added).minus(removed),
       change = net,
@@ -130,6 +134,9 @@ internal class JournalWriter @Inject constructor(
 
   /** A new write id. */
   fun newWriteId(): String = UUID.randomUUID().toString()
+
+  /** The write id of a context removal's drop: one per removal, so a resumed drop finds its record. */
+  private fun removalWriteId(removal: String): String = "removal-$removal"
 
   companion object {
     /** The writer's name of a server that is a pod's one writer. */

@@ -7,7 +7,7 @@ graph store's redesign; the design is the
 ## Principle
 
 A pod's **journal** decides each write. A write happened once the pod's head moved to its change
-record; the store applies it afterwards. Three collections hold it (package `journal`):
+record; the store applies it afterwards. Four collections hold it (package `journal`):
 
 - `journal` — the change records, one per commit that changed something and one per context's
   removal, numbered per pod without gaps. Record 0 starts the chain. A record over 15 MiB of N-Quads
@@ -16,6 +16,8 @@ record; the store applies it afterwards. Three collections hold it (package `jou
 - `journal.heads` — one document per pod: the sequence decided last, the write id of its record, the
   pod's writer and the state hash after it.
 - `journal.checkpoints` — how far each consumer of the journal has applied it.
+- `journal.removals` — the write id and sequence of each context removal whose record retention
+  deleted, so a removal that resumes later finds its drop decided. They stay until the pod goes.
 
 Every write to them waits for a majority's on-disk journal (`WriteConcern.MAJORITY` with `j`),
 whatever the connection string asks for. A decided write has been answered, so it has to survive a
@@ -41,8 +43,8 @@ run in it too (see "Pod deletion" below). Inside it `PodFacade`:
 1. reads the subject's statements in the one context the write names;
 2. checks the write's preconditions against that read;
 3. stages the net `GraphChange.Delta`: what the target state adds to the read, and what it drops;
-4. for a delta that adds statements, asks the registry that the context is registered and not being
-   removed, and answers `409` otherwise;
+4. asks the registry about the context: one being removed answers `409`, and a delta that adds
+   statements also needs the context registered;
 5. commits the delta, and moves the pod's `lastModifiedAt` when the receipt says the store changed.
 
 An empty delta ends the write there, with no commit. A tag the response echoes is read in the same
@@ -86,11 +88,20 @@ carries the removal and the quads it removes; the registry row goes after it.
 
 **A context's removal can be resumed.** `PodFacade.removeContext` first marks the registry row
 (`removingSince`), then revokes the grants, pulls the media assignments, drops the context, revokes
-late grants and deletes the row. Every step is safe to repeat. While the mark stands, the context
-reads as gone, and a creation under its IRI or a write that adds to it answers `409`. A removal that
-stops halfway is finished by the next `DELETE` of the context, or at the next start
-(`ContextRemovalResumption`). For example, a crash after the grants are revoked leaves the
-statements and the marked row; the next start drops the statements and deletes the row.
+late grants and deletes the row. Every step is safe to repeat. The whole removal runs in the pod's
+write block, so a write either commits before the mark or meets it, and a second `DELETE` of the
+context waits until the first is done. While the mark stands, the context reads as gone, and a
+creation under its IRI or any write to its statements answers `409`. A removal that stops halfway is
+finished by the next `DELETE` of the context, or at the next start (`ContextRemovalResumption`),
+which resumes each marked row by its id: a context created again under the IRI since is a new row and
+stays. For example, a crash after the grants are revoked leaves the statements and the marked row;
+the next start drops the statements and deletes the row.
+
+The drop names its removal by the row's id (`GraphChange.DropContext.removal`), and the record takes
+it as its write id. A resumed removal commits the drop again, and the journal answers it with an
+empty receipt where it already decided that removal: its record is at or below the head, or
+`journal.removals` notes it. So a crash after the head moved, a later write that moves the
+checkpoint past the record, and then the resumed removal still leave one record.
 
 **One record per commit** is what makes a write all or nothing. Before the journal, one commit
 became one row write per `(resource, context)`, and a failure part-way left the durable state a mix
@@ -222,7 +233,7 @@ twice, and the hash would never match again. Rows short of the old count refuse 
 record 0 accepted the state without them. What an operator does then is open
 ([graph store proposal](../../../../../../../docs/proposals/graph-store.md#open-questions)).
 Until it is decided, one way out accepts the rows as they stand: delete the pod's documents in
-`journal` and `journal.checkpoints` (`podId`) and in `journal.heads` (`_id`), and restart the
+`journal`, `journal.checkpoints` and `journal.removals` (`podId`) and in `journal.heads` (`_id`), and restart the
 server. The next load starts the pod's journal again at record 0, and what the rows lack is gone.
 
 ## Pod deletion

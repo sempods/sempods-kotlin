@@ -47,6 +47,9 @@ internal object SempodsCollections {
   /** How far each consumer of a pod's journal has applied it. */
   const val JOURNAL_CHECKPOINTS = "journal.checkpoints"
 
+  /** The context removals a pod's journal decided, kept past the records retention deletes. */
+  const val JOURNAL_REMOVALS = "journal.removals"
+
   /** App-delegated grants — `(podId, appId, webId, scope)`. */
   const val GRANTS = "grants"
 
@@ -113,6 +116,7 @@ internal object SempodsCollections {
     JOURNAL,
     JOURNAL_HEADS,
     JOURNAL_CHECKPOINTS,
+    JOURNAL_REMOVALS,
     GRANTS,
     WEB_ID_GRANTS,
     MEDIA,

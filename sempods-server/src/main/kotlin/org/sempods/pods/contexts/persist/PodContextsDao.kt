@@ -4,8 +4,10 @@ import com.google.inject.Inject
 import com.mongodb.MongoWriteException
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndUpdateOptions
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
+import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.Updates
 import org.sempods.SempodsCollections
 import org.sempods.commons.mongo.getInstant
@@ -68,20 +70,33 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
       .limit(1)
       .first() != null
 
+  /** The row of [contextUri] of [podId], marked or not; `null` where there is none. */
+  internal fun fetchRow(podId: ObjectId, contextUri: String): PodContextDbo? =
+    contexts.find(keyFilter(podId, contextUri)).first()?.toDbo()
+
   /**
    * Marks [contextUri] of [podId] as being removed since [now], or keeps the mark a removal already
-   * set. `false` when no row exists, marked or not.
+   * set, and answers the marked row. `null` when no row exists, marked or not.
    */
-  internal fun markRemoving(podId: ObjectId, contextUri: String, now: Instant): Boolean =
+  internal fun markRemoving(podId: ObjectId, contextUri: String, now: Instant): PodContextDbo? =
     // `$min` sets an absent field and keeps an earlier mark.
     contexts.findOneAndUpdate(
       keyFilter(podId, contextUri),
       Updates.min(PodContextDboFields.removingSince, Date.from(now.truncatedTo(ChronoUnit.MILLIS))),
-    ) != null
+      FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
+    )?.toDbo()
 
   /** Every row of every pod that carries the removal's mark, for resuming the removals. */
   internal fun fetchRemoving(): List<PodContextDbo> =
     contexts.find(Filters.exists(PodContextDboFields.removingSince)).map { it.toDbo() }.toList()
+
+  /** The row stored under [id] while it carries the removal's mark; `null` once it is gone or live. */
+  internal fun fetchMarked(id: ObjectId): PodContextDbo? =
+    contexts.find(Filters.and(Filters.eq(PodContextDboFields.id, id), Filters.exists(PodContextDboFields.removingSince))).first()?.toDbo()
+
+  /** Deletes the row stored under [id], the one a removal marked, and no row created after it. */
+  internal fun deleteMarked(id: ObjectId): Boolean =
+    contexts.deleteOne(Filters.and(Filters.eq(PodContextDboFields.id, id), Filters.exists(PodContextDboFields.removingSince))).deletedCount > 0L
 
   internal fun create(
     podId: ObjectId,

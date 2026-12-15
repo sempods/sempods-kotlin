@@ -18,17 +18,28 @@ import org.sempods.pods.contexts.ContextRemovalInProgressException
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.persist.PodGrantsDao
+import org.sempods.pods.journal.ChangeRecord
+import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.media.persist.MediaAssignment
 import org.sempods.pods.media.persist.PodMedia
 import org.sempods.pods.media.persist.PodMediaDao
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.toHostedPod
+import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.rdf.toIri
+import org.sempods.spec.PodRef
 import java.net.URI
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -72,6 +83,12 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var webIdUriDeriver: WebIdUriDeriver
+
+  @Inject
+  private lateinit var journal: PodJournal
+
+  @Inject
+  private lateinit var cache: PodRepositoryCache
 
   private class Crash : Error("simulated crash")
 
@@ -137,18 +154,21 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `while the mark stands, a write that adds and a creation are refused, and a write that removes is not`() {
+  fun `while the mark stands, every write to the context and a creation under its IRI are refused`() {
     val seeded = Seeded()
     assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(seeded.pod.name, seeded.context) }
+    val head = journal.head(seeded.podId.toPodId())
 
     assertFailsWith<ContextRemovalInProgressException> { podFacade.patchResource(seeded.ref, seeded.resource, seeded.context, seeded.label("again")) }
+    assertFailsWith<ContextRemovalInProgressException> { podFacade.deleteFromContext(seeded.ref, seeded.resource, seeded.context) }
+    assertEquals(head, journal.head(seeded.podId.toPodId()), "no write was decided")
+    assertNotNull(podFacade.getResource(seeded.ref, seeded.resource, listOf(seeded.context)), "the data is as it was")
     assertFailsWith<ContextRemovalInProgressException> {
       podFacade.createContext(podName = seeded.pod.name, contextUri = seeded.context, public = false, label = null, description = null)
     }
     assertFailsWith<ContextRemovalInProgressException> {
       podFacade.registerContext(seeded.pod.name, seeded.context, label = null, description = null, public = false, createdBy = "test")
     }
-    assertTrue(podFacade.deleteFromContext(seeded.ref, seeded.resource, seeded.context), "removing statements needs no live context")
 
     assertTrue(podFacade.removeContext(seeded.pod.name, seeded.context))
     assertTrue(
@@ -163,7 +183,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.STATEMENTS_REMOVED).removeContext(seeded.pod.name, seeded.context) }
     val orphan = ObjectId()
     podContextsDao.create(orphan, "https://pod.test/gone/_system/contexts/notes", null, null, "test")
-    assertTrue(podContextsDao.markRemoving(orphan, "https://pod.test/gone/_system/contexts/notes", Instant.now()))
+    assertNotNull(podContextsDao.markRemoving(orphan, "https://pod.test/gone/_system/contexts/notes", Instant.now()))
 
     podFacade.resumeContextRemovals()
 
@@ -189,5 +209,202 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     assertEquals(204, http.prepareDelete(url).addHeader("Authorization", "Bearer $bearer").execute().statusCode)
     seeded.assertRemoved()
     assertEquals(201, put().statusCode)
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = ["STATEMENTS_REMOVED", "LATE_GRANTS_REVOKED"])
+  fun `resuming after the drop does not decide a second removal`(step: String) {
+    val s = Seeded()
+    val podId = s.podId.toPodId()
+    val before = assertNotNull(journal.head(podId)).sequence
+    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.valueOf(step)).removeContext(s.pod.name, s.context) }
+    val drop = assertNotNull(journal.head(podId))
+    assertEquals(before + 1, drop.sequence)
+    val first = journal.records(podId, after = before, upTo = drop.sequence).complete.single()
+    assertTrue(first.change is ChangeRecord.Change.ContextRemoved)
+    assertEquals(1, first.removed.size)
+    cache.invalidate(s.pod.name)
+    podFacade.resumeContextRemovals()
+    s.assertRemoved()
+    val after = assertNotNull(journal.head(podId))
+    val last = journal.records(podId, after = after.sequence - 1, upTo = after.sequence).complete.single()
+    assertEquals(drop.sequence, after.sequence, "first record ${first.change}, record after resume ${last.change}")
+  }
+
+  @Test
+  fun `a later write can advance the checkpoint without causing a second removal on resume`() {
+    val s = Seeded()
+    val other = URI("${s.context}-other")
+    val id = s.podId.toPodId()
+    assertTrue(podFacade.createContext(s.pod.name, other, false, "Keep", null))
+    assertTrue(podFacade.deleteFromContext(s.ref, s.resource, s.context))
+    val before = assertNotNull(journal.head(id)).sequence
+    assertFailsWith<Crash> {
+      stoppingAfter(ContextRemovalStep.STATEMENTS_REMOVED).removeContext(s.pod.name, s.context)
+    }
+    assertEquals(before + 1, journal.head(id)?.sequence, "an empty context still gets one record")
+    assertTrue(podFacade.patchResource(s.ref, s.resource, other, s.label("keep")))
+    val latest = assertNotNull(journal.head(id))
+    assertEquals(before + 2, latest.sequence)
+    assertTrue(journal.records(id, after = before, upTo = before + 1).complete.isEmpty())
+    cache.invalidate(s.pod.name)
+    podFacade.resumeContextRemovals()
+    s.assertRemoved()
+    assertNotNull(podFacade.getResource(s.ref, s.resource, listOf(other)))
+    assertEquals(latest.sequence, journal.head(id)?.sequence)
+  }
+
+  private fun intervening(block: (ContextRemovalStep, URI) -> Unit) = PodFacade(
+    sempodsFacade, podGraphStores, podDao, podContextsDao, podGrantsFacade, podMediaDao, sempodsUriBuilder, writeBlocks,
+    object : ContextRemovalFaults {
+      override fun after(step: ContextRemovalStep, context: URI) = block(step, context)
+    },
+  )
+
+  /**
+   * Over HTTP: DELETE [s]'s context, answered [deleted], then create it again, write a resource into
+   * it and read it back.
+   */
+  private fun retryAndRecreate(s: Seeded, deleted: Int = 204) {
+    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    val contextUrl = s.context.toString()
+    val delete = http.prepareDelete(contextUrl).addHeader("Authorization", "Bearer $manager").execute()
+    assertEquals(deleted, delete.statusCode, delete.responseBody)
+    val created = http.preparePut(contextUrl)
+      .addHeader("Authorization", "Bearer $manager").addHeader("Content-Type", "application/json")
+      .setBody("""{"label":"Replacement"}""").execute()
+    assertEquals(201, created.statusCode, created.responseBody)
+    val writer = mintScopedToken(s.pod.name, listOf("${s.context}#write"))
+    val resourceUrl = "${s.resource}?context=" + URLEncoder.encode(contextUrl, Charsets.UTF_8)
+    val added = http.preparePut(resourceUrl)
+      .addHeader("Authorization", "Bearer $writer").addHeader("Content-Type", "application/ld+json")
+      .setBody("""{"@id":"${s.resource}","https://schema.org/name":"new data"}""").execute()
+    assertEquals(201, added.statusCode, added.responseBody)
+    val get = http.prepareGet(resourceUrl).addHeader("Authorization", "Bearer $writer")
+      .addHeader("Accept", "application/ld+json").execute()
+    assertEquals(200, get.statusCode, get.responseBody)
+    assertTrue(get.responseBody.contains("new data"))
+    assertEquals("Replacement", podFacade.findContext(s.pod.name, s.context)?.label)
+    assertNotNull(podFacade.getResource(s.ref, s.resource, listOf(s.context)))
+  }
+
+  private fun checkRecreated(s: Seeded) {
+    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    val get = http.prepareGet(s.context.toString()).addHeader("Authorization", "Bearer $manager")
+      .addHeader("Accept", "application/ld+json").execute()
+    val data = podFacade.getResource(s.ref, s.resource, listOf(s.context))
+    assertEquals(200, get.statusCode, "context GET after resume, new data = $data")
+    assertNotNull(data)
+  }
+
+  @Test
+  fun `a completed retry and new creation are preserved with no concurrent scan`() {
+    val s = Seeded()
+    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
+    retryAndRecreate(s)
+    podFacade.resumeContextRemovals()
+    checkRecreated(s)
+  }
+
+  @Test
+  fun `a stopped removal keeps descendants and other contexts across recovery`() {
+    val s = Seeded()
+    val child = URI("${s.context}/child")
+    val other = URI("${s.context}-other")
+    val old = podFacade.findContext(s.pod.name, s.context)
+    for (ctx in listOf(child, other)) {
+      assertTrue(podFacade.createContext(s.pod.name, ctx, false, "Keep", null))
+      assertTrue(podFacade.patchResource(s.ref, s.resource, ctx, s.label("keep")))
+    }
+    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MEDIA_UNASSIGNED).removeContext(s.pod.name, s.context) }
+    cache.invalidate(s.pod.name)
+    podFacade.resumeContextRemovals()
+    s.assertRemoved()
+    for (ctx in listOf(child, other)) {
+      assertEquals("Keep", podFacade.findContext(s.pod.name, ctx)?.label)
+      assertNotNull(podFacade.getResource(s.ref, s.resource, listOf(ctx)))
+    }
+    assertTrue(podFacade.createContext(s.pod.name, s.context, false, "Empty", null))
+    assertTrue(old?.id != podFacade.findContext(s.pod.name, s.context)?.id)
+    assertNull(podFacade.getResource(s.ref, s.resource, listOf(s.context)))
+    assertTrue(podGrantsDao.fetchByContext(s.podId, s.context.toString()).isEmpty())
+    assertTrue(assertNotNull(podMediaDao.find(s.podId, s.mediaId)).contexts.isEmpty())
+  }
+
+  // The PATCH passed the route's own context check; the mark lands before its write block.
+  @ParameterizedTest
+  @ValueSource(strings = ["remove", "add"])
+  fun `a PATCH already admitted when the context is marked must not change its data`(operation: String) = withSetup {
+    val s = Seeded()
+    val writer = mintScopedToken(s.pod.name, listOf("${s.context}#write"))
+    val resourceUrl = "${s.resource}?context=" + URLEncoder.encode(s.context.toString(), Charsets.UTF_8)
+    val actual = graphStores.real
+    val first = AtomicBoolean(true)
+    graphStores.answerWith(object : PodGraphStores by actual {
+      override fun forPod(pod: PodRef): PodGraphStore? {
+        if (pod == s.ref && first.getAndSet(false)) {
+          assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
+        }
+        return actual.forPod(pod)
+      }
+    })
+    val body = if (operation == "remove") """{"${RDFS.LABEL}":null}""" else """{"${RDFS.LABEL}":[{"@value":"new"}]}"""
+    val before = journal.head(s.podId.toPodId())!!.sequence
+    val response = http.prepare("PATCH", resourceUrl)
+      .addHeader("Authorization", "Bearer $writer").addHeader("Content-Type", "application/merge-patch+json")
+      .setBody(body).execute()
+    assertFalse(first.get(), "the request never reached the step")
+    s.assertMarked()
+    val after = journal.head(s.podId.toPodId())!!.sequence
+    val data = podFacade.getResource(s.ref, s.resource, listOf(s.context))
+    assertTrue(podFacade.removeContext(s.pod.name, s.context))
+    assertEquals(409, response.statusCode, "head $before -> $after, data $data, body ${response.responseBody}")
+    assertEquals(before, after)
+  }
+
+  @Test
+  fun `a pending item in the startup scan does not remove a replacement created before the item starts`() {
+    val pending = listOf(Seeded(), Seeded())
+    for (s in pending) {
+      assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
+    }
+    var replacement: Seeded? = null
+    // The scan has read both rows. Finish and recreate the second before the scan reaches it.
+    val starter = intervening { step, context ->
+      if (step == ContextRemovalStep.MARKED && replacement == null && pending.any { it.context == context }) {
+        replacement = pending.single { it.context != context }
+        retryAndRecreate(assertNotNull(replacement))
+      }
+    }
+    starter.resumeContextRemovals()
+    val s = assertNotNull(replacement)
+    checkRecreated(s)
+  }
+
+  @Test
+  fun `a second DELETE waits for the removal in progress, and the context created after it stays`() {
+    val s = Seeded()
+    val failure = AtomicReference<Throwable>()
+    val done = CountDownLatch(1)
+    var second: Thread? = null
+    val starter = intervening { step, context ->
+      if (context == s.context && step == ContextRemovalStep.MEDIA_UNASSIGNED && second == null) {
+        // Its own thread: the removal holds the pod's write block, which the DELETE waits for.
+        second = thread(name = "second-delete") {
+          try {
+            retryAndRecreate(s, deleted = 404)
+          } catch (e: Throwable) {
+            failure.set(e)
+          } finally {
+            done.countDown()
+          }
+        }
+        assertFalse(done.await(500, TimeUnit.MILLISECONDS), "the second DELETE waits for the removal in progress")
+      }
+    }
+    assertTrue(starter.removeContext(s.pod.name, s.context))
+    assertTrue(done.await(30, TimeUnit.SECONDS), "the second DELETE ends once the removal did")
+    failure.get()?.let { throw it }
+    checkRecreated(s)
   }
 }

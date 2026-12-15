@@ -12,6 +12,8 @@ import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.sempods.SempodsCollections
 import org.sempods.SempodsFacade
 import org.sempods.SempodsIntegrationTest
@@ -79,7 +81,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   private val splitJournal by lazy {
     PodJournal(
       db, SempodsCollections.JOURNAL, SempodsCollections.JOURNAL_HEADS, SempodsCollections.JOURNAL_CHECKPOINTS,
-      faults, maxPartBytes = 2048,
+      SempodsCollections.JOURNAL_REMOVALS, faults, maxPartBytes = 2048,
     )
   }
   private val splitBase by lazy { RestartBase(rows, splitJournal, faults) }
@@ -246,6 +248,50 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(emptyList(), restarted.recoveryFindings)
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = [false, true])
+  fun `a removal's drop decided before a crash is not decided again, even after retention deleted its record`(empty: Boolean) {
+    val pod = newPod()
+    val store = start().store(pod)
+    if (!empty) add(store, named(pod, "a", "A"))
+    val before = assertNotNull(journal.head(pod.pid)).sequence
+    faults.afterHeadMove = { throw Crash() }
+
+    assertFailsWith<Crash> { store.commit(GraphChange.DropContext(context(pod), removal = "r1")) }
+    noFaults()
+    assertEquals(before + 1, journal.head(pod.pid)?.sequence, "the crash came right after the head moved")
+
+    val restarted = start().store(pod)
+    val other = Values.iri("https://pods.test/${pod.name}/contexts/other")
+    val kept = Values.getValueFactory().createStatement(Values.iri("https://pods.test/${pod.name}/b"), name, Values.literal("B"), other)
+    restarted.commit(GraphChange.Delta(other, added = listOf(kept), removed = emptyList()))
+    assertTrue(recordsOf(pod).none { it.change is ChangeRecord.Change.ContextRemoved }, "retention deleted the drop's record")
+
+    assertFalse(restarted.commit(GraphChange.DropContext(context(pod), removal = "r1")).changed)
+    assertEquals(before + 2, journal.head(pod.pid)?.sequence, "the resumed drop decided nothing")
+    assertEquals(setOf(kept), restarted.statementsNow().toSet())
+
+    assertFalse(restarted.commit(GraphChange.DropContext(context(pod), removal = "r2")).changed)
+    assertEquals(before + 3, journal.head(pod.pid)?.sequence, "another removal is decided")
+  }
+
+  @Test
+  fun `a removal's drop that crashed before the head moved is decided when it resumes`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.afterStage = { throw Crash() }
+
+    assertFailsWith<Crash> { store.commit(GraphChange.DropContext(context(pod), removal = "r1")) }
+    noFaults()
+    assertEquals(1L, journal.head(pod.pid)?.sequence, "the head did not move")
+
+    val restarted = start().store(pod)
+    assertTrue(restarted.commit(GraphChange.DropContext(context(pod), removal = "r1")).changed)
+    assertEquals(2L, journal.head(pod.pid)?.sequence)
+    assertTrue(restarted.statementsNow().isEmpty())
+  }
+
   @Test
   fun `removing an empty context leaves a record`() {
     val pod = newPod()
@@ -352,7 +398,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   fun `every write of the journal waits for a majority's on-disk journal, whatever the client asks for`() {
     val loose = PodJournal(db.withWriteConcern(WriteConcern.W1), faults)
 
-    assertEquals(List(3) { WriteConcern.MAJORITY.withJournal(true) }, loose.writeConcerns)
+    assertEquals(List(4) { WriteConcern.MAJORITY.withJournal(true) }, loose.writeConcerns)
   }
 
   @Test
