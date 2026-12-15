@@ -691,6 +691,50 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `staged parts without their part 0 above the head give way to the next write`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    faults.afterStagePart = { _, part -> if (part == 1) throw Crash() }
+    assertFailsWith<Crash> { add(store, many(pod, 40)) }
+    noFaults()
+    // A partial restore: the leftover lost its part 0, which an interrupted delete never leaves.
+    db.getCollection(SempodsCollections.JOURNAL).deleteOne(
+      Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 1L), Filters.eq("part", 0)),
+    )
+
+    val restarted = startSplit().store(pod)
+    add(restarted, named(pod, "a", "A"))
+
+    assertEquals(1L, partsOf(pod, 1), "the leftover part gave way to the decided record")
+    val reloaded = startSplit().store(pod)
+    assertEquals(emptyList(), reloaded.recoveryFindings)
+    assertEquals(named(pod, "a", "A").toModel(), reloaded.statementsNow())
+  }
+
+  @Test
+  fun `staged parts of another writer without their part 0 refuse the write and stay`() {
+    val pod = newPod()
+    startSplit().store(pod)
+    val head = assertNotNull(splitJournal.head(pod.pid))
+    val leftover = ChangeRecord(
+      pod.pid, head.sequence + 1, "other", Instant.now(), head.state,
+      ChangeRecord.Change.Data(context(pod), many(pod, 40).toModel(), LinkedHashModel()),
+    )
+    faults.afterStagePart = { _, part -> if (part == 1) throw Crash() }
+    assertFailsWith<Crash> { splitJournal.decide(leftover, head.copy(writer = "replica-2")) }
+    noFaults()
+    db.getCollection(SempodsCollections.JOURNAL).deleteOne(
+      Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 1L), Filters.eq("part", 0)),
+    )
+    val change = ChangeRecord.Change.Data(context(pod), named(pod, "a", "A").toModel(), LinkedHashModel())
+    val mine = ChangeRecord(pod.pid, head.sequence + 1, "mine", Instant.now(), head.state, change)
+
+    assertTrue(splitJournal.decide(mine, head) is PodJournal.Decision.Refused)
+    assertEquals(0L, splitJournal.head(pod.pid)?.sequence, "the head did not move")
+    assertEquals(1L, partsOf(pod, 1), "the other writer's part is left alone")
+  }
+
+  @Test
   fun `a quad whose literal holds a line break and other characters survives a split record`() {
     val pod = newPod()
     val store = startSplit().store(pod)

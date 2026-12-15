@@ -106,8 +106,9 @@ internal class PodJournal internal constructor(
    * Stages [record] under `expected.sequence + 1`, then moves the head to it, on the condition that
    * the head still names [expected]'s sequence and writer. Only the moved head decides.
    *
-   * A record too big for one document is staged in parts, all before the head moves (R6). A record
-   * of this writer already staged above the head was never decided, and goes first. A lost answer to
+   * A record too big for one document is staged in parts, all before the head moves (R6). A record,
+   * or any part of one, this writer already staged above the head was never decided, and goes
+   * first; one of another writer refuses the write. A lost answer to
    * the head's move is settled by reading the head again (R5). A record that was not decided is
    * deleted before this answers.
    */
@@ -115,7 +116,7 @@ internal class PodJournal internal constructor(
     require(record.sequence == expected.sequence + 1) { "$record does not follow the head at ${expected.sequence}" }
     val stagedBy = expected.writer
     val parts = record.toParts(stagedBy, maxPartBytes)
-    if (!stage(record, parts)) {
+    if (stagedAt(record) || !stage(record, parts)) {
       // Above the head nothing is decided, so what this writer left there from a crash goes. Only
       // while the head is still the one it read: a record the head has passed is decided, a
       // handover say, and stays. Writes pause for a handover (#534), so the head cannot move
@@ -131,7 +132,7 @@ internal class PodJournal internal constructor(
           Filters.eq(Fields.STAGED_BY, stagedBy),
         ),
       )
-      if (!stage(record, parts)) {
+      if (stagedAt(record) || !stage(record, parts)) {
         deleteStaged(record)
         return Decision.Refused("a record of another writer is staged at ${record.sequence} of ${record.pod}")
       }
@@ -218,9 +219,15 @@ internal class PodJournal internal constructor(
   }
 
   /**
-   * Inserts [parts] in order, and answers `false` where a key is taken. A record staged here or left
-   * by a crash always holds its part 0, so a later stage of the same sequence meets it there.
+   * Whether any part is staged at [record]'s sequence. A crash leaves part 0 there, but a partial
+   * restore can lose it and keep a later part, which a record of fewer parts would not meet.
    */
+  private fun stagedAt(record: ChangeRecord): Boolean =
+    records.find(
+      Filters.and(Filters.eq(Fields.POD, record.pod.objectId()), Filters.eq(Fields.SEQUENCE, record.sequence)),
+    ).projection(Document(Fields.ID, 1)).first() != null
+
+  /** Inserts [parts] in order, and answers `false` where a key is taken. */
   private fun stage(record: ChangeRecord, parts: List<Document>): Boolean {
     for ((index, part) in parts.withIndex()) {
       if (!insertIgnoringDuplicate(records, part)) return false
