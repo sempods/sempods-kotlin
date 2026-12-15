@@ -785,6 +785,28 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a load that fails the head's hash keeps the records its restart base has not passed`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the checkpoint cannot move") }
+    add(store, named(pod, "b", "B"))
+    noFaults()
+    val a = URI("https://pods.test/${pod.name}/a")
+    rows.delete(pod.id!!, a, URI(context(pod).stringValue()))
+
+    assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, start().store(pod).recoveryFindings.single().kind)
+
+    assertEquals(1L, base.checkpoint(pod.pid), "the base does not follow a load that failed")
+    assertEquals(listOf(1L, 2L), recordsOf(pod).map { it.sequence }, "record 1 is the only copy of A")
+    rows.upsert(pod.id!!, a, URI(context(pod).stringValue()), RdfWriterUtil.writeNQuads(named(pod, "a", "A").toModel()))
+    val repaired = start().store(pod)
+    assertEquals(emptyList(), repaired.recoveryFindings)
+    assertEquals((named(pod, "a", "A") + named(pod, "b", "B")).toModel(), repaired.statementsNow())
+    assertEquals(listOf(2L), recordsOf(pod).map { it.sequence }, "a load the checks accept lets the base follow")
+  }
+
+  @Test
   fun `the old writer's staged record arriving after the records around a handover were deleted is not decided`() {
     val pod = newPod()
     start().store(pod)

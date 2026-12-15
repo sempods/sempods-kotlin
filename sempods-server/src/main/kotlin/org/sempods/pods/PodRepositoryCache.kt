@@ -6,6 +6,7 @@ import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.journal.ChangeRecord
 import org.sempods.pods.journal.JournalWriter
 import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.journal.RecoveryFinding
@@ -194,10 +195,8 @@ class PodRepositoryCache @Inject internal constructor(
     }
 
     store.loadedAt(checkpoint ?: 0)
-    // Once the base failed a record, it applies no later one: its checkpoint would pass the record
-    // it missed. It catches up from there with the next commit.
-    var baseFollows = true
     val read = podJournal.records(pid, after = store.applied, upTo = head.sequence)
+    val replayed = mutableListOf<ChangeRecord>()
     for (record in read.complete) {
       if (record.sequence != store.applied + 1) {
         findings += RecoveryFinding(
@@ -207,14 +206,7 @@ class PodRepositoryCache @Inject internal constructor(
         break
       }
       store.apply(record, live = false)
-      if (baseFollows) {
-        try {
-          restartBase.apply(record)
-        } catch (e: Exception) {
-          baseFollows = false
-          logger.warn(e) { "The restart base of pod $pod could not apply record ${record.sequence}; it catches up later" }
-        }
-      }
+      replayed += record
     }
     // A record with a part missing ends the replay where the records before it are all there.
     read.incomplete?.takeIf { it.sequence == store.applied + 1 }?.let {
@@ -258,6 +250,19 @@ class PodRepositoryCache @Inject internal constructor(
     }
     findings.forEach { logger.error { "Pod $pod: $it" } }
     store.recoveryFindings = findings
+    // The base deletes the records it passes, so it follows only a load the head's checks accept:
+    // after a finding the records are the only copy of what the rows lack.
+    if (findings.none { it.kind.refusesWrites }) {
+      for (record in replayed) {
+        try {
+          restartBase.apply(record)
+        } catch (e: Exception) {
+          // A checkpoint past a record the base missed would hide it from every later load.
+          logger.warn(e) { "The restart base of pod $pod could not apply record ${record.sequence}; it catches up later" }
+          break
+        }
+      }
+    }
   }
 
   /**

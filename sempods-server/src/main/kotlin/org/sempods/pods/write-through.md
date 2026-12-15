@@ -170,8 +170,10 @@ moved the checkpoint. Replaying that record leaves the same state, because the s
 both apply a record as `state − removed + added`. The base computes each row from the row and the
 record alone: a retry never writes a resource's state from an earlier read over a newer write.
 
-A base that fails a record during the load applies no later one, so its checkpoint never passes a
-record it missed. It catches up with the next commit.
+The base applies the replayed records only after the load passes its checks, because it deletes
+the records it passes. After a finding that refuses writes, the records may be the only copy of what
+the rows lack, and they stay. A base that fails a record applies no later one, so its checkpoint
+never passes a record it missed. It catches up with the next commit.
 
 **The state hash** is the sum, modulo 2²⁵⁶, of the SHA-256 of each quad's line in canonical N-Quads
 (`StateHash`). The writer moves it with the net delta. `"é"` and `"\u00E9"` parse to one literal and
