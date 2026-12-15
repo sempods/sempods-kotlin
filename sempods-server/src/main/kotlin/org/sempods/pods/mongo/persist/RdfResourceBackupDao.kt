@@ -109,8 +109,8 @@ class RdfResourceBackupDao internal constructor(db: MongoDatabase, collectionNam
 
   /**
    * Remove the backup of a resource's statements in one context. Idempotent, and `false` when the
-   * row was already gone — the retry in `BackupSinkPodChangeListener` re-runs a whole set, so a
-   * second pass over the same delete must not count as a second row removed.
+   * row was already gone: the restart base applies a record again after a crash before its
+   * checkpoint.
    *
    * One command where Morphia needed two: `deleteOne` over the key filter is exactly the
    * fetch-then-delete-by-id it replaces, because the triple carries a unique index and therefore
