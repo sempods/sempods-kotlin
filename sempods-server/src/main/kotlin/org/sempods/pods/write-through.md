@@ -89,7 +89,7 @@ the record.
 
 | Where it fails | What happened | What follows |
 |---|---|---|
-| Before the head moved | Nothing. A staged record, or some of its parts, is above the head | The writer deletes it; a later write by the same writer replaces one a crash left. Deleting takes part 0 last, so a crash leaves part 0 for the next write to meet |
+| Before the head moved | Nothing. A staged record, or some of its parts, is above the head | The writer deletes it. The next write first looks for any part at its sequence: this writer's leftovers go, another writer's refuse the write |
 | The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is dropped and loads again |
 | The head names another writer | Nothing | The write fails (R1) |
 | The apply | The write happened | The store is dropped; the pod's next request loads it with the record |
