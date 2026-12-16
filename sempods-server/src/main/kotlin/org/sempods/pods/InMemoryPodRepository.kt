@@ -148,10 +148,11 @@ internal class InMemoryPodRepository(
 
   /**
    * Builds the [PodChangeSet] from the receipt in the open transaction, and dispatches it once the
-   * transaction committed.
+   * transaction committed. With no listener registered it builds nothing: the build runs under the
+   * write lock, and for a context's removal it reads every resource the context held.
    */
   override fun beforeCommit(conn: RepositoryConnection, receipt: CommitReceipt): () -> Unit {
-    if (!notify) return {}
+    if (!notify || !podChangeDispatcher.hasListeners) return {}
     // The write is decided, so a change set that cannot be built costs the listeners, not the write.
     val changeSet = try {
       buildChangeSet(conn, receipt.added, receipt.removed)
@@ -191,10 +192,14 @@ internal class InMemoryPodRepository(
    */
   private fun buildChangeSet(conn: RepositoryConnection, added: Model, removed: Model): PodChangeSet {
     val affected = (added.subjects() + removed.subjects()).filterIsInstance<IRI>().toSet()
+    // One pass over each side: a context removal carries every quad of the context, and this runs
+    // under the pod's write lock.
+    val addedBySubject = added.groupBy { it.subject }
+    val removedBySubject = removed.groupBy { it.subject }
     val resources = affected.map { resourceIri ->
       val after = readResource(conn, resourceIri)
-      val addedR = LinkedHashModel(added.filter { it.subject == resourceIri })
-      val removedR = LinkedHashModel(removed.filter { it.subject == resourceIri })
+      val addedR = LinkedHashModel(addedBySubject[resourceIri].orEmpty())
+      val removedR = LinkedHashModel(removedBySubject[resourceIri].orEmpty())
       ResourceChange(
         uri = URI(resourceIri.stringValue()),
         operation = classify(after, addedR, removedR),
