@@ -24,7 +24,7 @@ Endpoint  (or, over HTTP, sempods-client)
     │        ▼
     │    PodGraphStores.forPod(pod) → PodGraphStore
     │        │                         (in memory: PodRepositoryCache.get → InMemoryPodRepository)
-    │        ├─ commit(GraphChange) → journal decides (MongoDB) → MemoryStore applies → restart base → listeners
+    │        ├─ commit(GraphChange) → journal decides (MongoDB) → MemoryStore applies → restart base
     │        └─ reads               → MemoryStore  (domain listings live in the consuming app as SPARQL)
     │
     └──▶ SparqlQueryService  (SPARQL, find) → PodGraphStores.forPod(pod) → the same store
@@ -53,7 +53,7 @@ or returns a row is `internal` too — giving one a public answer means giving i
 ## Related docs
 
 - Authorization model, grant vs. scope, revocation: [sempods-spec `spec/core/grants.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md)
-- Journal, write path, change dispatch, recovery (IST): `write-through.md`
+- Journal, write path, recovery (IST): `write-through.md`
 - This module's collections — driver DAOs, which database, the updater (IST):
   [`collections.md`](../../../../../../docs/collections.md)
 - The document contract the `commons-mongo` helpers implement, and the conventions over it (IST):

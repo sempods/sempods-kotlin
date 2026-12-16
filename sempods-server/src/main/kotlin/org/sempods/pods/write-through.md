@@ -78,8 +78,6 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
    then moves its checkpoint and deletes the records below it. Record 0 stays, and so does the
    record at the checkpoint: a load whose checkpoint is at the head checks it is there. With the
    head at 9 and the checkpoint at 7, the journal holds records 0, 7, 8 and 9.
-6. **Listeners.** The `PodChangeSet` built in the apply's transaction goes to the
-   `PodChangeDispatcher`. With no listener registered, the store builds none.
 
 Dropping a context always takes a record, so removing an empty context leaves a trace. One record
 carries the removal and the quads it removes; the registry row goes after it.
@@ -115,7 +113,6 @@ the record.
 | The head names another writer | Nothing | The write fails (R1) |
 | The apply | The write happened | The store is dropped; the pod's next request loads it with the record |
 | The restart base | The write happened | The base catches up with the next commit or the next load. It stops before a missing record or one with a part missing, so its checkpoint never passes one |
-| A listener | The write happened | Logged |
 
 A record has no size limit of its own. One quad over 15 MiB fails before it is staged, as does a
 row over the limit at step 1.
@@ -150,18 +147,16 @@ owner = subject, and context removal is a single `clear(context)` (no orphan pru
 
 ### Context awareness
 
-Context (named graph) is first-class in sempods (it carries authorization). Change events keep it:
-the delta Models are quads (every statement keeps its graph), records and rows are context-aware
-N-Quads, and `ResourceChange.contexts` surfaces the touched graphs explicitly for context-scoped
-consumers, such as the ChangeStreams of the [vision](../../../../../../../docs/vision.md#future-directions).
+Context (named graph) is first-class in sempods (it carries authorization). The journal keeps it:
+every quad of a record keeps its graph, and records and rows are context-aware N-Quads, so a
+consumer of the journal, such as the ChangeStreams of the
+[vision](../../../../../../../docs/vision.md#future-directions), can follow one context.
 
 This covers context as the **data dimension** of statements. Context as a **lifecycle entity** —
-creating a context, flipping its public flag, deleting a context (with the grant and
-service-client revocations that go with it) — is **not** evented today: a context removal's *data*
-side flows through the dispatch (stripped statements arrive as `removed` with their graph), but the
-registry/authorization side does not. The split is deliberate (data changes are delta-derived,
-lifecycle changes are intent-explicit); a `ContextChange` sibling event is planned for when audit
-or context-scoped ChangeStreams need it — see the note on `PodChangeSet`.
+creating a context, flipping its public flag, the grant and service-client revocations of its
+removal — leaves no record: a removal's record carries the quads it removes, and the registry and
+the grants keep the rest in their own stores. The comment at the end of `PodFacade.removeContext`
+names what a record of the lifecycle would need.
 
 ## Reads
 

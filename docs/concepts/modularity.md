@@ -41,9 +41,8 @@ fourth:
 - **Single binding, one implementation active.** `ResourceExpander` →
   `SparqlResourceExpander` in `SempodsModule`. Replaceable by changing one line of the
   module.
-- **Multibinder, several implementations active at once.** `FindAdapter` (merged by
-  `FindService`) and `PodChangeListener` (the write-path sinks). Adding a participant does
-  not touch the code that consumes them.
+- **Multibinder, several implementations active at once.** `FindAdapter`, merged by
+  `FindService`. Adding a participant does not touch the code that consumes them.
 - **Configuration selects the binding at boot.** `AI_PROVIDER=ollama|openai` picks the
   `AiService` implementation in `SempodsModule.bindAiService()`; `disabled` (the default) leaves
   the service and its routes unbound. This is the closest
@@ -93,7 +92,6 @@ The same reading applies in reverse to what a seam *returns*. `SempodsCredential
 | Seam | Contract | Implementations today |
 |---|---|---|
 | RDF store per pod | `pods/store/spi/PodGraphStores` — a pod's `PodGraphStore`, keyed by `PodRef`, and its lifecycle: `create` before the pod's registry row is written, `drop` while it is still there. A store serves resource reads and SPARQL `SELECT`, `ASK` and `CONSTRUCT`, each in an explicit `GraphScope`, and `commit`s one `GraphChange` — a net delta of one context, or a context dropped — answering with what it changed. `PodFacade` reads and commits through it, inside the pod's write block, which stays in the pod layer; `SparqlQueryService` reads through it, so the `_system/sparql` route, `SparqlTextFindAdapter` and `SparqlResourceExpander` read from whatever store a deployment binds. The read-only check, the `SERVICE` check and the time limit stay in the service, and an empty scope is answered before a store is asked. `PodGraphStoresContractTest` (the module's test fixtures) is the contract a backend runs | `pods/store/impls/memory/InMemoryPodGraphStores` — an `InMemoryPodRepository` (MemoryStore, each commit decided in the pod's journal in MongoDB) per pod, held by `PodRepositoryCache`. A deployment's own store over an RDF4J `Repository`, one per pod or one that holds many pods, builds on `pods/store/impls/rdf4j/ConnectionGraphStore`, which keeps each read and commit within the pod's contexts, the graphs under `{pod}/_system/contexts/`. `query/impls/connections/PodConnectionsGraphStores`, deprecated and read-only — over the `query/spi/PodConnections` a deployment of 0.3 binds, until 0.5 ([migration](../migration/0.4.md)) |
-| Write-path sinks | `pods/changes/PodChangeListener` (Multibinder) — a `PodChangeSet` names its pod by `PodId` and by name, so a sink a deployment supplies inherits no key type | None bound. A listener hears of a write after the pod's journal decided it and the store applied it, so its failure is logged and the write stands; a deployment contributes listeners without changing the write path |
 | `find` engine | `retrieval/FindAdapter` (Multibinder) | `SparqlTextFindAdapter`; the interface KDoc states the intent — "find is a specification, not an algorithm" |
 | Resource expansion | `retrieval/ResourceExpander` | `SparqlResourceExpander` |
 | `find` fan-out | `retrieval/spi/FindExecutor` — runs each adapter's task; the task binds the caller's trace itself | `retrieval/impls/virtualthreads/VirtualThreadFindExecutor`, a virtual thread per adapter |

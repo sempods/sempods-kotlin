@@ -133,29 +133,16 @@ abstract class ConnectionGraphStore private constructor(
     require(change.context.isOfPod()) { "${change.context} is not a context of this pod" }
     return withConnection { conn ->
       conn.begin(IsolationLevels.SNAPSHOT)
-      val (receipt, afterCommit) = try {
-        val receipt = apply(conn, change)
-        if (!receipt.changed) {
-          conn.rollback()
-          return@withConnection receipt
-        }
-        receipt to beforeCommit(conn, receipt)
+      val receipt = try {
+        apply(conn, change)
       } catch (e: Exception) {
         if (conn.isActive) conn.rollback()
         throw e
       }
-      conn.commit()
-      afterCommit()
+      if (receipt.changed) conn.commit() else conn.rollback()
       receipt
     }
   }
-
-  /**
-   * Runs in the transaction of a [commit] that changed the store, before it commits, so a failure
-   * here rolls the change back. What it answers runs after the commit, on the same connection.
-   * Nothing, by default.
-   */
-  internal open fun beforeCommit(conn: RepositoryConnection, receipt: CommitReceipt): () -> Unit = {}
 
   /**
    * The graphs of [conn] that a read in [scope] reaches. [query] is the text of a SPARQL read, and

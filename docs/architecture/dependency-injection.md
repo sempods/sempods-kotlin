@@ -45,11 +45,10 @@ databaseName)`, `PodMediaModule(store, config, addressGuard, httpPort)`,
 `SempodsAuthCoreModule(config)`.
 
 The one exception is a Multibinder another module opened: contributing to it *is* the intended way
-in. Four exist — `JaxRsApplicationModule.bindEndpoints` (`Set<JaxRsEndpointBinding>`, which every
+in. Three exist — `JaxRsApplicationModule.bindEndpoints` (`Set<JaxRsEndpointBinding>`, which every
 module registering a route goes through), `JaxRsApplicationModule.declareSecretPathSegment`
 (`Set<SecretPathSegment>`, how a route that carries a credential in its path gets it redacted out of
-the logs — `../logging.md` §"Three rules"), and `PodChangeListener` and `FindAdapter` in
-`SempodsModule` — and each is documented where it is opened. A binder a module opens and fills by
+the logs — `../logging.md` §"Three rules"), and `FindAdapter` in `SempodsModule` — and each is documented where it is opened. A binder a module opens and fills by
 itself, like `SempodsAuthModule`'s `Set<OidcProviderClient>`, is not this exception and needs none.
 
 **Environment reads select bindings, not values.** A module may read the environment to pick *which*

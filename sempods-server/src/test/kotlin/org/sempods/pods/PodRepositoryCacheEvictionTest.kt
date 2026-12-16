@@ -36,7 +36,6 @@ class PodRepositoryCacheEvictionTest {
     sempodsFacade = sempodsFacade,
     rdfResourceBackupDao = mockk(relaxed = true),
     podDao = mockk(relaxed = true),
-    podChangeDispatcher = mockk(relaxed = true),
     podJournal = mockk(relaxed = true),
     journalWriter = mockk(relaxed = true),
     restartBase = mockk(relaxed = true),

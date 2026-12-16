@@ -112,8 +112,6 @@ import org.sempods.pods.journal.JournalWriter
 import org.sempods.pods.journal.NoJournalFaults
 import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.journal.RestartBase
-import org.sempods.pods.changes.PodChangeDispatcher
-import org.sempods.pods.changes.PodChangeListener
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.PodContextPermissionResolver
 import org.sempods.pods.grants.PodGrantHolders
@@ -218,10 +216,6 @@ class SempodsModule : BaseModule() {
     bind<JournalWriter>().asSingleton()
     bind<RestartBase>().asSingleton()
 
-    // Change-event fan-out for applied pod writes. Sinks (audit, search index, …) subscribe by
-    // contributing to this set binder — no change to the write path. None is bound here.
-    bind<PodChangeDispatcher>().asSingleton()
-    Multibinder.newSetBinder(binder(), PodChangeListener::class.java)
     bind<PodResourceWriteService>().asSingleton()
     bind<PodResourceReadService>().asSingleton()
     bind<PodContextWriteAuthorizer>().asSingleton()

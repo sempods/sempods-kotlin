@@ -137,7 +137,7 @@ a context is a record, so removing an empty context leaves a trace too. Grants a
 assignments are not in the journal; they stay in their own stores, and restoring a whole pod is the
 deployment's work ([deployment responsibilities](../concepts/modularity.md#deployment-and-upgrades)).
 
-The actor can join later; `PodChangeSet` already notes it as missing.
+The actor can join later.
 
 A large record, such as a big context's removal, is split into parts of bounded size under one
 sequence. All parts are staged before the head moves, and each names how many there are (R6).

@@ -82,7 +82,6 @@ class SempodsFacadeDeletionTest {
       sempodsFacade = it,
       rdfResourceBackupDao = backupDao,
       podDao = podDao,
-      podChangeDispatcher = mockk(relaxed = true),
       podJournal = journal,
       journalWriter = mockk(relaxed = true),
       restartBase = mockk(relaxed = true),
