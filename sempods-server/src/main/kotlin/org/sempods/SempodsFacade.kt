@@ -153,12 +153,11 @@ class SempodsFacade @Inject internal constructor(
     // it to. The DAO directly, because this touches no byte and must keep working on a deployment
     // that configured no store at all (`docs/media.md` §"The seam").
     //
-    // **After the contexts, not before.** An upload authorized moments ago re-checks its context's
-    // registration immediately before writing its assignment; once that check fails, no new row can
-    // appear. Marking first left the gap between the two statements open — a row written in it
-    // would carry no stamp, name contexts that no longer exist, and be invisible to the sweep for
-    // ever. The residual gap is now one statement wide, and `PodMediaFacade.sweepUnreferenced`
-    // catches whatever still slips through it by marking the media of pods that no longer exist.
+    // An upload checks its context's registration and writes its assignment in the pod's write
+    // block, as this runs, so it either lands before this mark or finds no pod.
+    // `PodMediaFacade.sweepUnreferenced` still marks the media of pods that no longer exist, for
+    // whatever a second writer of the pod leaves behind
+    // ([#534](https://github.com/sempods/sempods-kotlin/issues/534)).
     val mediaMarked = podMediaDao.markPodUnreferenced(podId = podId, now = Instant.now())
     if (mediaMarked > 0) {
       logger.info { "Marked $mediaMarked media row(s) of pod $pod unreferenced — the sweep reclaims them" }
