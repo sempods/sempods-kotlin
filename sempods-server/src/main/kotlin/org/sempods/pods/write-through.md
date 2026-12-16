@@ -88,7 +88,8 @@ carries the removal and the quads it removes; the registry row goes after it.
 (`removingSince`), then revokes the grants, pulls the media assignments, drops the context, revokes
 late grants and deletes the row. Every step is safe to repeat. The whole removal runs in the pod's
 write block, so a write either commits before the mark or meets it, and a second `DELETE` of the
-context waits until the first is done. While the mark stands, the context reads as gone, and a
+context waits until the first is done. It removes the row it found when it arrived, marked by its id,
+so it then answers `404`, and a context created again under the IRI while it waited stays. While the mark stands, the context reads as gone, and a
 creation under its IRI or any write to its statements answers `409`. A removal that stops halfway is
 finished by the next `DELETE` of the context, or at the next start (`ContextRemovalResumption`),
 which resumes each marked row by its id: a context created again under the IRI since is a new row and

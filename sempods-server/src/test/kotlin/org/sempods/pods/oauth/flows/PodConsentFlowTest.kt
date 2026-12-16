@@ -8,6 +8,7 @@ import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.commons.logging.CapturedLog
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.pods.contexts.persist.PodContextsDao
+import org.sempods.pods.contexts.persist.markRemoving
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE

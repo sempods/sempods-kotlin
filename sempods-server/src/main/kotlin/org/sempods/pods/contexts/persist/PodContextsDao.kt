@@ -69,13 +69,14 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
     contexts.find(anyKey(podId, contextUri)).first()?.toDbo()
 
   /**
-   * Marks [contextUri] of [podId] as being removed since [now], or keeps the mark a removal already
-   * set, and answers the marked row. `null` when no row exists, marked or not.
+   * Marks the row stored under [id] as being removed since [now], or keeps the mark a removal
+   * already set, and answers the marked row. `null` once the row is gone: a row created again under
+   * its IRI is another row.
    */
-  internal fun markRemoving(podId: ObjectId, contextUri: String, now: Instant): PodContextDbo? =
+  internal fun markRemoving(id: ObjectId, now: Instant): PodContextDbo? =
     // `$min` sets an absent field and keeps an earlier mark.
     contexts.findOneAndUpdate(
-      anyKey(podId, contextUri),
+      Filters.eq(PodContextDboFields.id, id),
       Updates.min(PodContextDboFields.removingSince, Date.from(now)),
       FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
     )?.toDbo()
