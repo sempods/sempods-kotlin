@@ -19,6 +19,9 @@ class PodChangeDispatcher @Inject constructor(
   private val listeners: Set<@JvmSuppressWildcards PodChangeListener>,
 ) {
 
+  /** Whether any listener is registered. Without one, a store need not build the change set. */
+  val hasListeners: Boolean get() = listeners.isNotEmpty()
+
   fun dispatch(changeSet: PodChangeSet) {
     if (changeSet.resources.isEmpty()) return
     listeners.forEach { listener ->

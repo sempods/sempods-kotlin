@@ -54,6 +54,12 @@ class PodChangeDispatcherTest {
   }
 
   @Test
+  fun `it says whether any listener is registered`() {
+    assertFalse(PodChangeDispatcher(emptySet()).hasListeners)
+    assertTrue(PodChangeDispatcher(setOf(TestListener())).hasListeners)
+  }
+
+  @Test
   fun `an empty change set dispatches to nobody`() {
     val listener = TestListener()
 

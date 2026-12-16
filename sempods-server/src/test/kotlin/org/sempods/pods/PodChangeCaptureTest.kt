@@ -21,6 +21,8 @@ import org.sempods.pods.changes.PodChangeSet
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.store.spi.GraphChange
 import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
 import org.sempods.pods.journal.ChangeRecord
 import org.sempods.pods.journal.StateHash
 import org.sempods.pods.store.spi.CommitReceipt
@@ -239,6 +241,28 @@ class PodChangeCaptureTest {
     // leaves room for a slow CI machine and catches only a gross regression; the printed time is the
     // measurement.
     assertTrue(elapsedMillis < 10_000, "the drop took $elapsedMillis ms")
+  }
+
+  @Test
+  fun `with no listener registered, a write is applied and no change set is built`() {
+    val dispatcher = spyk(PodChangeDispatcher(emptySet()))
+    val silentRepo = InMemoryPodRepository(
+      podId = ObjectId().toPodId(),
+      podName = "test-pod",
+      rdfRepository = rdfRepository,
+      podChangeDispatcher = dispatcher,
+      journalWriter = mockk(),
+      onDiscard = {},
+    ).apply { loadedAt(0) }
+    val iri = Values.iri("https://example.org/e-silent")
+
+    assertTrue(silentRepo.commitApplied(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList())).changed)
+    assertTrue(silentRepo.commitApplied(GraphChange.DropContext(ctx)).changed)
+
+    rdfRepository.connection.use { conn ->
+      assertFalse(conn.hasStatement(iri, null, null, false))
+    }
+    verify(exactly = 0) { dispatcher.dispatch(any()) }
   }
 
   @Test
