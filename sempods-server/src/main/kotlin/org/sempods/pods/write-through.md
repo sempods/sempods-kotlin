@@ -79,7 +79,7 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
    record at the checkpoint: a load whose checkpoint is at the head checks it is there. With the
    head at 9 and the checkpoint at 7, the journal holds records 0, 7, 8 and 9.
 6. **Listeners.** The `PodChangeSet` built in the apply's transaction goes to the
-   `PodChangeDispatcher`.
+   `PodChangeDispatcher`. With no listener registered, the store builds none.
 
 Dropping a context always takes a record, so removing an empty context leaves a trace. One record
 carries the removal and the quads it removes; the registry row goes after it.
