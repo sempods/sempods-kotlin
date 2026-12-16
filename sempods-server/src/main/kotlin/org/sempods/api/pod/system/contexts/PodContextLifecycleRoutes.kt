@@ -120,13 +120,15 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    * Deletes the context [contextPath] names on [pod], with everything that hangs on it
    * ([PodFacade.removeContext]): `204`. The checks, in order: `404` for an unknown pod, `400` for a
    * path that cannot be a context, then [caller], `403` without the authority, and `404` where no
-   * such context is registered.
+   * such context is registered. A removal that stopped halfway counts as registered: this one
+   * resumes it. One still running holds the pod's write block, and this request waits for it and
+   * then answers `404`, also where the context was created again meanwhile: it removes the row it
+   * found when it arrived.
    */
   fun remove(pod: String, contextPath: String, caller: () -> SempodsCredentials): Response {
     val contextUri = contextUri(pod, contextPath)
     authorize(pod, contextUri, caller())
-    podFacade.findContext(pod, contextUri) ?: throw ContextRegistryResponses.unknownContext()
-    podFacade.removeContext(podName = pod, context = contextUri)
+    if (!podFacade.removeContext(podName = pod, context = contextUri)) throw ContextRegistryResponses.unknownContext()
     return Response.noContent().build()
   }
 

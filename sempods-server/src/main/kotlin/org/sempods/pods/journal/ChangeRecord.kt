@@ -24,8 +24,10 @@ import java.time.Instant
  *   head, which names the [writeId] of the record at it.
  * - **R6** A large commit is applied whole or not at all. Every part is staged before the head
  *   moves, and replay applies a record only when all its parts are there.
- * - **R7** A context's removal takes effect with exactly one record: [Change.ContextRemoved]
- *   carries the removal and the quads it removes. The registry row goes after it.
+ * - **R7** A context's removal takes effect with one record that carries the quads it removes:
+ *   [Change.ContextRemoved]. The registry row goes after it, and notes the decided drop, so a
+ *   removal that resumes skips it (`PodFacade.removeContext`). A stop between the drop and that note
+ *   adds a second record, which removes nothing.
  */
 internal class ChangeRecord(
   val pod: PodId,

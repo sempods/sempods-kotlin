@@ -50,6 +50,9 @@ internal class PodWriteBlocks @Inject constructor() {
   /** Whether a block of [podName] runs or waits now. */
   internal fun runs(podName: String): Boolean = entries.containsKey(podName)
 
+  /** How many blocks of [podName] wait for the one that runs now, for a test. */
+  internal fun queued(podName: String): Int = entries[podName]?.lock?.queueLength ?: 0
+
   /** How many pods hold an entry now. */
   internal val pods: Int get() = entries.size
 }

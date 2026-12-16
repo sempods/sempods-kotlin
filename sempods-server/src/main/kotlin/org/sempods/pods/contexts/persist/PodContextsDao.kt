@@ -4,8 +4,10 @@ import com.google.inject.Inject
 import com.mongodb.MongoWriteException
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndUpdateOptions
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
+import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.Updates
 import org.sempods.SempodsCollections
 import org.sempods.commons.mongo.getInstant
@@ -17,6 +19,7 @@ import org.bson.conversions.Bson
 import org.bson.types.ObjectId
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.Date
 
 /**
  * Persistence for [PodContextDbo] — the registry of a pod's contexts.
@@ -51,7 +54,7 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
   }
 
   internal fun exists(podId: ObjectId, contextUri: String): Boolean =
-    contexts.find(keyFilter(podId, contextUri))
+    contexts.find(key(podId, contextUri))
       // `limit(1)` rather than `countDocuments`: the question is whether one row exists, and the
       // unique index answers it from the first key it meets. This is what Morphia's `exists()`
       // extension did.
@@ -59,7 +62,42 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
       .first() != null
 
   internal fun fetchByContextUri(podId: ObjectId, contextUri: String): PodContextDbo? =
-    contexts.find(keyFilter(podId, contextUri)).first()?.toDbo()
+    contexts.find(key(podId, contextUri)).first()?.toDbo()
+
+  /** The row of [contextUri] of [podId], marked or not; `null` where there is none. */
+  internal fun fetchRow(podId: ObjectId, contextUri: String): PodContextDbo? =
+    contexts.find(anyKey(podId, contextUri)).first()?.toDbo()
+
+  /**
+   * Marks the row stored under [id] as being removed since [now], or keeps the mark a removal
+   * already set, and answers the marked row. `null` once the row is gone: a row created again under
+   * its IRI is another row.
+   */
+  internal fun markRemoving(id: ObjectId, now: Instant): PodContextDbo? =
+    // `$min` sets an absent field and keeps an earlier mark.
+    contexts.findOneAndUpdate(
+      Filters.eq(PodContextDboFields.id, id),
+      Updates.min(PodContextDboFields.removingSince, Date.from(now)),
+      FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
+    )?.toDbo()
+
+  /** Every row of every pod that carries the removal's mark, for resuming the removals. */
+  internal fun fetchRemoving(): List<PodContextDbo> =
+    contexts.find(marked).map { it.toDbo() }.toList()
+
+  /** The row stored under [id] while it carries the removal's mark; `null` once it is gone or live. */
+  internal fun fetchMarked(id: ObjectId): PodContextDbo? =
+    contexts.find(markedRow(id)).first()?.toDbo()
+
+  /** Notes on the marked row stored under [id] that the removal's drop was decided at [now]. */
+  internal fun markStatementsRemoved(id: ObjectId, now: Instant) {
+    contexts.updateOne(markedRow(id), Updates.set(PodContextDboFields.statementsRemovedAt, Date.from(now)))
+  }
+
+  /** Deletes the row stored under [id], the one a removal marked, and no row created after it. */
+  internal fun deleteMarked(id: ObjectId) {
+    contexts.deleteOne(markedRow(id))
+  }
 
   internal fun create(
     podId: ObjectId,
@@ -69,9 +107,6 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
     createdBy: String?,
     isPublic: Boolean = false,
   ): PodContextDbo? {
-    if (exists(podId = podId, contextUri = contextUri)) {
-      return null
-    }
     val dbo = PodContextDbo(
       id = ObjectId(),
       podId = podId,
@@ -89,12 +124,10 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
       contexts.insertOne(dbo.toDocument())
       dbo
     } catch (e: MongoWriteException) {
-      // Unique index on (podId, contextUri): a concurrent create won the race between the
-      // existence check above and this insert. The caller's post-condition — "the context
-      // exists" — holds either way, so this is the same `null` ("was already there") answer
-      // rather than a 500. Two callers provisioning the same app root at once is the case
-      // that actually hits this. Any other write failure is a real fault and must not be
-      // disguised as a benign race.
+      // Unique index on (podId, contextUri): the row was already there, or a concurrent create
+      // got there first. The caller's post-condition — "the context exists" — holds either way,
+      // so this is the `null` ("was already there") answer rather than a 500. Any other write
+      // failure is a real fault and must not be disguised as a benign race.
       if (!e.isDuplicateKey()) throw e
       null
     }
@@ -111,7 +144,7 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
    */
   internal fun setPublic(podId: ObjectId, contextUri: String, isPublic: Boolean): Boolean =
     contexts.updateOne(
-      keyFilter(podId, contextUri),
+      key(podId, contextUri),
       Updates.set(PodContextDboFields.isPublic, isPublic),
     ).modifiedCount > 0L
 
@@ -143,14 +176,9 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
    * sort would need an index that does not exist.
    */
   internal fun fetchByPod(podId: ObjectId, public: Boolean? = null): List<PodContextDbo> {
-    val filter = if (public == null) {
-      Filters.eq(PodContextDboFields.podId, podId)
-    } else {
-      Filters.and(
-        Filters.eq(PodContextDboFields.podId, podId),
-        Filters.eq(PodContextDboFields.isPublic, public),
-      )
-    }
+    val filter = Filters.and(
+      listOfNotNull(Filters.eq(PodContextDboFields.podId, podId), public?.let { Filters.eq(PodContextDboFields.isPublic, it) }, live),
+    )
     return contexts.find(filter)
       .map { it.toDbo() }
       .sortedBy { it.contextUri }
@@ -165,20 +193,25 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
   internal fun deleteByPod(podId: ObjectId): Long =
     contexts.deleteMany(Filters.eq(PodContextDboFields.podId, podId)).deletedCount
 
-  /**
-   * Removes the context registry row for a single context. Returns `true` if a row was
-   * actually deleted; `false` if no matching row existed (treat as "already gone" by
-   * callers — pod-cascade and direct delete share this idempotency).
-   */
-  internal fun delete(podId: ObjectId, contextUri: String): Boolean =
-    contexts.deleteOne(keyFilter(podId, contextUri)).deletedCount > 0L
-
   private companion object {
 
-    private fun keyFilter(podId: ObjectId, contextUri: String): Bson = Filters.and(
+    /** A row without the removal's mark: what every lookup but the removal's own reads. */
+    private val live: Bson = Filters.exists(PodContextDboFields.removingSince, false)
+
+    /** A row with the removal's mark. */
+    private val marked: Bson = Filters.exists(PodContextDboFields.removingSince)
+
+    /** The live row of [contextUri] of [podId]. */
+    private fun key(podId: ObjectId, contextUri: String): Bson = Filters.and(anyKey(podId, contextUri), live)
+
+    /** The row of [contextUri] of [podId], marked or not: the removal's own lookups. */
+    private fun anyKey(podId: ObjectId, contextUri: String): Bson = Filters.and(
       Filters.eq(PodContextDboFields.podId, podId),
       Filters.eq(PodContextDboFields.contextUri, contextUri),
     )
+
+    /** The row stored under [id] while it carries the removal's mark. */
+    private fun markedRow(id: ObjectId): Bson = Filters.and(Filters.eq(PodContextDboFields.id, id), marked)
 
     /**
      * [row] as it was read. `eq` with null also matches an absent field, and `ne true` matches a row
@@ -186,7 +219,7 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
      */
     private fun unchanged(row: PodContextDbo): Bson = Filters.and(
       Filters.eq(PodContextDboFields.id, checkNotNull(row.id) { "a stored row has an id: ${row.contextUri}" }),
-      keyFilter(row.podId, row.contextUri),
+      key(row.podId, row.contextUri),
       Filters.eq(PodContextDboFields.label, row.label),
       Filters.eq(PodContextDboFields.description, row.description),
       if (row.isPublic) Filters.eq(PodContextDboFields.isPublic, true) else Filters.ne(PodContextDboFields.isPublic, true),
@@ -208,6 +241,8 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
       .putNotNull(PodContextDboFields.isPublic, isPublic)
       .putInstant(PodContextDboFields.createdAt, createdAt)
       .putNotNull(PodContextDboFields.createdBy, createdBy)
+      .putInstant(PodContextDboFields.removingSince, removingSince)
+      .putInstant(PodContextDboFields.statementsRemovedAt, statementsRemovedAt)
 
     private fun Document.toDbo(): PodContextDbo = PodContextDbo(
       id = getObjectId(PodContextDboFields.id),
@@ -225,6 +260,8 @@ class PodContextsDao internal constructor(db: MongoDatabase, collectionName: Str
         "context row without createdAt: ${getString(PodContextDboFields.contextUri)}"
       },
       createdBy = getString(PodContextDboFields.createdBy),
+      removingSince = getInstant(PodContextDboFields.removingSince),
+      statementsRemovedAt = getInstant(PodContextDboFields.statementsRemovedAt),
     )
   }
 }

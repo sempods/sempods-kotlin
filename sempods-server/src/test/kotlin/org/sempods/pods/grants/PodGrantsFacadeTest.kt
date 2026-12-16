@@ -8,6 +8,7 @@ import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.HostedPod
 import org.sempods.pods.PodId
 import org.sempods.pods.contexts.persist.PodContextsDao
+import org.sempods.pods.contexts.persist.deleteAsRemoval
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
 import org.sempods.pods.mongo.persist.PodDbo
@@ -584,7 +585,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
       lifetime = PodRefreshTokenStore.Lifetime.DURABLE,
     )
 
-    podContextsDao.delete(podId = checkNotNull(pod.id), contextUri = child)
+    podContextsDao.deleteAsRemoval(podId = checkNotNull(pod.id), contextUri = child)
     podGrantsFacade.revokeAnchoredAfterRemoval(pod.hosted, child)
 
     assertEquals(emptySet(), appGrants(pod, webId))
