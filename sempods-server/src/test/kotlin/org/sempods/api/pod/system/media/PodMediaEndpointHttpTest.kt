@@ -15,6 +15,7 @@ import org.sempods.SempodsTestSetup
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.contexts.persist.deleteAsRemoval
+import org.sempods.pods.media.InterveningPodMediaStore
 import org.sempods.pods.media.PodMediaRef
 import org.sempods.pods.media.PodMediaStore
 import org.sempods.pods.media.persist.PodMediaDao
@@ -977,6 +978,27 @@ class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
     podContextsDao.deleteAsRemoval(podId = checkNotNull(pod.id), contextUri = context.toString())
 
     assertEquals(404, upload(pod, context, token).statusCode)
+  }
+
+  @Test
+  fun `a context removed between an upload's bytes and its assignment keeps no assignment`() {
+    // The removal runs after the upload's bytes are in and before its assignment is written: the
+    // interleaving a check ahead of the bytes let through. The removal finds nothing to pull, so the
+    // upload has to meet the missing row itself, in the pod's write block the removal also runs in.
+    val pod = sempodsTestFactory.newPod()
+    val (context, token) = contextWithToken(pod, "tests/removed-${randomId()}")
+    val podId = checkNotNull(pod.id)
+
+    val response = InterveningPodMediaStore.afterPut(podId.toPodId(), hook = { podFacade.removeContext(pod.name, context) }) {
+      upload(pod, context, token)
+    }
+
+    assertEquals(409, response.statusCode, "body=${response.responseBody}")
+    assertFalse(podContextsDao.exists(podId = podId, contextUri = context.toString()))
+    assertTrue(
+      podMediaDao.iterate(podId) { rows -> rows.flatMap { it.contexts }.toList() }.none { it == context.toString() },
+      "no assignment may name a removed context",
+    )
   }
 
   /** Runs [block] with the `/while-fetching` source deleting [context] before it answers. */
