@@ -76,21 +76,13 @@ below; a submitted form is single-use, so restart authorization rather than subm
 
 | `error_description` | Case | What recovers it |
 |---|---|---|
+| `pod has no public-read contexts` | `scope=public-read&prompt=none` without a session on a pod with no public contexts | retry without `prompt=none` so the person can sign in and delegate private access. Keep `scope=public-read` |
 | `no app-specific scopes; re-authorize with scope=public-read for read-only access` | `prompt=none`, no grants for this user, but the pod has public contexts | re-run without `prompt=none`; the consent page renders |
 | `user has not granted access to this app` | `prompt=none`, and the person holds grants but none this app may reuse silently ([which apps may](../../sempods-server/docs/auth/oauth.md#dyn--dynamically-registered-apps)) | re-run without `prompt=none`; the consent page renders |
 | `'<scope>' is granted at the dialog` | `prompt=none` asked for a privileged scope | re-run without `prompt=none` |
 | `granted access changed while consenting; please re-authorize` | the user's grants moved between the consent page being rendered and submitted | start a fresh `/authorize`; the page is rebuilt from what they now hold |
-| `pod has no public-read contexts and no per-context scopes were selected` | `public-read` was the only box ticked, and the pod publishes none. Ticking *nothing at all* is `access_denied`, not this | start a fresh `/authorize` **and** tick one of their own contexts. Only open to somebody who has one — for anyone else this is the row below |
-
-**These need a grant or visibility change:**
-
-| `error_description` | Case |
-|---|---|
-| `pod has no public-read contexts` | `public-read` was requested and the pod publishes none. Checked **before** any identity is resolved and regardless of `prompt`, so it applies to the owner and to an anonymous caller alike — dropping `prompt=none` changes nothing. Either the owner publishes a context, or the client stops asking for the scope |
-| `no app-specific scopes available for this user` | a non-owner with no grants on a pod with no public contexts. There is nothing to offer them; the owner has to grant access or publish a context |
-
-For a stranger reaching a pod that *does* publish public contexts, `scope=public-read`
-without `prompt=none` renders a consent page rather than any of this.
+| `pod has no public-read contexts and no per-context scopes were selected` | only `public-read` was selected and the last public context is no longer public at submission | restart `/authorize` and select a context the person may delegate |
+| `no app-specific scopes available for this user` | the person has no grants on a pod with no public contexts | the owner needs to grant access or publish a context |
 
 ## `access_denied`
 
