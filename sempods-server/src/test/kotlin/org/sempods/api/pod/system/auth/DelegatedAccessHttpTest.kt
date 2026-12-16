@@ -98,6 +98,32 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a public-read request on a private pod reaches login and grants only the selected context`() {
+    val owned = ownedPod(createPublicContext = false)
+    val notes = owned.context("notes")
+    val blog = owned.context("blog")
+    val app = flow.register(owned.pod)
+
+    val response = flow.authorizationRequest(owned.pod, app, state = "private")
+      .addQueryParam("scope", PUBLIC_READ_SCOPE)
+      .executeSignedInAs(owned.webId)
+    val page = ConsentPage.of(response)
+    assertFalse(PUBLIC_READ_SCOPE in page.offered)
+    val submitted = flow.submit(page, checkNotNull(response.sessionCookie()), scopes = setOf("$notes#read"))
+    assertEquals("private", flow.query(submitted)["state"])
+    val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
+    assertEquals(200, exchanged.statusCode, exchanged.responseBody)
+    val token = Tokens.of(exchanged).accessToken
+    val access = catalogue(owned.pod, token)
+    assertEquals(setOf(notes), access.readable)
+    assertTrue(access.writable.isEmpty() && access.manageable.isEmpty())
+
+    // The request alone gives the app no access to later publications (SPS-GRANT-020).
+    assertTrue(podFacade.setContextPublic(owned.pod.name, URI(blog), public = true))
+    assertEquals(setOf(notes), catalogue(owned.pod, token).readable)
+  }
+
+  @Test
   fun `the owner delegates manage on every context, and the app administers the pod and reads none of it`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -463,9 +489,10 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     }
   }
 
-  private fun ownedPod(): Owned {
+  private fun ownedPod(createPublicContext: Boolean = true): Owned {
     val owner = sempodsTestFactory.newOwner()
-    return Owned(sempodsTestFactory.newPod(ownerUser = owner), webIdUriDeriver.deriveFromEmail(owner.email))
+    val pod = sempodsTestFactory.newPod(ownerUser = owner, createPublicContext = createPublicContext)
+    return Owned(pod, webIdUriDeriver.deriveFromEmail(owner.email))
   }
 
   private fun podBase(pod: PodDbo) = "${SempodsModule.config.apiBaseUrl}${pod.name}"

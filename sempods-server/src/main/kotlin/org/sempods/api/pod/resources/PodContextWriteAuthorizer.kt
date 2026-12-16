@@ -128,16 +128,12 @@ class PodContextWriteAuthorizer @Inject constructor(
    * read, and a write that takes real time in between can commit into a context that was
    * deleted meanwhile. The media upload is where that stops being theoretical: it buffers the body
    * first, and on the copy-from-URL path it fetches a remote source under a request timeout
-   * measured in **tens of seconds**. `PodFacade.removeContext` runs its cascade inside that window
-   * quite plausibly, and the upload would then re-create the assignment it had just pulled — a
-   * media attached to a context that no longer exists, never unreferenced and therefore never
-   * collectable, and readable for as long as somebody holds an unexpired token naming that context.
+   * measured in **tens of seconds**.
    *
-   * So this is the same live check, moved to where the decision is actually taken. It narrows the
-   * window from the duration of the whole request to the gap between this call and the write, and
-   * it does **not** close it: the context registry and the media registry are separate documents
-   * with no shared transaction. That residual is recorded in `docs/media.md`
-   * §"Named limitations" rather than papered over.
+   * The check closes that race only when it runs in the pod's write block together with the write
+   * it guards, as `PodMediaEndpoint` runs it: `PodFacade.removeContext` takes the same block, so the
+   * write either commits before the removal's mark or meets the mark here. Outside the block it
+   * narrows the window and no more.
    *
    * `409` rather than `404`: the caller's request was well-formed and authorized when it arrived,
    * and the state changed underneath it. That is what makes a retry the sensible next move and a

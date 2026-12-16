@@ -350,7 +350,59 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
     )
   }
 
-  // ── The anonymous shortcut ─────────────────────────────────────────────────
+  // ── Public reads ───────────────────────────────────────────────────────────
+
+  @Test
+  fun `interactive public-read requests start login even when the pod publishes nothing`() {
+    val pod = sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
+
+    val interactive = listOf(
+      request(scope = PUBLIC_READ_SCOPE),
+      request(scope = PUBLIC_READ_SCOPE, prompt = "consent"),
+      request(scope = "offline_access $PUBLIC_READ_SCOPE"),
+    )
+    for (attempt in interactive) {
+      assertIs<PodAuthorizeResult.Login>(flow.authorize(pod, attempt, session = null), attempt.toString())
+    }
+  }
+
+  @Test
+  fun `a signed-in owner can delegate and silently reuse a private grant when the app asks for public-read`() {
+    val owned = Owned()
+    assertTrue(podFacade.setContextPublic(owned.pod.name, URI(owned.contextUri), public = false))
+
+    val screen = assertIs<PodAuthorizeResult.Consent>(
+      flow.authorize(owned.pod, request(scope = PUBLIC_READ_SCOPE, prompt = "consent"), owned.session),
+    ).screen
+    assertTrue(owned.readScope in screen.binding.offeredGrants)
+    assertTrue(!screen.binding.publicReadOffered && !screen.publicReadPreselected)
+
+    owned.grant(owned.readScope)
+    owned.answered()
+    val silent = flow.authorize(owned.pod, request(scope = PUBLIC_READ_SCOPE, prompt = "none"), owned.session)
+    val issued = assertIs<PodAuthorizeResult.Code>(silent)
+    val entry = assertNotNull(authorizationCodeStore.consume(issued.code))
+    assertEquals(owned.webId, entry.subject)
+    assertEquals(emptySet(), entry.scopes)
+    assertEquals(setOf(owned.readScope), owned.held())
+  }
+
+  @Test
+  fun `a signed-in person with no grants on a private pod gets consent_required`() {
+    val pod = sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
+    val stranger = SessionPrincipal("https://id.test/${randomId()}", emptyList(), Instant.now().minusSeconds(60))
+
+    val delivery = redirectedError(flow.authorize(pod, request(scope = PUBLIC_READ_SCOPE), stranger))
+    assertEquals(OAuthErrorCode.CONSENT_REQUIRED, delivery.code)
+    assertEquals("no app-specific scopes available for this user", delivery.description)
+  }
+
+  @Test
+  fun `a silent request for public-read and offline access needs a session on a private pod`() {
+    val pod = sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
+    val silent = request(prompt = "none", scope = "offline_access $PUBLIC_READ_SCOPE")
+    assertEquals(OAuthErrorCode.LOGIN_REQUIRED, redirectedError(flow.authorize(pod, silent, session = null)).code)
+  }
 
   @Test
   fun `an anonymous public-read request is answered with a code for a subject nobody is`() {
@@ -371,7 +423,7 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
   }
 
   @Test
-  fun `public-read on a pod with no public context is refused rather than issued empty`() {
+  fun `anonymous public-read with prompt=none requires a public context`() {
     val bare = sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
 
     val delivery = redirectedError(

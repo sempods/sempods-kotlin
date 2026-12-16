@@ -184,9 +184,10 @@ Ordinary public resource reads need no token. For a client that needs a bearer, 
 can issue one limited to public contexts. For a signed-in app with context grants, `public-read`
 adds the public contexts to those grants (`SPS-GRANT-020`).
 
-An interactive public-read request signs the person in if needed and can show consent with
-public-read preselected; `prompt=consent` requests that screen. The token's subject is the
-person's WebID.
+An interactive request for `public-read` signs the person in if needed, even on a pod with
+no public contexts. The person can delegate private access or reuse an existing grant.
+`prompt=consent` always asks for the dialog. It offers `public-read` only when the pod has
+public contexts. The token's subject is the person's WebID.
 
 Anonymous authorization requires `prompt=none`, only `public-read`, and no valid pod session.
 It also works for a `dyn:*` client, and its token has a new synthetic subject. A failed provider

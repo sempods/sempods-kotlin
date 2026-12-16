@@ -22,6 +22,7 @@ import org.sempods.admin.AdminAuthorizerTestDouble
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow
 import org.sempods.api.pod.system.auth.ServiceAccessFlow
 import org.sempods.auth.core.SecretCipher
+import org.sempods.pods.media.InterveningPodMediaStore
 import org.sempods.pods.media.LoopbackOnlyAddressGuard
 import org.sempods.pods.media.PodMediaConfig
 import org.sempods.pods.media.PodMediaModule
@@ -121,7 +122,7 @@ data class SempodsTestModule(
     // offers no alternative.
     install(
       PodMediaModule(
-        store = FilesystemPodMediaStore(root),
+        store = InterveningPodMediaStore(FilesystemPodMediaStore(root)),
         config = PodMediaConfig(
           maxUploadBytes = TEST_MAX_UPLOAD_BYTES,
           // Short enough that a stalling source fails inside a test's patience rather than the

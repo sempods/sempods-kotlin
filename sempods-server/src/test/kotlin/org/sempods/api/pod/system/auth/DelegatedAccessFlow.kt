@@ -6,6 +6,7 @@ import org.sempods.auth.ConsentTransactionStore
 import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.net.UrlUtil
 import org.sempods.commons.okhttp.TestHttpClient
+import org.sempods.commons.okhttp.TestHttpRequest
 import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.podId
@@ -140,6 +141,16 @@ internal class DelegatedAccessFlow {
     return App(clientId, redirectUri)
   }
 
+  /** The app's initial `GET /authorize` with the S256 challenge, before the browser supplies a session. */
+  fun authorizationRequest(pod: PodDbo, app: App, state: String): TestHttpRequest =
+    http.prepareGet("${podBase(pod)}/_system/auth/authorize")
+      .addQueryParam("response_type", "code")
+      .addQueryParam("client_id", app.clientId)
+      .addQueryParam("redirect_uri", app.redirectUri)
+      .addQueryParam("state", state)
+      .addQueryParam("code_challenge", CODE_CHALLENGE)
+      .addQueryParam("code_challenge_method", "S256")
+
   /** `GET /authorize` for [app] in the browser holding [cookie], with the S256 challenge. Redirects are not followed. */
   fun authorize(
     pod: PodDbo,
@@ -149,13 +160,7 @@ internal class DelegatedAccessFlow {
     prompt: String? = null,
     state: String = "delegated",
   ): TestHttpResponse {
-    val request = http.prepareGet("${podBase(pod)}/_system/auth/authorize")
-      .addQueryParam("response_type", "code")
-      .addQueryParam("client_id", app.clientId)
-      .addQueryParam("redirect_uri", app.redirectUri)
-      .addQueryParam("state", state)
-      .addQueryParam("code_challenge", CODE_CHALLENGE)
-      .addQueryParam("code_challenge_method", "S256")
+    val request = authorizationRequest(pod, app, state)
     scope?.let { request.addQueryParam("scope", it) }
     prompt?.let { request.addQueryParam("prompt", it) }
     return request.addHeader("Cookie", cookie).setFollowRedirect(false).execute()

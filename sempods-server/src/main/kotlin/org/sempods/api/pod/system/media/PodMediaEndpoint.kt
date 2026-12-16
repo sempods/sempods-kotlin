@@ -251,14 +251,6 @@ class PodMediaEndpoint @Inject constructor(
     filename: String?,
   ): Response {
     val stored = try {
-      // The context was registered when this request was parsed. Getting the bytes here took time —
-      // a buffered body, or on the copy-from-URL path a remote fetch under a timeout measured in
-      // tens of seconds — and `PodFacade.removeContext` may have run in between. Writing the
-      // assignment now would re-create the one that cascade had just pulled, leaving a media
-      // attached to a context that does not exist: never unreferenced, so never collectable, and
-      // readable to whoever still holds an unexpired token naming it.
-      contextWriteAuthorizer.requireContextStillRegisteredOrThrow(credentials.pod.name, contextUri)
-
       mediaFacade.store(
         podId = podId(credentials),
         context = contextUri,
@@ -266,6 +258,9 @@ class PodMediaEndpoint @Inject constructor(
         contentType = contentType,
         filename = filename?.trim()?.takeIf { it.isNotEmpty() },
         createdBy = credentials.tokenSub ?: credentials.oauthClientId,
+        // The bytes go in first and outside the block: an object with no row is inert, and an
+        // upload's transfer must not hold up every other write to the pod.
+        assignIn = { assign -> assignWhileRegistered(credentials, contextUri, assign) },
       )
     } finally {
       Files.deleteIfExists(buffered)
@@ -277,6 +272,23 @@ class PodMediaEndpoint @Inject constructor(
       .entity(PodMediaUploadResponse(id = stored.mediaId, contentUrl = contentUri(pod, stored.mediaId).toString()))
       .build()
   }
+
+  /**
+   * Runs [assign], the write of an assignment to [contextUri], in the pod's write block and after
+   * the check that the context is still registered — `409` where it is not.
+   *
+   * The context was registered when the request was authorized, and getting here can take time: a
+   * buffered body, or on the copy-from-URL path a remote fetch under a timeout of tens of seconds.
+   * `PodFacade.removeContext` runs in the same block, so the assignment either lands before the
+   * removal's mark, and the removal pulls it, or meets the mark or the missing row here. Without the
+   * block it could re-create an assignment the removal had just pulled: a media attached to a
+   * context that does not exist, never unreferenced, so never collectable.
+   */
+  private fun <T> assignWhileRegistered(credentials: SempodsCredentials, contextUri: URI, assign: () -> T): T =
+    podFacade.writeBlock(credentials.pod) {
+      contextWriteAuthorizer.requireContextStillRegisteredOrThrow(credentials.pod.name, contextUri)
+      assign()
+    }
 
   /**
    * What this caller may know about the media.
@@ -433,20 +445,17 @@ class PodMediaEndpoint @Inject constructor(
     // hold exactly these bytes" for anyone who has them.
     val podMedia = readableOrThrow(credentials, mediaId)
 
-    // Same re-check as the upload path, for the same reason and with a much smaller window: nothing
-    // here is slow, but the read above is still a round trip, and the rule belongs on every path
-    // that creates an assignment rather than only on the one where it is easy to hit.
-    contextWriteAuthorizer.requireContextStillRegisteredOrThrow(credentials.pod.name, contextUri)
-
-    mediaFacade.assign(
-      podId = podId(credentials),
-      mediaId = mediaId,
-      context = contextUri,
-      // Copy the description this caller can actually see. They hold read on one assignment by the
-      // rule above, and that is the only one they may propagate.
-      describedBy = describedBy(podMedia, credentials),
-      createdBy = credentials.tokenSub ?: credentials.oauthClientId,
-    )
+    assignWhileRegistered(credentials, contextUri) {
+      mediaFacade.assign(
+        podId = podId(credentials),
+        mediaId = mediaId,
+        context = contextUri,
+        // Copy the description this caller can actually see. They hold read on one assignment by
+        // the rule above, and that is the only one they may propagate.
+        describedBy = describedBy(podMedia, credentials),
+        createdBy = credentials.tokenSub ?: credentials.oauthClientId,
+      )
+    }
     logMediaAudit("assigned", pod, mediaId, contextUri, credentials)
     return Response.status(204).build()
   }
