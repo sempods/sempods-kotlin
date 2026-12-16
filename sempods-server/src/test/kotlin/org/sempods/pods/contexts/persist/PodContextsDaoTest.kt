@@ -171,7 +171,7 @@ class PodContextsDaoTest : SempodsIntegrationTest() {
     assertEquals("First", assertNotNull(contextsDao.fetchByContextUri(probePodId, eventsUri)).label)
 
     // Deleted and created again: the same key, another row.
-    contextsDao.delete(probePodId, eventsUri)
+    contextsDao.deleteAsRemoval(probePodId, eventsUri)
     val recreated = assertNotNull(contextsDao.create(probePodId, eventsUri, "First", null, null))
     assertNull(contextsDao.replace(read.copy(label = "First"), label = "Third", description = null, isPublic = false))
     assertEquals(recreated, contextsDao.fetchByContextUri(probePodId, eventsUri))
@@ -188,14 +188,16 @@ class PodContextsDaoTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `delete and deleteByPod remove exactly their rows`() {
-    contextsDao.create(probePodId, eventsUri, null, null, null)
+  fun `deleteMarked and deleteByPod remove exactly their rows`() {
+    val events = assertNotNull(contextsDao.create(probePodId, eventsUri, null, null, null))
     contextsDao.create(probePodId, notesUri, null, null, null)
     contextsDao.create(otherPodId, eventsUri, null, null, null)
 
-    assertTrue(contextsDao.delete(probePodId, eventsUri))
-    assertFalse(contextsDao.delete(probePodId, eventsUri), "already gone is `false`, not an error")
-    assertNull(contextsDao.fetchByContextUri(probePodId, eventsUri))
+    contextsDao.deleteMarked(checkNotNull(events.id))
+    assertNotNull(contextsDao.fetchByContextUri(probePodId, eventsUri), "a live row is not deleted as a marked one")
+    contextsDao.deleteAsRemoval(probePodId, eventsUri)
+    assertNull(contextsDao.fetchRow(probePodId, eventsUri))
+    assertNotNull(contextsDao.fetchRow(otherPodId, eventsUri), "another pod's row of the same IRI stays")
 
     // The pod-deletion cascade in `SempodsFacade`.
     assertEquals(1L, contextsDao.deleteByPod(probePodId), "deleteMany, not deleteOne")

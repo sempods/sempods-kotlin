@@ -7,6 +7,7 @@ import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
+import org.sempods.pods.contexts.ContextRemovalInProgressException
 import org.sempods.pods.contexts.ContextUriResolution
 import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.GrantRecipient
@@ -238,8 +239,9 @@ internal class ConsentSelection @Inject constructor(
    * The selection is intersected with what [approverUris] may delegate once the contexts exist, per
    * permission and reach (`SPS-GRANT-013`, `SPS-GRANT-028`), and stored with its reach. What the
    * person lost while the page was open drops out or narrows here, as do the permissions on a
-   * pending context somebody else created in the meantime. A row whose context was deleted meanwhile
-   * drops whole, before the intersection. All are races, and the rest of the submission stands.
+   * pending context somebody else created in the meantime, or whose IRI a removal still holds. A row
+   * whose context was deleted meanwhile drops whole, before the intersection. All are races, and the
+   * rest of the submission stands.
    *
    * @param approverUris every URI that names the person deciding, and [approver] the one they are
    *   signed in as: the contexts' creator and the grants' `grantedBy`.
@@ -254,7 +256,13 @@ internal class ConsentSelection @Inject constructor(
     val created = selection.pending.mapNotNull { context ->
       // Private and owner-only: the owner is the creator, and nothing else is granted here but the
       // ticked rows below.
-      val isNew = podFacade.createContext(pod = pod, contextUri = context.uri, createdBy = approver)
+      val isNew = try {
+        podFacade.createContext(pod = pod, contextUri = context.uri, createdBy = approver)
+      } catch (_: ContextRemovalInProgressException) {
+        // A removal of the IRI is still running: the context is not there to create, and the row
+        // drops like one somebody else created meanwhile.
+        false
+      }
       logger.info { "[oauth/consent] Context created: pod='${pod.name}', context='${context.uri}', new=$isNew" }
       context.uri.takeIf { isNew }
     }

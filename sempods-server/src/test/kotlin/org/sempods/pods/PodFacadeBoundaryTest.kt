@@ -141,7 +141,10 @@ class PodFacadeBoundaryTest : SempodsIntegrationTest() {
     assertEquals(1, stored.filter(subject, name, null, Values.iri(other.toString())).size)
   }
 
-  private fun resourceIn(podName: String): Pair<URI, URI> =
-    URI("https://pods.test/$podName/events/boundary-${System.nanoTime()}") to
-      URI("https://pods.test/$podName/contexts/main-${System.nanoTime()}")
+  /** A resource and a context to write it in, registered together with the context `-other` beside it. */
+  private fun resourceIn(podName: String): Pair<URI, URI> {
+    val context = URI("https://pods.test/$podName/contexts/main-${System.nanoTime()}")
+    registerTestContexts(podName, context, URI("$context-other"))
+    return URI("https://pods.test/$podName/events/boundary-${System.nanoTime()}") to context
+  }
 }

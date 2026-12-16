@@ -14,6 +14,7 @@ import org.sempods.SempodsTestModule
 import org.sempods.SempodsTestSetup
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.pods.contexts.persist.PodContextsDao
+import org.sempods.pods.contexts.persist.deleteAsRemoval
 import org.sempods.pods.media.PodMediaRef
 import org.sempods.pods.media.PodMediaStore
 import org.sempods.pods.media.persist.PodMediaDao
@@ -973,14 +974,14 @@ class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
     // check cannot silently become the *only* one that fires.
     val pod = sempodsTestFactory.newPod()
     val (context, token) = contextWithToken(pod, "tests/gone-${randomId()}")
-    podContextsDao.delete(podId = checkNotNull(pod.id), contextUri = context.toString())
+    podContextsDao.deleteAsRemoval(podId = checkNotNull(pod.id), contextUri = context.toString())
 
     assertEquals(404, upload(pod, context, token).statusCode)
   }
 
   /** Runs [block] with the `/while-fetching` source deleting [context] before it answers. */
   private fun <T> withContextDeletedMidFetch(podId: ObjectId, context: URI, block: () -> T): T {
-    whileFetching = { podContextsDao.delete(podId = podId, contextUri = context.toString()) }
+    whileFetching = { podContextsDao.deleteAsRemoval(podId = podId, contextUri = context.toString()) }
     try {
       return block()
     } finally {

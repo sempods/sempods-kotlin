@@ -99,6 +99,9 @@ import org.sempods.mcp.core.PodToolExecutor
 import org.sempods.mcp.core.SempodsMcpCoreModule
 import org.sempods.mcp.core.ToolCatalog
 import org.sempods.mcp.core.ToolVariant
+import org.sempods.pods.ContextRemovalFaults
+import org.sempods.pods.ContextRemovalResumption
+import org.sempods.pods.NoContextRemovalFaults
 import org.sempods.pods.PodFacade
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
@@ -203,7 +206,10 @@ class SempodsModule : BaseModule() {
     bind<PodConnectionsBindingCheck>().asEagerSingleton()
     bind<PodRepositoryCache>().asSingleton()
     bind<PodWriteBlocks>().asSingleton()
+    bind<ContextRemovalFaults>().toInstance(NoContextRemovalFaults)
     bind<PodFacade>().asSingleton()
+    // Eager: it resumes the context removals a stop left marked.
+    bind<ContextRemovalResumption>().asEagerSingleton()
 
     // The pods' journal: it decides each write of the in-memory store, and the restart base
     // follows it (`pods/write-through.md`).
