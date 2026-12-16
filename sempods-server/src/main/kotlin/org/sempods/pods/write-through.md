@@ -92,7 +92,8 @@ context waits until the first is done. While the mark stands, the context reads 
 creation under its IRI or any write to its statements answers `409`. A removal that stops halfway is
 finished by the next `DELETE` of the context, or at the next start (`ContextRemovalResumption`),
 which resumes each marked row by its id: a context created again under the IRI since is a new row and
-stays. For example, a crash after the grants are revoked leaves the statements and the marked row;
+stays. Where a removal fails again, or the scan itself fails, the start scans again after 10 seconds,
+a minute and ten minutes. For example, a crash after the grants are revoked leaves the statements and the marked row;
 the next start drops the statements and deletes the row.
 
 Once the drop is decided, the row notes it (`statementsRemovedAt`), and a resumed removal skips the

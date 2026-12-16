@@ -7,6 +7,7 @@ import org.sempods.auth.core.OAuthErrorCode
 import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.commons.logging.CapturedLog
 import org.sempods.commons.tests.TestUtil.randomId
+import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
@@ -48,6 +49,9 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
 
   @Inject
   private lateinit var consentSelection: ConsentSelection
+
+  @Inject
+  private lateinit var podContextsDao: PodContextsDao
 
   @Inject
   private lateinit var refreshTokenStore: PodRefreshTokenStore
@@ -576,6 +580,31 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     assertNull(applied.replacement, "nothing was left to grant")
     assertEquals(emptyList(), applied.created)
     assertEquals(emptySet(), owned.held())
+  }
+
+  @Test
+  fun `a pending context whose IRI a removal still holds is dropped, and the submission stands`() {
+    val owned = Owned()
+    val path = "notes-${randomId()}"
+    val parsed = consentSelection.parse(
+      owned.pod,
+      ConsentSelection.Submission(setOf(owned.readScope), listOf(path), listOf("$path#write")),
+      ConsentSelection.Offer(grants = setOf(owned.readScope), publicRead = false, contextCreation = true),
+    )
+    // The context appeared and its removal began while the page was open.
+    val uri = owned.context(path)
+    assertNotNull(podContextsDao.markRemoving(checkNotNull(owned.row.id), uri, Instant.now()))
+
+    val applied = consentSelection.apply(
+      owned.pod,
+      assertIs<ConsentSelection.Parsed.Selection>(parsed),
+      GrantRecipient.Delegation(clientId = clientId, webId = owned.webId, aliases = listOf(owned.webId)),
+      approverUris = listOf(owned.webId),
+      approver = owned.webId,
+    )
+
+    assertEquals(emptyList(), applied.created)
+    assertEquals(setOf(owned.readScope), owned.held(), "the rest of the submission stands")
   }
 
   // ── The management screen's submission ───────────────────────────────────

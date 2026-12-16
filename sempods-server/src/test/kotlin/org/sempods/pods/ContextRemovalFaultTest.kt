@@ -12,10 +12,12 @@ import org.sempods.SempodsFacade
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.commons.jaxrs.errors.ApiException
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.pods.contexts.ContextRemovalInProgressException
 import org.sempods.pods.contexts.persist.PodContextsDao
+import org.sempods.pods.contexts.persist.deleteAsRemoval
 import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.journal.ChangeRecord
@@ -168,6 +170,44 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
       podFacade.createContext(podName = seeded.pod.name, contextUri = seeded.context, public = false, label = null, description = null),
       "the IRI is free once the removal ended",
     )
+  }
+
+  @Test
+  fun `a write that adds to an unregistered context answers 409, and one that only removes still goes`() {
+    val s = Seeded()
+    val loose = URI("${s.context}-loose")
+    fun labelled(value: String) = LinkedHashModel().apply { add(s.resource.toIri(), RDFS.LABEL, Values.literal(value), loose.toIri()) }
+    assertTrue(podFacade.createContext(podName = s.pod.name, contextUri = loose, public = false, label = null, description = null))
+    assertTrue(podFacade.patchResource(s.ref, s.resource, loose, labelled("kept")))
+    // The row goes and the statements stay: data stored outside the registry.
+    podContextsDao.deleteAsRemoval(s.podId, loose.toString())
+
+    val refused = assertFailsWith<ApiException> { podFacade.patchResource(s.ref, s.resource, loose, labelled("added")) }
+    assertEquals(409, refused.statusCode)
+    assertEquals("pod.context.not-registered", refused.errors.single().code)
+    assertNotNull(podFacade.getResource(s.ref, s.resource, listOf(loose)), "the refused write changed nothing")
+
+    assertTrue(podFacade.deleteFromContext(s.ref, s.resource, loose), "a write that only removes reaches it")
+    assertNull(podFacade.getResource(s.ref, s.resource, listOf(loose)))
+  }
+
+  @Test
+  fun `a resumed removal that dies of an Error leaves the others to complete`() {
+    val failing = Seeded()
+    val other = Seeded()
+    for (s in listOf(failing, other)) {
+      assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
+    }
+
+    val failed = intervening { step, context ->
+      if (step == ContextRemovalStep.GRANTS_REVOKED && context == failing.context) throw Crash()
+    }.resumeContextRemovals()
+
+    assertTrue(failed >= 1, "the failure is counted")
+    failing.assertMarked()
+    other.assertRemoved()
+    assertTrue(podFacade.removeContext(failing.pod.name, failing.context))
+    failing.assertRemoved()
   }
 
   @Test

@@ -205,29 +205,31 @@ class PodFacade @Inject internal constructor(
 
   /**
    * Resumes every context removal a stop left marked ([removeContext]), on every pod this process
-   * serves. A removal that fails again is logged and stays marked for the next start.
+   * serves, and answers how many failed again. A failed removal is logged and stays marked, and the
+   * others still run: a removal that dies of an [Error], out of memory on a huge context say, is
+   * caught too.
    *
    * Each row is resumed by its id, in its pod's write block: a removal another caller finished
    * meanwhile, and a context created again under the IRI since, are no longer that row and stay.
    */
-  internal fun resumeContextRemovals() {
-    podContextsDao.fetchRemoving().forEach { row ->
-      val rowId = checkNotNull(row.id)
-      try {
-        val podName = podDao.fetchById(row.podId)?.name ?: run {
-          // The pod went, and its deletion stopped before its contexts did.
-          podContextsDao.deleteMarked(rowId)
-          return@forEach
-        }
-        writeBlocks.run(podName) {
-          val podDbo = podDao.fetchById(row.podId)?.takeIf { it.name == podName } ?: return@run
-          val marked = podContextsDao.fetchMarked(rowId) ?: return@run
-          logger.info { "Resuming the removal of context ${marked.contextUri} from pod $podName, begun at ${marked.removingSince}" }
-          remove(podDbo, marked)
-        }
-      } catch (e: Exception) {
-        logger.error(e) { "The removal of context ${row.contextUri} of pod ${row.podId} failed again; the next start resumes it" }
+  internal fun resumeContextRemovals(): Int = podContextsDao.fetchRemoving().count { row ->
+    val rowId = checkNotNull(row.id)
+    try {
+      val podName = podDao.fetchById(row.podId)?.name ?: run {
+        // The pod went, and its deletion stopped before its contexts did.
+        podContextsDao.deleteMarked(rowId)
+        return@count false
       }
+      writeBlocks.run(podName) {
+        val podDbo = podDao.fetchById(row.podId)?.takeIf { it.name == podName } ?: return@run
+        val marked = podContextsDao.fetchMarked(rowId) ?: return@run
+        logger.info { "Resuming the removal of context ${marked.contextUri} from pod $podName, begun at ${marked.removingSince}" }
+        remove(podDbo, marked)
+      }
+      false
+    } catch (e: Throwable) {
+      logger.error(e) { "The removal of context ${row.contextUri} of pod ${row.podId} failed again" }
+      true
     }
   }
 
