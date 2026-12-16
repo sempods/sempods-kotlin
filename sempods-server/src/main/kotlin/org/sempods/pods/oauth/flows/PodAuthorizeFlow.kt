@@ -252,52 +252,39 @@ class PodAuthorizeFlow @Inject internal constructor(
     val forceReauth = "login" in promptValues || "select_account" in promptValues
     val identity = if (forceReauth) null else sessionIdentity
 
-    // ── Public-read request validation / anonymous shortcut ────────────────
-    // `public-read` is an additive scope and may be combined with per-context
-    // grants. The only remaining special case is anonymous
-    // `scope=public-read&prompt=none`, which has no user identity to persist
-    // consent against and therefore receives a short-lived public-read token.
-    if (PUBLIC_READ_SCOPE in requestedScopes) {
-      val publicContexts = podFacade.getPublicContexts(podName = pod.name)
-      if (publicContexts.isEmpty()) {
+    // Only the anonymous shortcut depends entirely on public contexts. A signed-in person
+    // can delegate private access or reuse a standing grant even when the pod publishes nothing.
+    if (identity == null && "none" in promptValues) {
+      if (requestedScopes != setOf(PUBLIC_READ_SCOPE)) {
+        return failed(redirectTarget, OAuthErrorCode.LOGIN_REQUIRED, "user is not authenticated", clientState)
+      }
+      if (podFacade.getPublicContexts(podName = pod.name).isEmpty()) {
         return failed(
           redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
           "pod has no public-read contexts", clientState,
         )
       }
-      val anonymousPublicReadWebId =
-        if (identity == null && requestedScopes == setOf(PUBLIC_READ_SCOPE) && "none" in promptValues) {
-          "urn:sempods:anon:${UUID.randomUUID()}"
-        } else null
-      if (anonymousPublicReadWebId != null) {
-        logger.info {
-          "[oauth/authorize] public-read code issued: pod='${pod.name}', " +
-              "clientId='$normalizedClientId', webId='$anonymousPublicReadWebId', anonymous=true"
-        }
-        return codes.issue(
-          pod = pod,
-          clientId = normalizedClientId,
-          webId = anonymousPublicReadWebId,
-          scopes = setOf(PUBLIC_READ_SCOPE),
-          target = redirectTarget,
-          state = clientState,
-          codeChallenge = codeChallenge,
-          codeChallengeMethod = codeChallengeMethod,
-          via = PodCodeIssuance.ANONYMOUS_PUBLIC_READ,
-          session = null,
-        ).asResult()
+      val anonymousPublicReadWebId = "urn:sempods:anon:${UUID.randomUUID()}"
+      logger.info {
+        "[oauth/authorize] public-read code issued: pod='${pod.name}', " +
+            "clientId='$normalizedClientId', webId='$anonymousPublicReadWebId', anonymous=true"
       }
+      return codes.issue(
+        pod = pod,
+        clientId = normalizedClientId,
+        webId = anonymousPublicReadWebId,
+        scopes = requestedScopes,
+        target = redirectTarget,
+        state = clientState,
+        codeChallenge = codeChallenge,
+        codeChallengeMethod = codeChallengeMethod,
+        via = PodCodeIssuance.ANONYMOUS_PUBLIC_READ,
+        session = null,
+      ).asResult()
     }
 
     // ── Missing JWT → login flow (after scope is known to be well-formed) ─
     if (identity == null) {
-      // prompt=none is `login_required` per spec: without a session — none yet, one expired, or one
-      // its person has signed out of since — this server cannot answer without the interaction the
-      // parameter forbids. With prompt=none combined with login/select_account we already errored
-      // out above as `invalid_request`, so the prompt set is consistent here.
-      if ("none" in promptValues) {
-        return failed(redirectTarget, OAuthErrorCode.LOGIN_REQUIRED, "user is not authenticated", clientState)
-      }
       // Federate the login to the id-server as an ordinary OIDC relying party — [PodSignIn].
       //
       // It used to put this request's own URI into a `return_to` parameter and let the id-server
@@ -401,7 +388,6 @@ class PodAuthorizeFlow @Inject internal constructor(
         // The dialog shows the authority and nothing else. There is no data selection to make:
         // a request that carried one was refused above.
         publicContexts = emptyList(),
-        publicReadPreselected = false,
         durableRequested = false,
         userGrants = emptySet(),
         existingGrants = emptySet(),
@@ -553,7 +539,6 @@ class PodAuthorizeFlow @Inject internal constructor(
         codeChallenge = codeChallenge,
         codeChallengeMethod = codeChallengeMethod,
         publicContexts = publicContexts.map { it.toString() }.sorted(),
-        publicReadPreselected = true,
         durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
         userGrants = emptySet(),
         existingGrants = emptySet(),
@@ -563,12 +548,6 @@ class PodAuthorizeFlow @Inject internal constructor(
 
     // ── Render consent page ──────────────────────────────────────────────
     val publicContextsForUi = podFacade.getPublicContexts(podName = pod.name).map { it.toString() }.sorted()
-    // Public-Read default: ticked unless the caller already has explicit
-    // grants and `public-read` is not among them (i.e. the user previously
-    // unticked it). For first-time consent (no existing grants), default
-    // ticked — that's the additive-model expectation.
-    val publicReadPreselected = if (existingGrants.isEmpty()) true
-    else PUBLIC_READ_SCOPE in existingGrants
     return consentScreen(
       pod = pod,
       identity = identity,
@@ -578,7 +557,6 @@ class PodAuthorizeFlow @Inject internal constructor(
       codeChallenge = codeChallenge,
       codeChallengeMethod = codeChallengeMethod,
       publicContexts = publicContextsForUi,
-      publicReadPreselected = publicReadPreselected,
       durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
       userGrants = userGrants,
       existingGrants = existingGrants,
@@ -587,13 +565,7 @@ class PodAuthorizeFlow @Inject internal constructor(
   }
 
   /**
-   * What the consent dialog shows. Reached by the ordinary authorize path (per-context scope
-   * checkboxes plus an optional public-read toggle), by the public-read path
-   * (`scope=public-read&prompt=consent`, where [publicReadPreselected] is true), and by the
-   * privileged path ([privilegedFeatures] non-empty).
-   *
-   * For the public-read path, [userGrants] / [existingGrants] are not relevant and are empty — the
-   * template only shows the public-read section.
+   * Builds the consent dialog and binds the choices it offers to the submission.
    *
    * @param privilegedFeatures the privileged feature scopes this request asked for. A dialog that
    *   carries one carries nothing else: no lifetime control, because an hour-long authority must
@@ -609,7 +581,6 @@ class PodAuthorizeFlow @Inject internal constructor(
     codeChallenge: String?,
     codeChallengeMethod: String?,
     publicContexts: List<String>,
-    publicReadPreselected: Boolean,
     durableRequested: Boolean,
     userGrants: Set<String>,
     existingGrants: Set<String>,
@@ -629,6 +600,8 @@ class PodAuthorizeFlow @Inject internal constructor(
       publicReadOffered = publicContexts.isNotEmpty(),
       contextCreationOffered = isOwner && privilegedFeatures.isEmpty(),
     )
+    val publicReadPreselected = binding.publicReadOffered &&
+      (existingGrants.isEmpty() || PUBLIC_READ_SCOPE in existingGrants)
     val registration = dynamicClientStore.registrationOf(pod.id, normalizedClientId)
     val displayName = clientDisplayName(registration, normalizedClientId)
 
