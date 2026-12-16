@@ -16,6 +16,8 @@ import org.bson.conversions.Bson
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.util.Values
+import org.eclipse.rdf4j.rio.RDFFormat
+import org.eclipse.rdf4j.rio.Rio
 import org.sempods.SempodsCollections
 import org.sempods.commons.mongo.getInstant
 import org.sempods.commons.mongo.isDuplicateKey
@@ -24,7 +26,7 @@ import org.sempods.commons.mongo.putNotNull
 import org.sempods.pods.PodId
 import org.sempods.pods.mongo.persist.objectId
 import org.sempods.pods.mongo.persist.toPodId
-import org.sempods.rdf.RdfWriterUtil
+import java.io.Writer
 import java.time.Instant
 
 /**
@@ -343,6 +345,7 @@ internal class PodJournal internal constructor(
     fun ChangeRecord.toParts(stagedBy: String, maxPartBytes: Int): List<Document> {
       val chunks = mutableListOf(Chunk())
       fun put(line: String, removed: Boolean) {
+        if (line.isBlank()) return
         val bytes = line.toByteArray(Charsets.UTF_8).size + 1
         check(bytes <= maxPartBytes) {
           "a quad of $pod at $sequence is $bytes bytes, more than one record part holds ($maxPartBytes)"
@@ -350,10 +353,10 @@ internal class PodJournal internal constructor(
         if (chunks.last().bytes + bytes > maxPartBytes) chunks += Chunk()
         chunks.last().add(line, bytes, removed)
       }
-      removed.takeIf { it.isNotEmpty() }?.let(RdfWriterUtil::writeNQuads)?.lineSequence()
-        ?.filter { it.isNotBlank() }?.forEach { put(it, removed = true) }
-      added.takeIf { it.isNotEmpty() }?.let(RdfWriterUtil::writeNQuads)?.lineSequence()
-        ?.filter { it.isNotBlank() }?.forEach { put(it, removed = false) }
+      // Line by line into the parts: the whole of a context's removal as one string, and then as
+      // lines, would hold its text three times over.
+      writeNQuadLines(removed) { put(it, removed = true) }
+      writeNQuadLines(added) { put(it, removed = false) }
       return chunks.mapIndexed { index, chunk ->
         Document()
           .append(Fields.POD, pod.objectId())
@@ -368,22 +371,65 @@ internal class PodJournal internal constructor(
           .append(Fields.KIND, kind())
           .putNotNull(Fields.CONTEXT, context()?.stringValue())
           .putNotNull(Fields.WRITER, (change as? ChangeRecord.Change.Handover)?.writer)
-          .putNotNull(Fields.ADDED, chunk.added.takeIf { it.isNotEmpty() }?.joinToString("\n", postfix = "\n"))
-          .putNotNull(Fields.REMOVED, chunk.removed.takeIf { it.isNotEmpty() }?.joinToString("\n", postfix = "\n"))
+          .putNotNull(Fields.ADDED, chunk.added.takeIf { it.isNotEmpty() }?.toString())
+          .putNotNull(Fields.REMOVED, chunk.removed.takeIf { it.isNotEmpty() }?.toString())
           .putNotNull(Fields.MISSING_ROWS, (change as? ChangeRecord.Change.Start)?.missingRows?.takeIf { it > 0 })
       }
     }
 
-    /** The N-Quads lines of one part, and their size. */
+    /** The N-Quads lines of one part, each ending in a newline, and their size. */
     class Chunk {
-      val added = mutableListOf<String>()
-      val removed = mutableListOf<String>()
+      val added = StringBuilder()
+      val removed = StringBuilder()
       var bytes = 0
         private set
 
       fun add(line: String, bytes: Int, removed: Boolean) {
-        (if (removed) this.removed else added) += line
+        (if (removed) this.removed else added).append(line).append('\n')
         this.bytes += bytes
+      }
+    }
+
+    /**
+     * Hands each N-Quads line of [model] to [line], without its newline: the lines
+     * `RdfWriterUtil.writeNQuads` writes, one at a time.
+     */
+    fun writeNQuadLines(model: Model, line: (String) -> Unit) {
+      if (model.isEmpty()) return
+      LineWriter(line).use { out ->
+        val writer = Rio.createWriter(RDFFormat.NQUADS, out)
+        writer.startRDF()
+        model.forEach(writer::handleStatement)
+        writer.endRDF()
+      }
+    }
+
+    /**
+     * A [Writer] that hands on each line it is given, and the rest when it is closed. N-Quads escape
+     * a line break inside a literal, so each break ends a statement; a carriage return before it goes.
+     */
+    class LineWriter(private val line: (String) -> Unit) : Writer() {
+      private val current = StringBuilder()
+
+      override fun write(cbuf: CharArray, off: Int, len: Int) {
+        for (i in off until off + len) {
+          val c = cbuf[i]
+          when (c) {
+            '\n' -> flushLine()
+            '\r' -> Unit
+            else -> current.append(c)
+          }
+        }
+      }
+
+      override fun flush() = Unit
+
+      override fun close() = flushLine()
+
+      private fun flushLine() {
+        if (current.isEmpty()) return
+        line(current.toString())
+        current.setLength(0)
       }
     }
 

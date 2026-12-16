@@ -83,11 +83,14 @@ sealed interface GraphChange {
  * An empty receipt is a commit that changed nothing. The change sequence that names a commit
  * arrives with the pod's journal ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
  */
-class CommitReceipt(added: Model, removed: Model) {
+class CommitReceipt internal constructor(added: Model, removed: Model, copy: Boolean) {
 
-  val added: Model = LinkedHashModel(added).unmodifiable()
+  /** A receipt of copies of [added] and [removed]. */
+  constructor(added: Model, removed: Model) : this(added, removed, copy = true)
 
-  val removed: Model = LinkedHashModel(removed).unmodifiable()
+  val added: Model = if (copy) LinkedHashModel(added).unmodifiable() else added.unmodifiable()
+
+  val removed: Model = if (copy) LinkedHashModel(removed).unmodifiable() else removed.unmodifiable()
 
   /** Whether the commit changed the store. */
   val changed: Boolean get() = added.isNotEmpty() || removed.isNotEmpty()
@@ -99,5 +102,12 @@ class CommitReceipt(added: Model, removed: Model) {
     /** A commit that changed nothing. */
     @JvmStatic
     fun unchanged(): CommitReceipt = CommitReceipt(LinkedHashModel(), LinkedHashModel())
+
+    /**
+     * A receipt that keeps [added] and [removed] as read-only views rather than copying them, so a
+     * large commit does not hold its statements twice. The caller hands both over and changes
+     * neither afterwards.
+     */
+    internal fun taking(added: Model, removed: Model): CommitReceipt = CommitReceipt(added, removed, copy = false)
   }
 }

@@ -75,12 +75,16 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
 4. **Apply.** The store applies the record, in one `SNAPSHOT` transaction. Readers see the change
    from here on.
 5. **Restart base.** The base rewrites the rows of the resources and contexts the record touches,
-   then moves its checkpoint and deletes the records below it. Record 0 stays, and so does the
+   then moves its checkpoint and deletes the records below it. It takes the record as the writer
+   holds it, and reads from the journal only the records below it that it has not applied yet. Record 0 stays, and so does the
    record at the checkpoint: a load whose checkpoint is at the head checks it is there. With the
    head at 9 and the checkpoint at 7, the journal holds records 0, 7, 8 and 9.
 
 Dropping a context always takes a record, so removing an empty context leaves a trace. One record
-carries the removal and the quads it removes; the registry row goes after it.
+carries the removal and the quads it removes; the registry row goes after it. The commit holds those
+quads once, as one model that the record, the receipt and the restart base share, beside their
+N-Quads text while the record is staged. The store checks them against the context statement by
+statement as it applies the record.
 
 **A context's removal can be resumed.** `PodFacade.removeContext` first marks the registry row
 (`removingSince`), then revokes the grants, pulls the media assignments, drops the context, revokes

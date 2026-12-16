@@ -738,7 +738,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   fun `a quad whose literal holds a line break and other characters survives a split record`() {
     val pod = newPod()
     val store = startSplit().store(pod)
-    val odd = named(pod, "odd", "a line\nand another, \"quoted\", é and \u00E9")
+    val odd = named(pod, "odd", "a line\nand another\r\nand a third, \"quoted\", é and \u00E9")
     faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
     add(store, many(pod, 40) + odd)
     noFaults()
@@ -784,6 +784,49 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `the next write brings a restart base behind its head up to it`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    faults.beforeCheckpoint = { throw IllegalStateException("the checkpoint cannot move") }
+    add(store, named(pod, "b", "B"))
+    noFaults()
+    assertEquals(1L, base.checkpoint(pod.pid))
+
+    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+
+    assertEquals(3L, base.checkpoint(pod.pid), "the base applied the lagging record and the one the writer holds")
+    assertEquals(emptyList(), rows.fetchAllByPod(pod.id!!), "the removal reached the rows")
+    assertEquals(listOf(3L), recordsOf(pod).map { it.sequence })
+    val restarted = start().store(pod)
+    assertEquals(emptyList(), restarted.recoveryFindings)
+    assertTrue(restarted.statementsNow().isEmpty())
+  }
+
+  @Test
+  fun `the restart base applies a context's removal as the writer holds it, without reading its quads back`() {
+    val pod = newPod()
+    val store = start().store(pod)
+    add(store, named(pod, "a", "A"))
+    // Once decided, the stored copy of the record names another context. A base that read it back
+    // would delete that context's rows and leave these.
+    var applied: ChangeRecord? = null
+    faults.afterHeadMove = { record ->
+      db.getCollection(SempodsCollections.JOURNAL).updateMany(
+        Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", record.sequence)),
+        Updates.set("context", "https://pods.test/elsewhere"),
+      )
+    }
+    faults.beforeCheckpoint = { applied = it }
+
+    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+
+    val record = assertNotNull(applied)
+    assertEquals(context(pod), (record.change as ChangeRecord.Change.ContextRemoved).context)
+    assertEquals(emptyList(), rows.fetchAllByPod(pod.id!!), "the rows of the removed context are gone")
+  }
+
+  @Test
   fun `a load that fails the head's hash keeps the records its restart base has not passed`() {
     val pod = newPod()
     val store = start().store(pod)
@@ -815,7 +858,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val change = ChangeRecord.Change.Data(context(pod), named(pod, "b", "B").toModel(), LinkedHashModel())
     val next = ChangeRecord(pod.pid, handedOver.sequence + 1, "replica-2-write", Instant.now(), handedOver.state.plus(change.added), change)
     assertTrue(journal.decide(next, handedOver) is PodJournal.Decision.Decided)
-    base.catchUp(pod.pid, next.sequence)
+    base.catchUp(next)
     assertEquals(listOf(next.sequence), recordsOf(pod).map { it.sequence }, "the handover record is deleted")
 
     val late = ChangeRecord(

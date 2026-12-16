@@ -85,9 +85,13 @@ internal class ChangeRecord(
       override fun toString(): String = "Data($context, +${added.size}, -${removed.size})"
     }
 
-    /** [context] is removed, with the quads it held, possibly none. */
+    /**
+     * [context] is removed, with the quads it held, possibly none. It keeps [removed] as a read-only
+     * view rather than a copy, because a context can hold more quads than a heap holds twice: the
+     * caller hands the model over and changes it no more.
+     */
     class ContextRemoved(val context: IRI, removed: Model) : Change {
-      val removed: Model = LinkedHashModel(removed).unmodifiable()
+      val removed: Model = removed.unmodifiable()
 
       override fun toString(): String = "ContextRemoved($context, -${removed.size})"
     }
