@@ -21,9 +21,12 @@ import org.sempods.pods.changes.PodChangeSet
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.store.spi.GraphChange
 import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
 import org.sempods.pods.journal.ChangeRecord
 import org.sempods.pods.journal.StateHash
 import org.sempods.pods.store.spi.CommitReceipt
+import java.net.URI
 import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -198,6 +201,68 @@ class PodChangeCaptureTest {
       assertTrue(rc.removed.contains(null, type, event, ctx))
       assertEquals(1, rc.after.size, "the otherCtx triple survives")
     }
+  }
+
+  @Test
+  fun `dropping a large context reports each resource's removal`() {
+    val subjects = 10_000
+    val perSubject = 10
+    val iris = (0 until subjects).map { Values.iri("https://example.org/bulk/$it") }
+    // Loaded as the restart base is: straight into the store, past the journal and the listeners.
+    rdfRepository.connection.use { conn ->
+      conn.begin()
+      iris.forEach { iri ->
+        conn.add(iri, type, event, ctx)
+        (1 until perSubject).forEach { i -> conn.add(iri, name, Values.literal("n$i"), ctx) }
+      }
+      conn.add(iris.first(), name, Values.literal("kept"), otherCtx)
+      conn.commit()
+    }
+
+    val started = System.nanoTime()
+    val receipt = repo.commitApplied(GraphChange.DropContext(ctx))
+    val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+    println("Dropping a context of ${subjects * perSubject} statements over $subjects resources took $elapsedMillis ms")
+
+    assertEquals(subjects * perSubject, receipt.removed.size)
+    val resources = recorder.last().resources
+    assertEquals(iris.map { URI(it.stringValue()) }.toSet(), resources.map { it.uri }.toSet())
+    resources.forEach { rc ->
+      assertEquals(perSubject, rc.removed.size, "${rc.uri} lost its statements in ctx alone")
+      assertTrue(rc.removed.all { it.subject.stringValue() == rc.uri.toString() && it.context == ctx })
+      assertTrue(rc.added.isEmpty())
+      assertEquals(setOf(ctx), rc.contexts)
+    }
+    val (kept, deleted) = resources.partition { it.uri == URI(iris.first().stringValue()) }
+    assertEquals(ChangeOperation.UPDATED, kept.single().operation, "its otherCtx statement survives")
+    assertEquals(1, kept.single().after.size)
+    assertTrue(deleted.all { it.operation == ChangeOperation.DELETED && it.after.isEmpty() })
+    // On a laptop: 5.4 s while each resource filtered the whole delta, 0.4 s grouped once. The bound
+    // leaves room for a slow CI machine and catches only a gross regression; the printed time is the
+    // measurement.
+    assertTrue(elapsedMillis < 10_000, "the drop took $elapsedMillis ms")
+  }
+
+  @Test
+  fun `with no listener registered, a write is applied and no change set is built`() {
+    val dispatcher = spyk(PodChangeDispatcher(emptySet()))
+    val silentRepo = InMemoryPodRepository(
+      podId = ObjectId().toPodId(),
+      podName = "test-pod",
+      rdfRepository = rdfRepository,
+      podChangeDispatcher = dispatcher,
+      journalWriter = mockk(),
+      onDiscard = {},
+    ).apply { loadedAt(0) }
+    val iri = Values.iri("https://example.org/e-silent")
+
+    assertTrue(silentRepo.commitApplied(GraphChange.Delta(ctx, added = listOf(statement(iri, type, event)), removed = emptyList())).changed)
+    assertTrue(silentRepo.commitApplied(GraphChange.DropContext(ctx)).changed)
+
+    rdfRepository.connection.use { conn ->
+      assertFalse(conn.hasStatement(iri, null, null, false))
+    }
+    verify(exactly = 0) { dispatcher.dispatch(any()) }
   }
 
   @Test

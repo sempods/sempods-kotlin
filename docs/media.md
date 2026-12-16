@@ -87,9 +87,10 @@ code:
 
 - The **upload-versus-sweep** race is logged, counted as `brokenMedia`, listed by reconcile under
   `rowsWithoutObject`, and healed by the next upload of the same content.
-- The **context-deleted-mid-upload** race is narrowed by
-  `PodContextWriteAuthorizer.requireContextStillRegisteredOrThrow`, which repeats the check where
-  the decision is taken and answers `409`. The residual gap is one statement wide.
+- The **context-deleted-mid-upload** race is closed. An upload or a context-copy checks the
+  context's registration and writes its assignment in the pod's write block, the one
+  `PodFacade.removeContext` runs in, so the assignment lands before the removal and goes with it,
+  or the request answers `409`. The bytes go in before the block.
 - **Checksums**: an upload is covered by construction — the identifier *is* the digest of the
   staged file — and nothing re-reads the bytes afterwards. That is the backup's and the store's job
   (`restic check --read-data`, an object store's own scrub).

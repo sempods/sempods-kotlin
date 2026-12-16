@@ -210,8 +210,9 @@ class PodMediaDao internal constructor(db: MongoDatabase, collectionName: String
    * The pods that still have at least one *assigned* media — the input to the sweep's check for rows
    * that outlived their pod without being marked.
    *
-   * `markPodUnreferenced` covers the rows that exist when `SempodsFacade.deletePod` runs, and an
-   * upload already in flight can commit one just after it. Such a row names contexts that no longer
+   * `markPodUnreferenced` covers the rows that exist when `SempodsFacade.deletePod` runs. An upload
+   * writes its row in the pod's write block, as the deletion runs, but a second writer of the pod
+   * can still commit one just after it. Such a row names contexts that no longer
    * exist, carries no `unreferencedSince`, and is therefore invisible to
    * [findUnreferencedBefore] for ever. Asking which pods hold assigned media is what lets the sweep
    * notice, and it is cheap: `podId` is the prefix of the unique index, and the answer is bounded by

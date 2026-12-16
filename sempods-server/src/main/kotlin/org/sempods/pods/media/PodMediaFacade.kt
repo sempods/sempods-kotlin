@@ -59,6 +59,8 @@ class PodMediaFacade @Inject constructor(
    * complain about, repaired by the next upload of the same content.
    *
    * @param source a readable file the caller owns; this method neither moves nor deletes it.
+   * @param assignIn runs the assignment's write, after the bytes are in. The endpoint passes the
+   *   pod's write block and its registry check, so the assignment cannot outlive its context.
    */
   internal fun store(
     podId: ObjectId,
@@ -67,6 +69,7 @@ class PodMediaFacade @Inject constructor(
     contentType: String,
     filename: String? = null,
     createdBy: String? = null,
+    assignIn: (assign: () -> PodMedia) -> PodMedia = { it() },
   ): PodMedia {
     val size = Files.size(source)
     require(size <= config.maxUploadBytes) {
@@ -117,7 +120,7 @@ class PodMediaFacade @Inject constructor(
 
     // One statement, so two concurrent uploads of the same bytes both end up assigned rather than
     // one of them hitting the unique index — see PodMediaDao.upsertAndAssign.
-    val stored = dao.upsertAndAssign(candidate, assignment)
+    val stored = assignIn { dao.upsertAndAssign(candidate, assignment) }
     logger.info { "Stored media ${ref.mediaId} (${stored.size} bytes, $contentType) in pod $podId" }
     return stored
   }
