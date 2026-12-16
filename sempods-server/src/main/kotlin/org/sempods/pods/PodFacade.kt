@@ -96,8 +96,7 @@ class PodFacade @Inject internal constructor(
   private fun requireWritableContext(pod: PodRef, context: IRI, adding: Boolean) {
     val podId = sempodsFacade.getPodId(pod.name) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
     val uri = context.stringValue()
-    val row = podContextsDao.fetchRow(podId, uri)
-    if (row?.removingSince != null) throw ContextRemovalInProgressException(URI(uri))
+    val row = requireNotBeingRemoved(podId, URI(uri))
     if (row != null || !adding) return
     throw ApiException(
       statusCode = 409,
@@ -105,6 +104,12 @@ class PodFacade @Inject internal constructor(
       errorMessage = "the context <$uri> is not registered",
     )
   }
+
+  /** [context]'s registry row of [podId], marked or not; fails with `409` while a removal holds it. */
+  private fun requireNotBeingRemoved(podId: ObjectId, context: URI): PodContextDbo? =
+    podContextsDao.fetchRow(podId, context.toString())?.also {
+      if (it.removingSince != null) throw ContextRemovalInProgressException(context)
+    }
 
   /** Commits [change] to [pod]'s store and moves the pod's `lastModifiedAt` when the store changed. */
   private fun commit(pod: PodRef, change: GraphChange): Boolean {
@@ -395,7 +400,7 @@ class PodFacade @Inject internal constructor(
       isPublic = public,
     ) ?: run {
       // The row there may be one a removal marked: the context is not there to be found.
-      if (podContextsDao.fetchRow(podId, contextUri.toString())?.removingSince != null) throw ContextRemovalInProgressException(contextUri)
+      requireNotBeingRemoved(podId, contextUri)
       null
     }
   }
@@ -594,7 +599,7 @@ class PodFacade @Inject internal constructor(
 
   companion object {
     /** The error code of a write that adds statements to a context the pod does not register. */
-    internal const val CONTEXT_NOT_REGISTERED = "pod.context.not-registered"
+    private const val CONTEXT_NOT_REGISTERED = "pod.context.not-registered"
 
     private val logger = KotlinLogging.logger {}
     private val values = SimpleValueFactory.getInstance()

@@ -93,14 +93,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   private class Crash : Error("simulated crash")
 
   /** A [PodFacade] whose removals stop after [stopAt]. */
-  private fun stoppingAfter(stopAt: ContextRemovalStep) = PodFacade(
-    sempodsFacade, podGraphStores, podDao, podContextsDao, podGrantsFacade, podMediaDao, sempodsUriBuilder, writeBlocks,
-    object : ContextRemovalFaults {
-      override fun after(step: ContextRemovalStep, context: URI) {
-        if (step == stopAt) throw Crash()
-      }
-    },
-  )
+  private fun stoppingAfter(stopAt: ContextRemovalStep) = intervening { step, _ -> if (step == stopAt) throw Crash() }
 
   /** A pod with one public context that holds a resource, a grant and a media assignment. */
   private inner class Seeded(val pod: PodDbo = sempodsTestFactory.newPod(createPublicContext = false)) {
@@ -182,13 +175,14 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     val seeded = Seeded()
     assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.STATEMENTS_REMOVED).removeContext(seeded.pod.name, seeded.context) }
     val orphan = ObjectId()
-    podContextsDao.create(orphan, "https://pod.test/gone/_system/contexts/notes", null, null, "test")
-    assertNotNull(podContextsDao.markRemoving(orphan, "https://pod.test/gone/_system/contexts/notes", Instant.now()))
+    val orphanContext = "https://pod.test/gone/_system/contexts/notes"
+    podContextsDao.create(orphan, orphanContext, null, null, "test")
+    assertNotNull(podContextsDao.markRemoving(orphan, orphanContext, Instant.now()))
 
     podFacade.resumeContextRemovals()
 
     seeded.assertRemoved()
-    assertNull(podContextsDao.fetchRow(orphan, "https://pod.test/gone/_system/contexts/notes"))
+    assertNull(podContextsDao.fetchRow(orphan, orphanContext))
   }
 
   @Test
@@ -254,6 +248,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     assertEquals(latest.sequence, journal.head(id)?.sequence)
   }
 
+  /** A [PodFacade] that runs [block] after each step of a removal. */
   private fun intervening(block: (ContextRemovalStep, URI) -> Unit) = PodFacade(
     sempodsFacade, podGraphStores, podDao, podContextsDao, podGrantsFacade, podMediaDao, sempodsUriBuilder, writeBlocks,
     object : ContextRemovalFaults {

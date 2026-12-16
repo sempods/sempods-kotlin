@@ -127,7 +127,6 @@ class PodContextLifecycleRoutes @Inject internal constructor(
   fun remove(pod: String, contextPath: String, caller: () -> SempodsCredentials): Response {
     val contextUri = contextUri(pod, contextPath)
     authorize(pod, contextUri, caller())
-    // A context whose removal stopped halfway is found here too, and this request finishes it.
     if (!podFacade.removeContext(podName = pod, context = contextUri)) throw ContextRegistryResponses.unknownContext()
     return Response.noContent().build()
   }
