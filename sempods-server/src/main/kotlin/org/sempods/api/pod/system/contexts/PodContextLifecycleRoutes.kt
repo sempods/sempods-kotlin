@@ -122,7 +122,8 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    * path that cannot be a context, then [caller], `403` without the authority, and `404` where no
    * such context is registered. A removal that stopped halfway counts as registered: this one
    * resumes it. One still running holds the pod's write block, and this request waits for it and
-   * then finds no context.
+   * then answers `404`, also where the context was created again meanwhile: it removes the row it
+   * found when it arrived.
    */
   fun remove(pod: String, contextPath: String, caller: () -> SempodsCredentials): Response {
     val contextUri = contextUri(pod, contextPath)
