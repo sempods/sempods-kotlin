@@ -18,7 +18,6 @@ import org.sempods.SempodsIntegrationTest
 import org.sempods.pods.InMemoryPodRepository
 import org.sempods.pods.PodId
 import org.sempods.pods.PodRepositoryCache
-import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
@@ -98,11 +97,11 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   /** What a server start builds: a cache that loads each pod from the restart base and the journal. */
-  private fun start() = PodRepositoryCache(sempodsFacade, rows, podDao, PodChangeDispatcher(emptySet()), journal, writer, base)
+  private fun start() = PodRepositoryCache(sempodsFacade, rows, podDao, journal, writer, base)
 
   /** The same, over [splitJournal]. */
   private fun startSplit() =
-    PodRepositoryCache(sempodsFacade, rows, podDao, PodChangeDispatcher(emptySet()), splitJournal, splitWriter, splitBase)
+    PodRepositoryCache(sempodsFacade, rows, podDao, splitJournal, splitWriter, splitBase)
 
   private fun PodRepositoryCache.store(pod: PodDbo) = assertNotNull(get(pod.name)) as InMemoryPodRepository
 

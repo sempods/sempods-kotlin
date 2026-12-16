@@ -2,7 +2,6 @@ package org.sempods.pods
 
 import com.google.inject.Inject
 import org.sempods.SempodsFacade
-import org.sempods.pods.changes.PodChangeDispatcher
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
@@ -28,7 +27,6 @@ class PodRepositoryCache @Inject internal constructor(
   private val sempodsFacade: SempodsFacade,
   private val rdfResourceBackupDao: RdfResourceBackupDao,
   private val podDao: PodDao,
-  private val podChangeDispatcher: PodChangeDispatcher,
   private val podJournal: PodJournal,
   private val journalWriter: JournalWriter,
   private val restartBase: RestartBase,
@@ -111,7 +109,6 @@ class PodRepositoryCache @Inject internal constructor(
       podId = podId.toPodId(),
       podName = pod,
       rdfRepository = repo,
-      podChangeDispatcher = podChangeDispatcher,
       journalWriter = journalWriter,
       onDiscard = { invalidate(pod, podId) },
       successor = { (get(pod) as? InMemoryPodRepository)?.takeIf { it.podId == podId.toPodId() } },

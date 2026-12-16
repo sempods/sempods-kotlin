@@ -272,13 +272,12 @@ class PodFacade @Inject internal constructor(
     removalFaults.after(ContextRemovalStep.LATE_GRANTS_REVOKED, context)
     podContextsDao.deleteMarked(rowId)
 
-    // TODO: the data side of this removal is evented via the change dispatch (stripped statements
-    //   arrive as `removed` with their graph), but the context lifecycle itself is not: the registry
-    //   delete above plus the grant/service-client revocations, and likewise
-    //   `createContext` / `setContextPublic` / `replaceContext`, emit no change event. When audit or a context-scoped
-    //   ChangeStream needs it, emit a `ContextChange` event from here — see the note on
-    //   `PodChangeSet`. Give it the row's id, so a consumer recognises the second, empty
-    //   `ContextRemoved` record a stop between the drop and its note leaves.
+    // TODO: the data side of this removal is a journal record (`ContextRemoved`, with the quads it
+    //   removes), but the context lifecycle itself is not: the registry delete above plus the
+    //   grant/service-client revocations, and likewise `createContext` / `setContextPublic` /
+    //   `replaceContext`, leave no record. When audit or a context-scoped ChangeStream reading the
+    //   journal (#533) needs it, record it from here. Give it the row's id, so a consumer recognises
+    //   the second, empty `ContextRemoved` record a stop between the drop and its note leaves.
   }
 
   /**
