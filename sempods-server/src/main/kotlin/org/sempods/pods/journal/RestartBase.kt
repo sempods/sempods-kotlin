@@ -49,25 +49,35 @@ internal class RestartBase @Inject constructor(
   }
 
   /**
-   * Applies the records of [pod] after the checkpoint up to [upTo], in order. It stops before a
-   * missing record or a record with a missing part: a checkpoint past it would hide the record's
-   * change from every later load.
+   * Applies the records of [decided]'s pod after the checkpoint up to [decided], in order. [decided]
+   * is the record the writer just decided, and the base applies it as the writer holds it: read back
+   * from the journal, a context's removal would hold every quad of the context a second time. The
+   * records below it, where the base lags, it reads from the journal.
+   *
+   * It stops before a missing record or a record with a missing part: a checkpoint past it would
+   * hide the record's change from every later load.
    */
-  fun catchUp(pod: PodId, upTo: Long) {
+  fun catchUp(decided: ChangeRecord) {
+    val pod = decided.pod
     var last = checkpoint(pod) ?: 0
-    if (last >= upTo) return
-    val read = journal.records(pod, after = last, upTo = upTo)
-    for (record in read.complete) {
-      if (record.sequence != last + 1) {
-        logger.error { "The restart base of pod $pod stops at $last: record ${last + 1} is missing below the head" }
+    if (last >= decided.sequence) return
+    if (last < decided.sequence - 1) {
+      val read = journal.records(pod, after = last, upTo = decided.sequence - 1)
+      for (record in read.complete) {
+        if (record.sequence != last + 1) break
+        apply(record)
+        last = record.sequence
+      }
+      read.incomplete?.takeIf { it.sequence == last + 1 }?.let {
+        logger.error { "The restart base of pod $pod stops at $last: record ${it.sequence} is incomplete, ${it.detail}" }
         return
       }
-      apply(record)
-      last = record.sequence
     }
-    read.incomplete?.let {
-      logger.error { "The restart base of pod $pod stops at $last: record ${it.sequence} is incomplete, ${it.detail}" }
+    if (last != decided.sequence - 1) {
+      logger.error { "The restart base of pod $pod stops at $last: record ${last + 1} is missing below the head" }
+      return
     }
+    apply(decided)
   }
 
   /**

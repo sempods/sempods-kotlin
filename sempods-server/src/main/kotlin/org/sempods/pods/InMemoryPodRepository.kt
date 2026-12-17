@@ -8,6 +8,7 @@ import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore.WholeConnection
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
+import org.eclipse.rdf4j.common.transaction.IsolationLevels
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
@@ -107,19 +108,48 @@ internal class InMemoryPodRepository(
   internal fun apply(record: ChangeRecord, live: Boolean): Unit = writeLock.withLock {
     if (record.sequence <= applied) return
     check(record.sequence == applied + 1) { "pod $podName applied $applied and cannot apply ${record.sequence}" }
-    val change = when (val c = record.change) {
-      is ChangeRecord.Change.Data -> GraphChange.Delta(c.context, c.added, c.removed)
-      is ChangeRecord.Change.ContextRemoved -> GraphChange.DropContext(c.context)
-      is ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> null
-    }
-    if (change != null) {
-      val receipt = super.commit(change)
-      // R2: the record is the net change against this store, so the store changes exactly so.
-      check(!live || (receipt.added == record.added && receipt.removed == record.removed)) {
-        "pod $podName applied record ${record.sequence} as $receipt, not as the record says"
+    when (val c = record.change) {
+      is ChangeRecord.Change.Data -> {
+        val receipt = super.commit(GraphChange.Delta(c.context, c.added, c.removed))
+        // R2: the record is the net change against this store, so the store changes exactly so.
+        check(!live || (receipt.added == record.added && receipt.removed == record.removed)) {
+          "pod $podName applied record ${record.sequence} as $receipt, not as the record says"
+        }
       }
+      is ChangeRecord.Change.ContextRemoved -> drop(record.sequence, c, live)
+      is ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> Unit
     }
     applied = record.sequence
+  }
+
+  /**
+   * Removes [change]'s context in one transaction. A [live] apply first checks, statement by
+   * statement, that the context holds exactly the quads the record removes (R2), and changes nothing
+   * where it does not. It counts what it reads rather than building a receipt: the record already
+   * holds every quad of the context, and a second model of them would double the memory a large
+   * removal takes.
+   */
+  private fun drop(sequence: Long, change: ChangeRecord.Change.ContextRemoved, live: Boolean) = withConnection { conn ->
+    conn.begin(IsolationLevels.SNAPSHOT)
+    try {
+      if (live) {
+        var held = 0
+        conn.getStatements(null, null, null, false, change.context).use { statements ->
+          statements.forEach { st ->
+            check(st in change.removed) { "pod $podName holds $st, which record $sequence does not remove" }
+            held++
+          }
+        }
+        check(held == change.removed.size) {
+          "pod $podName holds $held quads in ${change.context}, and record $sequence removes ${change.removed.size}"
+        }
+      }
+      conn.clear(change.context)
+      conn.commit()
+    } catch (e: Exception) {
+      if (conn.isActive) conn.rollback()
+      throw e
+    }
   }
 
   /** Marks the state loaded from the restart base as the one at [sequence]. */

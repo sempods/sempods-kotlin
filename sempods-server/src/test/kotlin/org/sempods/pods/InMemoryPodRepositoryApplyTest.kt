@@ -5,6 +5,7 @@ import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.Value
+import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.model.vocabulary.RDF
@@ -21,6 +22,7 @@ import org.sempods.pods.store.spi.GraphChange
 import io.mockk.mockk
 import java.time.Instant
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -134,6 +136,25 @@ class InMemoryPodRepositoryApplyTest {
   @Test
   fun `dropping a context that holds nothing changes nothing`() {
     assertFalse(repo.commitApplied(GraphChange.DropContext(Values.iri("https://pods.test/ctx/empty"))).changed)
+  }
+
+  @Test
+  fun `a removal whose record names other quads than the context holds fails and changes nothing`() {
+    val iri = Values.iri("https://example.org/e6")
+    val typed = statement(iri, type, event)
+    val named = statement(iri, name, Values.literal("held"))
+    repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed, named), removed = emptyList()))
+    val inContext = { st: Statement -> values.createStatement(st.subject, st.predicate, st.`object`, ctx) }
+
+    val fewer = LinkedHashModel(listOf(inContext(typed)))
+    val other = LinkedHashModel(listOf(inContext(typed), inContext(statement(iri, name, Values.literal("never held")))))
+    listOf(fewer, other).forEach { removed ->
+      val record = ChangeRecord(repo.podId, repo.applied + 1, "write-bad", Instant.now(), StateHash.EMPTY, ChangeRecord.Change.ContextRemoved(ctx, removed))
+
+      assertFailsWith<IllegalStateException> { repo.apply(record) }
+
+      assertEquals(setOf(typed, named), repo.statementsOf(iri, ctx).withoutContext(), "the context is as it was")
+    }
   }
 
   private var sequence = 0L

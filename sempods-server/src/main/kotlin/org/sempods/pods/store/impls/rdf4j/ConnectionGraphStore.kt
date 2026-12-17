@@ -216,7 +216,7 @@ abstract class ConnectionGraphStore private constructor(
     is GraphChange.DropContext -> {
       val removed = conn.statements(subject = null, predicate = null, arrayOf(change.context))
       conn.clear(change.context)
-      CommitReceipt(added = LinkedHashModel(), removed = removed)
+      CommitReceipt.taking(added = LinkedHashModel(), removed = removed)
     }
   }
 
@@ -271,7 +271,7 @@ abstract class ConnectionGraphStore private constructor(
   /** What of [change] the store does not hold yet, and what it holds to remove. */
   private fun RepositoryConnection.netOf(change: GraphChange.Delta): CommitReceipt {
     if (!isSparqlClient()) {
-      return CommitReceipt(
+      return CommitReceipt.taking(
         added = change.added.filterNotTo(LinkedHashModel()) { holds(it) },
         removed = change.removed.filterTo(LinkedHashModel()) { holds(it) },
       )
@@ -283,7 +283,7 @@ abstract class ConnectionGraphStore private constructor(
     // it holds goes out anyway where the change removes another literal of its subject and
     // predicate. The removal goes first, so the store ends with the value whatever it matched.
     val added = change.added.filterNotTo(LinkedHashModel()) { it in held && !removed.removesLiteralBeside(it) }
-    return CommitReceipt(added = added, removed = removed)
+    return CommitReceipt.taking(added = added, removed = removed)
   }
 
   private fun RepositoryConnection.holds(st: Statement): Boolean =

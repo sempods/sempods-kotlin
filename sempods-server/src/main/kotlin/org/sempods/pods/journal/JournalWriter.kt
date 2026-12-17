@@ -43,7 +43,8 @@ internal interface JournaledStore {
 
 /**
  * The pod's writer: it decides each commit of a [JournaledStore] in the pod's journal, then has the
- * store apply it and the restart base follow (`write-through.md` §"The commit").
+ * store apply it and the restart base follow (`write-through.md` §"The commit"). The record, the
+ * store's apply and the receipt share one model of the quads it changes.
  *
  * 1. The net change against the store, which holds the state at the head. A change that would
  *    leave a restart base row bigger than one document holds fails here.
@@ -52,8 +53,8 @@ internal interface JournaledStore {
  *    Where the decision ends without an answer, the store is dropped and loads again.
  * 3. The store applies the record. Where that fails, the store is dropped and the pod's next request
  *    loads it with the record.
- * 4. The restart base applies the records up to it. Where that fails, the base catches up with the
- *    next commit or the next load.
+ * 4. The restart base applies the records up to it, this one as the writer holds it. Where that
+ *    fails, the base catches up with the next commit or the next load.
  *
  * It runs in the pod's write block and under the store's own commit lock.
  */
@@ -110,11 +111,12 @@ internal class JournalWriter @Inject constructor(
       store.discard()
     }
     try {
-      restartBase.catchUp(pod, record.sequence)
+      restartBase.catchUp(record)
     } catch (e: Exception) {
       logger.warn(e) { "The restart base of $pod is behind record ${record.sequence}; it catches up later" }
     }
-    return CommitReceipt(added = added, removed = removed)
+    // The record's own models: a context's removal holds every quad of the context once.
+    return CommitReceipt.taking(added = added, removed = removed)
   }
 
   /**
