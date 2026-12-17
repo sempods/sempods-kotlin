@@ -8,6 +8,7 @@ import com.nimbusds.oauth2.sdk.ResponseType
 import com.nimbusds.oauth2.sdk.Scope
 import com.nimbusds.oauth2.sdk.client.ClientInformation
 import com.nimbusds.oauth2.sdk.client.ClientMetadata
+import com.nimbusds.oauth2.sdk.client.RegistrationError
 import com.nimbusds.oauth2.sdk.id.ClientID
 import com.nimbusds.oauth2.sdk.id.SoftwareID
 import com.nimbusds.oauth2.sdk.id.SoftwareVersion
@@ -41,8 +42,13 @@ import java.util.concurrent.ConcurrentHashMap
  * @param oauthErrorCode the `error` member of an RFC 6749 §5.2 error response, when the pod sent
  *   one. It is the only thing that separates a grant that is gone from a pod that is briefly
  *   unwell — see [isDeadGrant].
+ * @param httpStatus the status the pod answered with, when it answered at all.
  */
-class PodOAuthException(message: String, val oauthErrorCode: String? = null) : RuntimeException(message) {
+class PodOAuthException(
+  message: String,
+  val oauthErrorCode: String? = null,
+  val httpStatus: Int? = null,
+) : RuntimeException(message) {
 
   /**
    * Whether this says the grant itself is finished, rather than that the attempt failed.
@@ -52,6 +58,23 @@ class PodOAuthException(message: String, val oauthErrorCode: String? = null) : R
    * treating it as a dead grant asks the user to reconnect a pod that was never disconnected.
    */
   val isDeadGrant: Boolean get() = oauthErrorCode == OAuthErrorCode.INVALID_GRANT.code
+
+  /**
+   * Whether a registration endpoint turned this client down (RFC 7591 §3.2.2), rather than failing
+   * to answer. A pod may open DCR to some redirect URIs only and still accept the static `did:web`
+   * client. The status counts as well as the code: §3.2.2 answers a refusal with 400, and a 503
+   * carrying the same body is an outage, not a verdict.
+   */
+  val isRegistrationRefused: Boolean get() = httpStatus == 400 && oauthErrorCode in REGISTRATION_REFUSALS
+
+  private companion object {
+    private val REGISTRATION_REFUSALS = setOf(
+      RegistrationError.INVALID_REDIRECT_URI,
+      RegistrationError.INVALID_CLIENT_METADATA,
+      RegistrationError.INVALID_SOFTWARE_STATEMENT,
+      RegistrationError.UNAPPROVED_SOFTWARE_STATEMENT,
+    ).mapTo(mutableSetOf()) { it.code }
+  }
 }
 
 /** What a pod's OAuth endpoint answered: the status, and the body whatever the status was. */
@@ -345,6 +368,9 @@ class PodOAuthClient(
    * [clientName] with [redirectUri] is what decides which registration it dedups *to*
    * ([PodClientIdentity]). `software_id` and the `User-Agent` stay [CLIENT_NAME]: they say which
    * software is calling, not which of its identities.
+   *
+   * A pod that turns the registration down throws a [PodOAuthException] whose
+   * [PodOAuthException.isRegistrationRefused] is true.
    */
   suspend fun registerClient(
     metadata: PodOAuthMetadata,
@@ -565,6 +591,7 @@ class PodOAuthClient(
       message = "pod $op failed: HTTP ${response.status}" +
         (code?.let { " ($it${description?.let { d -> ": $d" }.orEmpty()})" } ?: ""),
       oauthErrorCode = code,
+      httpStatus = response.status,
     )
   }
 
