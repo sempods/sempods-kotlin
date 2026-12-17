@@ -341,41 +341,54 @@ internal class PodJournal internal constructor(
      * The documents of this record: one, or several where its quads exceed [maxPartBytes]. Each part
      * carries the record's fields and some of its N-Quads lines, the removed ones first, and names
      * its index and the number of parts.
+     *
+     * A part becomes its document as soon as it is full, and only the part being filled is held as
+     * a builder: a context's removal can hold more text than a heap holds twice. The number of
+     * parts is known at the end, and goes into every document then.
      */
     fun ChangeRecord.toParts(stagedBy: String, maxPartBytes: Int): List<Document> {
-      val chunks = mutableListOf(Chunk())
+      val parts = mutableListOf<Document>()
+      var chunk = Chunk()
+      fun seal() {
+        parts += document(parts.size, chunk, stagedBy)
+        chunk = Chunk()
+      }
       fun put(line: String, removed: Boolean) {
         if (line.isBlank()) return
         val bytes = line.toByteArray(Charsets.UTF_8).size + 1
         check(bytes <= maxPartBytes) {
           "a quad of $pod at $sequence is $bytes bytes, more than one record part holds ($maxPartBytes)"
         }
-        if (chunks.last().bytes + bytes > maxPartBytes) chunks += Chunk()
-        chunks.last().add(line, bytes, removed)
+        if (chunk.bytes + bytes > maxPartBytes) seal()
+        chunk.add(line, bytes, removed)
       }
       // Line by line into the parts: the whole of a context's removal as one string, and then as
       // lines, would hold its text three times over.
       writeNQuadLines(removed) { put(it, removed = true) }
       writeNQuadLines(added) { put(it, removed = false) }
-      return chunks.mapIndexed { index, chunk ->
-        Document()
-          .append(Fields.POD, pod.objectId())
-          .append(Fields.SEQUENCE, sequence)
-          .append(Fields.PART, index)
-          .append(Fields.PARTS, chunks.size)
-          .putNotNull(Fields.PREVIOUS, previous)
-          .append(Fields.WRITE_ID, writeId)
-          .append(Fields.STAGED_BY, stagedBy)
-          .putInstant(Fields.TIME, time)
-          .append(Fields.STATE, state.hex())
-          .append(Fields.KIND, kind())
-          .putNotNull(Fields.CONTEXT, context()?.stringValue())
-          .putNotNull(Fields.WRITER, (change as? ChangeRecord.Change.Handover)?.writer)
-          .putNotNull(Fields.ADDED, chunk.added.takeIf { it.isNotEmpty() }?.toString())
-          .putNotNull(Fields.REMOVED, chunk.removed.takeIf { it.isNotEmpty() }?.toString())
-          .putNotNull(Fields.MISSING_ROWS, (change as? ChangeRecord.Change.Start)?.missingRows?.takeIf { it > 0 })
-      }
+      seal()
+      parts.forEach { it[Fields.PARTS] = parts.size }
+      return parts
     }
+
+    /** Part [index] of this record, holding [chunk]'s lines; [Fields.PARTS] is set by [toParts]. */
+    fun ChangeRecord.document(index: Int, chunk: Chunk, stagedBy: String): Document =
+      Document()
+        .append(Fields.POD, pod.objectId())
+        .append(Fields.SEQUENCE, sequence)
+        .append(Fields.PART, index)
+        .append(Fields.PARTS, null)
+        .putNotNull(Fields.PREVIOUS, previous)
+        .append(Fields.WRITE_ID, writeId)
+        .append(Fields.STAGED_BY, stagedBy)
+        .putInstant(Fields.TIME, time)
+        .append(Fields.STATE, state.hex())
+        .append(Fields.KIND, kind())
+        .putNotNull(Fields.CONTEXT, context()?.stringValue())
+        .putNotNull(Fields.WRITER, (change as? ChangeRecord.Change.Handover)?.writer)
+        .putNotNull(Fields.ADDED, chunk.added.takeIf { it.isNotEmpty() }?.toString())
+        .putNotNull(Fields.REMOVED, chunk.removed.takeIf { it.isNotEmpty() }?.toString())
+        .putNotNull(Fields.MISSING_ROWS, (change as? ChangeRecord.Change.Start)?.missingRows?.takeIf { it > 0 })
 
     /** The N-Quads lines of one part, each ending in a newline, and their size. */
     class Chunk {

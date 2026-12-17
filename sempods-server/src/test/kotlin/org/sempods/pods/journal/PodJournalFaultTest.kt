@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import com.mongodb.WriteConcern
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Sorts
 import com.mongodb.client.model.Updates
 import org.eclipse.rdf4j.model.IRI
 import org.eclipse.rdf4j.model.Statement
@@ -631,6 +632,31 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertTrue(restarted.statementsNow().isEmpty())
     assertEquals(emptyList(), restarted.recoveryFindings)
     assertEquals(2L, splitBase.checkpoint(pod.pid))
+  }
+
+  @Test
+  fun `every part of a split removal names the same count, and the parts read back as the record`() {
+    val pod = newPod()
+    val store = startSplit().store(pod)
+    faults.beforeCheckpoint = { throw IllegalStateException("the base is down") }
+    val statements = (1..40).flatMap { named(pod, "m$it", "meeting $it\r\nin 東京 at ${it % 12} pm") }
+    add(store, statements)
+    val before = store.statementsNow()
+
+    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+
+    val parts = db.getCollection(SempodsCollections.JOURNAL)
+      .find(Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 2L)))
+      .sort(Sorts.ascending("part")).toList()
+    assertTrue(parts.size > 1, "the removal has several parts")
+    assertEquals((0 until parts.size).toList(), parts.map { it.getInteger("part") })
+    assertEquals(List(parts.size) { parts.size }, parts.map { it.getInteger("parts") }, "each part names how many there are")
+    val record = splitJournal.records(pod.pid, after = 1, upTo = 2).complete.single()
+    assertEquals(before, record.removed)
+    noFaults()
+    val restarted = startSplit().store(pod)
+    assertEquals(emptyList(), restarted.recoveryFindings, "the replayed removal meets the head's hash")
+    assertTrue(restarted.statementsNow().isEmpty())
   }
 
   @Test
