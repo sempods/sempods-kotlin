@@ -57,7 +57,7 @@ directly. This trade is the whole decision — taken deliberately, not by omissi
 ## It stays a client
 
 Even as the primary MCP layer, the service is structurally a **client** to each pod: its own client
-identity there — a DCR registration, or the static `did:web` client at a pod offering no DCR — and a
+identity there — a DCR registration, or the static `did:web` client at a pod that offers or grants no DCR — and a
 bearer per `(user, profile, pod)` (see
 [identity and keying](#identity-and-keying)); the pod runs its own grants, consent, and
 server-side enforcement. The service adds **no cross-pod identity, grant, or revocation
@@ -128,7 +128,8 @@ inside its own JSON-RPC stream (see
 1. The user enters a pod base URL. The service vets it ([SSRF](#security--pod-urls-and-ssrf)) and
    reads the pod's OAuth metadata, which has to describe that URL
    ([runtime](../../sempods-mcp/docs/runtime.md#pod-connections-and-token-renewal)). A registration
-   endpoint means DCR; RFC 9728 alone means the service's static `did:web:<mcp-host>` client.
+   endpoint means DCR; RFC 9728 alone, or a registration the pod refuses, means the service's static
+   `did:web:<mcp-host>` client.
 2. Authorization Code + PKCE at the pod's `authorize`, with `scope=offline_access` where the pod
    advertises it (see [what it buys](#what-it-buys--and-what-it-costs)).
 3. `state` is an opaque handle to a one-time, expiring server-side row

@@ -60,6 +60,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.mockserver.integration.ClientAndServer
 import org.mockserver.model.HttpRequest.request
+import org.mockserver.model.HttpResponse
 import org.mockserver.model.HttpResponse.response
 import org.mockserver.verify.VerificationTimes
 import java.util.UUID
@@ -788,6 +789,39 @@ class WebUiEndpointTest {
   }
 
   @Test
+  fun `a pod that refuses the registration is connected with the static did-web client`() = testApplication {
+    // A pod may open DCR to its own origins only, as Staffbase's does, and still accept `did:web`.
+    // Before, the refusal ended the connect as "could not reach pod".
+    val user = "https://id.test/e/web-user-dcr-refused"
+    val tokenIssuer = installWebUi()
+    ProfileDao(db!!).create(user, "cron-agent")
+    val refusal = response().withStatusCode(400)
+      .withBody("""{"error":"invalid_redirect_uri","error_description":"redirect_uri must be on the pod's origin"}""")
+    withSimulatedPod(registersAs = "unused", registrationAnswer = refusal) { _, podBase ->
+      val default = Url(connect(tokenIssuer, user, podBase))
+      assertEquals("did:web:mcp.test", default.parameters["client_id"], "$default")
+      assertEquals("$BASE/_system/ui/pods/callback", default.parameters["redirect_uri"], "$default")
+
+      val named = Url(connect(tokenIssuer, user, podBase, profile = "cron-agent"))
+      assertEquals("did:web:mcp.test:_system:ui:pods:callback:cron-agent", named.parameters["client_id"], "$named")
+    }
+  }
+
+  @Test
+  fun `a registration endpoint that fails without refusing still fails the connect`() = testApplication {
+    // The counter-case. A pod that is briefly unwell has not said no to DCR, and a connection that
+    // took the static client here would keep that identity once the pod recovered.
+    val user = "https://id.test/e/web-user-dcr-unavailable"
+    val tokenIssuer = installWebUi()
+    val outage = response().withStatusCode(503).withBody("""{"error":"temporarily_unavailable"}""")
+    withSimulatedPod(registersAs = "unused", registrationAnswer = outage) { _, podBase ->
+      val location = connect(tokenIssuer, user, podBase)
+      assertFalse("client_id" in location, "no authorize redirect after a failed registration: $location")
+      assertTrue("could+not+reach+pod" in location.replace("%20", "+"), location)
+    }
+  }
+
+  @Test
   fun `a connection made before the fork keeps the callback its registration is pinned to`() = testApplication {
     // A named profile connected while every profile shared one callback. Its registration lists
     // the address it was made with, so sending the profile's new one would be refused.
@@ -1262,6 +1296,8 @@ class WebUiEndpointTest {
     issuerPath: String = "",
     /** Whether the AS metadata promises `iss` in every authorization response (RFC 9207). */
     issAdvertised: Boolean = false,
+    /** What the pod answers a DCR with instead of registering [registersAs]. */
+    registrationAnswer: HttpResponse? = null,
     body: suspend (pod: ClientAndServer, podBase: String) -> Unit,
   ) {
     val pod = ClientAndServer.startClientAndServer(0)
@@ -1291,7 +1327,7 @@ class WebUiEndpointTest {
           },
         )
       pod.`when`(request().withMethod("POST").withPath("/p/_system/auth/register"))
-        .respond(response().withStatusCode(201).withBody("""{"client_id":"$registersAs"}"""))
+        .respond(registrationAnswer ?: response().withStatusCode(201).withBody("""{"client_id":"$registersAs"}"""))
       if (tokenSubject != null) {
         // Signed, because `verifyAccessTokenSubject` parses the token to read `sub` and a connect
         // whose subject it cannot read fails. This pod advertises no `jwks_uri`, so the signature

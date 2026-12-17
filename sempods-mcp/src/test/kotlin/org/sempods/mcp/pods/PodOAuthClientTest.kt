@@ -362,6 +362,27 @@ class PodOAuthClientTest {
   }
 
   @Test
+  fun `a registration the pod turns down is told apart from one it could not answer`() = runBlocking {
+    val metadata = client.discoverMetadata(base)
+    val register = request().withMethod("POST").withPath("/pod/_system/auth/register")
+    val cases = listOf(
+      Triple(400, """{"error":"invalid_redirect_uri"}""", true),
+      Triple(400, """{"error":"invalid_client_metadata","error_description":"no"}""", true),
+      Triple(400, """{"error":"invalid_request"}""", false),
+      Triple(503, """{"error":"temporarily_unavailable"}""", false),
+      Triple(502, "<html><body>Bad Gateway</body></html>", false),
+    )
+    for ((status, body, refused) in cases) {
+      server.clear(register)
+      server.`when`(register).respond(response().withStatusCode(status).withBody(body))
+      val failure = assertFailsWith<PodOAuthException> {
+        client.registerClient(metadata, "https://mcp.test/_system/ui/pods/callback", "0.2.0-test")
+      }
+      assertEquals(refused, failure.isRegistrationRefused, "HTTP $status $body")
+    }
+  }
+
+  @Test
   fun `AS metadata naming the issuer it was discovered for connects on that issuer`() = runBlocking {
     val metadata = client.discoverMetadata(base)
 
