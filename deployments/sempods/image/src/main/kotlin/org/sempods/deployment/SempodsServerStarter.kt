@@ -6,6 +6,7 @@ import com.google.inject.Guice
 import com.mongodb.client.MongoClient
 import org.sempods.commons.config.Env
 import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.StopAction
 import org.sempods.commons.lifecycle.StopStage
 import org.sempods.commons.logging.LoggingCtx
 import org.sempods.commons.logging.LoggingInitializer
@@ -58,7 +59,7 @@ object SempodsServerStarter {
         // closes: Jetty's own shutdown hook would run beside those, in no order.
         val lifecycle = injector.getInstance(ServiceLifecycle::class.java)
         server.stopAtShutdown = false
-        lifecycle.onStop(StopStage.REQUESTS, "jetty") { server.stop() }
+        lifecycle.onStop(StopStage.REQUESTS, "jetty", jettyStop(server))
         val mongoClient = injector.getInstance(MongoClient::class.java)
         lifecycle.onStop(StopStage.RESOURCES, "mongodb client") { mongoClient.close() }
         lifecycle.stopAtShutdown(SHUTDOWN_TIMEOUT)
@@ -83,6 +84,18 @@ object SempodsServerStarter {
    * client. Shorter than the 30 seconds Kubernetes waits by default before it kills the process.
    */
   private val SHUTDOWN_TIMEOUT: Duration = Duration.ofSeconds(25)
+
+  /** The most of [SHUTDOWN_TIMEOUT] Jetty may take, so the drain and the close keep the rest. */
+  internal val JETTY_STOP_TIMEOUT: Duration = Duration.ofSeconds(10)
+
+  /**
+   * Stops [server] within the time the lifecycle has left, and at most [JETTY_STOP_TIMEOUT]. Jetty's
+   * own stop timeout, 30 seconds from `JaxRsServerModule`, would outlast the whole stop.
+   */
+  internal fun jettyStop(server: Server) = StopAction { timeout ->
+    server.stopTimeout = minOf(timeout, JETTY_STOP_TIMEOUT).toMillis()
+    server.stop()
+  }
 
   /**
    * The local override file, if this process was started from a working copy.
