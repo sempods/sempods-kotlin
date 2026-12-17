@@ -42,8 +42,13 @@ import java.util.concurrent.ConcurrentHashMap
  * @param oauthErrorCode the `error` member of an RFC 6749 §5.2 error response, when the pod sent
  *   one. It is the only thing that separates a grant that is gone from a pod that is briefly
  *   unwell — see [isDeadGrant].
+ * @param httpStatus the status the pod answered with, when it answered at all.
  */
-class PodOAuthException(message: String, val oauthErrorCode: String? = null) : RuntimeException(message) {
+class PodOAuthException(
+  message: String,
+  val oauthErrorCode: String? = null,
+  val httpStatus: Int? = null,
+) : RuntimeException(message) {
 
   /**
    * Whether this says the grant itself is finished, rather than that the attempt failed.
@@ -57,9 +62,10 @@ class PodOAuthException(message: String, val oauthErrorCode: String? = null) : R
   /**
    * Whether a registration endpoint turned this client down (RFC 7591 §3.2.2), rather than failing
    * to answer. A pod may open DCR to some redirect URIs only and still accept the static `did:web`
-   * client.
+   * client. The status counts as well as the code: §3.2.2 answers a refusal with 400, and a 503
+   * carrying the same body is an outage, not a verdict.
    */
-  val isRegistrationRefused: Boolean get() = oauthErrorCode in REGISTRATION_REFUSALS
+  val isRegistrationRefused: Boolean get() = httpStatus == 400 && oauthErrorCode in REGISTRATION_REFUSALS
 
   private companion object {
     private val REGISTRATION_REFUSALS = setOf(
@@ -585,6 +591,7 @@ class PodOAuthClient(
       message = "pod $op failed: HTTP ${response.status}" +
         (code?.let { " ($it${description?.let { d -> ": $d" }.orEmpty()})" } ?: ""),
       oauthErrorCode = code,
+      httpStatus = response.status,
     )
   }
 

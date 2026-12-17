@@ -369,6 +369,8 @@ class PodOAuthClientTest {
       Triple(400, """{"error":"invalid_redirect_uri"}""", true),
       Triple(400, """{"error":"invalid_client_metadata","error_description":"no"}""", true),
       Triple(400, """{"error":"invalid_request"}""", false),
+      // The same refusal code, from a pod that is down: an outage, not a verdict on this client.
+      Triple(503, """{"error":"invalid_redirect_uri"}""", false),
       Triple(503, """{"error":"temporarily_unavailable"}""", false),
       Triple(502, "<html><body>Bad Gateway</body></html>", false),
     )

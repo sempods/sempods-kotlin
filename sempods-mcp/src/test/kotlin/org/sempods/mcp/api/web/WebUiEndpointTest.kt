@@ -813,7 +813,8 @@ class WebUiEndpointTest {
     // took the static client here would keep that identity once the pod recovered.
     val user = "https://id.test/e/web-user-dcr-unavailable"
     val tokenIssuer = installWebUi()
-    val outage = response().withStatusCode(503).withBody("""{"error":"temporarily_unavailable"}""")
+    // The body a refusal would carry, so only the status tells the two apart.
+    val outage = response().withStatusCode(503).withBody("""{"error":"invalid_redirect_uri"}""")
     withSimulatedPod(registersAs = "unused", registrationAnswer = outage) { _, podBase ->
       val location = connect(tokenIssuer, user, podBase)
       assertFalse("client_id" in location, "no authorize redirect after a failed registration: $location")
