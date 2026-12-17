@@ -18,10 +18,13 @@ dependencies {
   api(libs.ktorUtils)
   api(libs.kotlinxCoroutines)
 
-  // No logging: nothing in this module logs.
+  // `BackgroundScope` logs a task's failure, as the thread-based seam in `sempods-commons` does.
+  implementation(libs.bundles.logging)
 
   testImplementation(libs.ktorServerTestHost)
   testImplementation(libs.ktorClientCio)
   testImplementation(libs.kotlinxCoroutinesTest)
+  // `BackgroundScopeTest` reads the task label from the MDC.
+  testImplementation(libs.slf4jApi)
   testImplementation(libs.bundles.test)
 }

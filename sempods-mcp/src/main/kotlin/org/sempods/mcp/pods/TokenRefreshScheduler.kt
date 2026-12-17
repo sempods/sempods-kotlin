@@ -7,14 +7,10 @@ import org.sempods.mcp.persist.PodKey
 import org.sempods.mcp.persist.PodTokens
 import org.sempods.mcp.persist.TokenVaultDao
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.sempods.commons.ktor.lifecycle.BackgroundScope
+import java.time.Duration
 import java.util.Date
 
 /** The tick, and the floor under it. A top-level function so the budget below can default off it. */
@@ -54,10 +50,8 @@ private fun tickIntervalMs(config: SempodsMcpConfig) =
  * [LeaseDao.tryAcquire] doubles as the renewal, and a dying leader's lease simply expires
  * (≤ [leaseTtlMs]) before another replica takes over.
  */
-// TODO: the sweep runs outside any request, so its pod calls carry no `traceparent` — one failed
-//  refresh cannot be followed into the pod's log. Binding a fresh trace per sweep iteration
-//  (`TraceContextHolder.with(TraceContext.random())`, or the coroutine element from
-//  `commons-ktor`) would close that; see `docs/request-tracing.md` §Scope.
+// Each tick runs as a task of the [BackgroundScope] it is started in, under a trace of its own, so a
+// failed refresh can be followed into the pod's log.
 class TokenRefreshScheduler(
   private val config: SempodsMcpConfig,
   private val tokenVaultDao: TokenVaultDao,
@@ -71,28 +65,28 @@ class TokenRefreshScheduler(
   private val tierBudgetMs: Long = tickIntervalMs(config) / 2,
 ) {
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var job: Job? = null
   private val intervalMs = tickIntervalMs(config)
 
-  fun start() {
+  /** Starts the loop in [scope]; it ends with the scope, or at [stop]. */
+  fun start(scope: BackgroundScope) {
     if (job != null) return
     // Outlive one missed tick so leadership does not flap, but expire fast enough that a dead
     // leader's replacement steps in well inside the refresh window.
     val leaseTtlMs = (2 * intervalMs).coerceAtLeast(90_000)
-    job = scope.launch {
-      logger.info {
-        "Pod token refresh loop started (window=${config.podTokenRefreshWindowSeconds}s, " +
-          "warmIdle=${config.podTokenWarmIdleSeconds}s, preserve=${config.podTokenFamilyPreserveSeconds}s, " +
-          "interval=${intervalMs}ms, instance=${instanceId.value})"
-      }
-      while (isActive) {
-        if (leaseDao.tryAcquire(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value, leaseTtlMs)) {
-          runCatching { refreshDueTokens() }.onFailure { logger.warn(it) { "refresh sweep failed" } }
-        } else {
-          logger.debug { "refresh-sweep lease held by another replica — skipping this tick" }
+    logger.info {
+      "Pod token refresh loop started (window=${config.podTokenRefreshWindowSeconds}s, " +
+        "warmIdle=${config.podTokenWarmIdleSeconds}s, preserve=${config.podTokenFamilyPreserveSeconds}s, " +
+        "interval=${intervalMs}ms, instance=${instanceId.value})"
+    }
+    job = scope.launchEvery(TASK, period = Duration.ofMillis(intervalMs), initialDelay = Duration.ZERO) {
+      if (leaseDao.tryAcquire(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value, leaseTtlMs)) {
+        runCatching { refreshDueTokens() }.onFailure {
+          if (it is CancellationException) throw it
+          logger.warn(it) { "refresh sweep failed" }
         }
-        delay(intervalMs)
+      } else {
+        logger.debug { "refresh-sweep lease held by another replica — skipping this tick" }
       }
     }
   }
@@ -214,6 +208,9 @@ class TokenRefreshScheduler(
 
   companion object {
     private val logger = KotlinLogging.logger {}
+
+    /** The task's name, and the label of its log lines. */
+    const val TASK = "pod-token-refresh"
 
     /**
      * How many rows one tier reads per tick. Matched to what the time budget could spend anyway at

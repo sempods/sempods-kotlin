@@ -3,12 +3,16 @@ package org.sempods.deployment
 import org.sempods.contexts.ContextManagementModule
 import org.sempods.pods.management.PodManagementModule
 import com.google.inject.Guice
+import com.mongodb.client.MongoClient
 import org.sempods.commons.config.Env
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.StopStage
 import org.sempods.commons.logging.LoggingCtx
 import org.sempods.commons.logging.LoggingInitializer
 import org.sempods.SempodsModule
 import org.eclipse.jetty.server.Server
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.time.Duration
 import kotlin.system.exitProcess
 
 /**
@@ -29,7 +33,7 @@ object SempodsServerStarter {
 
     LoggingInitializer.initialize()
 
-    val server = LoggingCtx.withLabels("phase" to "initialize") {
+    val (server, lifecycle) = LoggingCtx.withLabels("phase" to "initialize") {
       logger.info { "Starting sempods pod server" }
 
       logger.info { "Initialize Guice..." }
@@ -48,7 +52,17 @@ object SempodsServerStarter {
         logger.info { "Initialized Guice" }
         // Inside the same exit: providing the `Server` builds the endpoints and the DAOs behind
         // them, and a DAO whose index the stored data refuses fails here.
-        injector.getInstance(Server::class.java)
+        val server = injector.getInstance(Server::class.java)
+
+        // The lifecycle stops Jetty, before the background work drains and the MongoDB client
+        // closes: Jetty's own shutdown hook would run beside those, in no order.
+        val lifecycle = injector.getInstance(ServiceLifecycle::class.java)
+        server.stopAtShutdown = false
+        lifecycle.onStop(StopStage.REQUESTS, "jetty") { server.stop() }
+        val mongoClient = injector.getInstance(MongoClient::class.java)
+        lifecycle.onStop(StopStage.RESOURCES, "mongodb client") { mongoClient.close() }
+        lifecycle.stopAtShutdown(SHUTDOWN_TIMEOUT)
+        server to lifecycle
       } catch (e: Throwable) {
         // Exit rather than let the exception escape `main` — see `BackendStarter` for the failure
         // this prevents: a non-daemon thread keeping the JVM alive after a failed start, so the
@@ -58,16 +72,17 @@ object SempodsServerStarter {
       }
     }
 
-    // TODO: lifecycle management
-    try {
-      logger.info { "Starting Jetty Server..." }
-      server.join()
-    } finally {
-      logger.info { "Stopping Jetty server..." }
-      server.destroy()
-      logger.info { "Jetty Server stopped" }
-    }
+    logger.info { "Started; stops within $SHUTDOWN_TIMEOUT once the JVM is asked to exit" }
+    server.join()
+    // Jetty ended. Through the lifecycle, this does nothing; otherwise it stops the rest.
+    lifecycle.stop(SHUTDOWN_TIMEOUT)
   }
+
+  /**
+   * How long a stop may take in all: Jetty's stop, the background work's drain, closing the MongoDB
+   * client. Shorter than the 30 seconds Kubernetes waits by default before it kills the process.
+   */
+  private val SHUTDOWN_TIMEOUT: Duration = Duration.ofSeconds(25)
 
   /**
    * The local override file, if this process was started from a working copy.

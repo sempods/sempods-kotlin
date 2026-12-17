@@ -35,6 +35,8 @@ dependencies {
   // `AttributeKey` and the URL builders, the coroutine context the handlers suspend in, and the
   // buffers a streamed response body is read from.
   implementation(libs.ktorUtils)
+  // `ApplicationStopped`, on which the service's lifecycle stops.
+  implementation(libs.ktorEvents)
   implementation(libs.kotlinxCoroutines)
   implementation(libs.kotlinxIoCore)
   implementation(libs.ktorServerNetty)

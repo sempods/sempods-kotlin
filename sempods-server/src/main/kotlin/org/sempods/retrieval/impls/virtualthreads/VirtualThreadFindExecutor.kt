@@ -1,16 +1,16 @@
 package org.sempods.retrieval.impls.virtualthreads
 
+import org.sempods.commons.lifecycle.BackgroundWork
 import org.sempods.retrieval.spi.FindExecutor
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 
 /**
- * [FindExecutor] on a virtual thread per task. It holds no idle threads, so one instance lives as
- * long as the server and needs no shutdown.
+ * [FindExecutor] on [work]'s executor named `find`: with the default `VirtualThreadBackgroundWork`,
+ * a virtual thread per task, drained when the server stops.
  */
-class VirtualThreadFindExecutor : FindExecutor {
+class VirtualThreadFindExecutor(work: BackgroundWork) : FindExecutor {
 
-  private val executor: ExecutorService = Executors.newVirtualThreadPerTaskExecutor()
+  private val executor: Executor = work.executor("find")
 
   override fun execute(task: Runnable) = executor.execute(task)
 }

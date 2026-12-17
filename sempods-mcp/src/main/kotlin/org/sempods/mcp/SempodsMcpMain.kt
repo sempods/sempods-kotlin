@@ -3,7 +3,12 @@ package org.sempods.mcp
 import org.sempods.mcp.oauth.IdentityProvider
 import com.google.inject.Guice
 import com.google.inject.Injector
+import com.mongodb.client.MongoClient
+import org.sempods.commons.ktor.lifecycle.BackgroundScope
 import org.sempods.commons.ktor.trace.installTraceContext
+import org.sempods.commons.lifecycle.BackgroundWork
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.StopStage
 import org.sempods.commons.logging.LoggingInitializer
 import org.sempods.mcp.api.mcp.ReadTools
 import org.sempods.mcp.api.mcp.UserRateLimiter
@@ -31,6 +36,7 @@ import org.sempods.mcp.pods.PodOAuthClient
 import org.sempods.mcp.pods.PodUrlPolicy
 import org.sempods.mcp.pods.TokenRefreshScheduler
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
@@ -42,6 +48,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.github.oshai.kotlinlogging.KotlinLogging
 import tools.jackson.databind.ObjectMapper
+import java.time.Duration
 
 /**
  * Hosted MCP — a standalone service that fronts many pods over one MCP connection, treating
@@ -80,10 +87,21 @@ fun startSempodsMcp(config: SempodsMcpConfig) {
   logger.info { "service base URL: ${config.mcpBaseUrl}" }
   logger.info { "trusted auth issuers: ${config.authIssuers.ifEmpty { listOf("none") }.joinToString()}" }
 
-  // Start the headless pod-token refresh loop: keeps connected pods reachable.
-  injector.getInstance(TokenRefreshScheduler::class.java).start()
+  // What a stop ends after Ktor stopped taking requests: the background work, then the MongoDB
+  // client. Ktor's own shutdown hook stops the engine and raises `ApplicationStopped`.
+  val lifecycle = injector.getInstance(ServiceLifecycle::class.java)
+  val mongoClient = injector.getInstance(MongoClient::class.java)
+  lifecycle.onStop(StopStage.RESOURCES, "mongodb client") { mongoClient.close() }
+
+  // Start the headless pod-token refresh loop: keeps connected pods reachable. Stopped before the
+  // scope ends, so it hands its lease over at once.
+  val tokenRefresh = injector.getInstance(TokenRefreshScheduler::class.java)
+  val work = injector.getInstance(BackgroundWork::class.java)
+  tokenRefresh.start(BackgroundScope(TokenRefreshScheduler.TASK, work, lifecycle))
+  lifecycle.onStop(StopStage.WORK, "pod token refresh") { tokenRefresh.stop() }
 
   embeddedServer(Netty, port = config.port) {
+    monitor.subscribe(ApplicationStopped) { lifecycle.stop(SHUTDOWN_TIMEOUT) }
     // Before `CallLogging`, so its request line already carries the trace id in the MDC.
     installTraceContext()
     install(CallLogging)
@@ -95,6 +113,9 @@ fun startSempodsMcp(config: SempodsMcpConfig) {
     wireEndpoints(injector)
   }.start(wait = true)
 }
+
+/** How long the background work and the MongoDB client may take to stop, after Ktor's own stop. */
+private val SHUTDOWN_TIMEOUT: Duration = Duration.ofSeconds(15)
 
 private fun Application.healthRoutes() {
   routing {

@@ -13,6 +13,8 @@ dependencies {
   implementation(project(":sempods-server"))
   implementation(libs.guice)
   implementation(libs.bundles.logging)
+  // The starter closes the MongoDB client as the last step of a stop.
+  implementation(libs.mongodb)
   // The logback binding, `runtimeOnly` because no source here names it. This artifact owns a
   // `main`, so it is the one that gets to choose a binding — and its `logback.xml` is the
   // configuration that ships with that choice.
