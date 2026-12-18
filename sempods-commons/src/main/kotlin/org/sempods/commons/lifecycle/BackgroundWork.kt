@@ -18,7 +18,9 @@ import java.util.concurrent.Executor
  *   A periodic task runs again after a failure.
  * - **An end.** When the service stops ([ServiceLifecycle], in [StopStage.WORK]), nothing scheduled
  *   starts any more, and what runs may finish within the time left before it is interrupted. An
- *   executor takes tasks until the drain is over, so a coroutine built on it can still finish.
+ *   executor takes tasks until the scheduled runs have ended, so a run can still fan out while it
+ *   ends. A coroutine scope built on an executor has to end before that, as `BackgroundScope` in
+ *   `sempods-commons-ktor` does.
  *
  * A task is a [Runnable], so Java calls it as Kotlin does.
  */
@@ -38,7 +40,7 @@ interface BackgroundWork {
 
   /**
    * An executor whose tasks run under the trace bound where they were submitted, and are named
-   * [name]. A task given after the drain is refused with a
+   * [name]. A task given once the drain has reached the executors is refused with a
    * [java.util.concurrent.RejectedExecutionException].
    */
   fun executor(name: String): Executor

@@ -113,6 +113,30 @@ class VirtualThreadBackgroundWorkTest {
   }
 
   @Test
+  fun `a run that ends during the stop can still fan out`() {
+    val started = CountDownLatch(1)
+    val stopping = CountDownLatch(1)
+    val fannedOut = CompletableFuture<String>()
+    val executor = work.executor("fan-out")
+    work.schedule("ending", Duration.ZERO) {
+      started.countDown()
+      stopping.await()
+      val part = CompletableFuture<String>()
+      executor.execute { part.complete("part") }
+      fannedOut.complete(part.get(5, TimeUnit.SECONDS))
+    }
+    assertTrue(started.await(5, TimeUnit.SECONDS))
+
+    val stop = Thread.ofVirtual().start { lifecycle.stop(Duration.ofSeconds(5)) }
+    Thread.sleep(100)
+    stopping.countDown()
+    stop.join()
+
+    assertEquals("part", fannedOut.getNow(null), "the executor served the run until it had ended")
+    assertFailsWith<RejectedExecutionException> { executor.execute {} }
+  }
+
+  @Test
   fun `stopping interrupts a run that outlasts the timeout, and starts nothing scheduled`() {
     val started = CountDownLatch(1)
     val interrupted = CountDownLatch(1)

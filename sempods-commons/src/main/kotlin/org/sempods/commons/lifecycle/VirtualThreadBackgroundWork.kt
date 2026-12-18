@@ -6,8 +6,9 @@ import org.sempods.commons.logging.LoggingCtx
 import org.sempods.commons.trace.TraceContext
 import org.sempods.commons.trace.TraceContextHolder
 import java.time.Duration
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -15,8 +16,11 @@ import java.util.concurrent.TimeUnit
 
 /**
  * [BackgroundWork] on a virtual thread per run. One platform thread keeps the time and starts each
- * run when it is due; it holds no idle threads otherwise. It registers its drain with [lifecycle],
- * in [StopStage.WORK].
+ * run when it is due; it holds no idle threads otherwise. Each name has a thread-per-task executor
+ * of its own, so a thread carries its task's name and the drain can say which tasks it interrupted.
+ *
+ * It registers its drain with [lifecycle], in [StopStage.WORK]. The drain stops the scheduled runs
+ * before the executors, so a scheduled run can still fan out while it ends.
  */
 class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork {
 
@@ -24,25 +28,20 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
     removeOnCancelPolicy = true
   }
 
-  /** The runs under way, scheduled or submitted to an executor. */
-  private val running: MutableSet<Thread> = ConcurrentHashMap.newKeySet()
+  private val runs = Pools()
 
-  private val lock = Any()
+  private val executors = Pools()
 
   /** Whether a scheduled run may still start. */
   @Volatile
   private var accepting = true
-
-  /** Whether the drain is over, after which an executor takes no task either. */
-  @Volatile
-  private var drained = false
 
   init {
     lifecycle.onStop(StopStage.WORK, "background work") { drain(it) }
   }
 
   override fun schedule(name: String, delay: Duration, task: Runnable): ScheduledTask {
-    val future = timed(name, delay) { start(name, TraceContext.random(), scheduled = true, task) }
+    val future = timed(name, delay) { startScheduled(name, task) }
     return ScheduledTask { future.cancel(false) }
   }
 
@@ -50,7 +49,9 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
     Periodic(name, period, task).also { it.next(initialDelay) }
 
   override fun executor(name: String): Executor = Executor { task ->
-    start(name, TraceContextHolder.get() ?: TraceContext.random(), scheduled = false, task)
+    val pool = executors[name] ?: throw RejectedExecutionException("The service is stopping; '$name' is not run")
+    val trace = TraceContextHolder.get() ?: TraceContext.random()
+    pool.execute { run(name, trace, task) }
   }
 
   private inner class Periodic(val name: String, val period: Duration, val task: Runnable) : ScheduledTask {
@@ -64,7 +65,7 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
     fun next(delay: Duration) {
       if (cancelled) return
       pending = try {
-        timed(name, delay) { start(name, TraceContext.random(), scheduled = true, task) { next(period) } }
+        timed(name, delay) { startScheduled(name, task) { next(period) } }
       } catch (_: IllegalStateException) {
         null // the service stops; no further run
       }
@@ -86,23 +87,23 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
   }
 
   /**
-   * Starts [task] on a virtual thread of its own, under [trace], and calls [after] once it ended. A
-   * [scheduled] run is dropped once the drain began; an executor's task is refused once it is over.
+   * Starts a scheduled run of [task] under a trace of its own, and calls [after] once it ended. A run
+   * that comes due once the drain began is dropped.
    */
-  private fun start(name: String, trace: TraceContext, scheduled: Boolean, task: Runnable, after: () -> Unit = {}) {
-    val thread = Thread.ofVirtual().name(name).unstarted {
-      try {
-        run(name, trace, task)
-      } finally {
-        running.remove(Thread.currentThread())
-        after()
+  private fun startScheduled(name: String, task: Runnable, after: () -> Unit = {}) {
+    if (!accepting) return
+    val pool = runs[name] ?: return
+    val trace = TraceContext.random()
+    try {
+      pool.execute {
+        try {
+          run(name, trace, task)
+        } finally {
+          after()
+        }
       }
-    }
-    synchronized(lock) {
-      if (scheduled && !accepting) return
-      if (drained) throw RejectedExecutionException("The service has stopped; '$name' is not run")
-      running += thread
-      thread.start()
+    } catch (_: RejectedExecutionException) {
+      // the drain began between the check and the start
     }
   }
 
@@ -123,24 +124,43 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
   }
 
   /**
-   * Starts nothing scheduled any more, waits up to [timeout] for the runs under way, and interrupts
-   * those still running then.
+   * Starts nothing scheduled any more and waits up to [timeout]: first for the scheduled runs, while
+   * the executors still take their fan-out, then for the executors. What still runs then is
+   * interrupted.
    */
   private fun drain(timeout: Duration) {
     val deadline = System.nanoTime() + timeout.toNanos()
-    synchronized(lock) { accepting = false }
+    accepting = false
     timer.shutdownNow()
-    while (true) {
-      val thread = running.firstOrNull() ?: break
-      val left = deadline - System.nanoTime()
-      if (left <= 0) break
-      thread.join(Duration.ofNanos(left))
-    }
-    synchronized(lock) { drained = true }
-    val unfinished = running.toList()
+    val unfinished = awaitUntil(deadline, runs.shutdown()) + awaitUntil(deadline, executors.shutdown())
     if (unfinished.isNotEmpty()) {
-      logger.warn { "Interrupting ${unfinished.size} background task(s) still running: ${unfinished.joinToString { it.name }}" }
-      unfinished.forEach { it.interrupt() }
+      logger.warn { "Interrupting background task(s) still running: ${unfinished.joinToString { it.first }}" }
+      unfinished.forEach { (_, pool) -> pool.shutdownNow() }
+    }
+  }
+
+  /** The pools of [pools] that have not terminated by [deadline]. */
+  private fun awaitUntil(deadline: Long, pools: Map<String, ExecutorService>): List<Pair<String, ExecutorService>> =
+    pools.filter { (_, pool) -> !pool.awaitTermination(maxOf(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS) }.toList()
+
+  /** A thread-per-task executor per name, until [shutdown]. */
+  private class Pools {
+
+    private val pools = LinkedHashMap<String, ExecutorService>()
+
+    private var shut = false
+
+    /** The pool for [name], or null once [shutdown] was called. */
+    @Synchronized
+    operator fun get(name: String): ExecutorService? =
+      if (shut) null else pools.getOrPut(name) { Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name).factory()) }
+
+    /** Shuts every pool down, so it takes no further task, and answers them by name. */
+    @Synchronized
+    fun shutdown(): Map<String, ExecutorService> {
+      shut = true
+      pools.values.forEach { it.shutdown() }
+      return pools.toMap()
     }
   }
 
