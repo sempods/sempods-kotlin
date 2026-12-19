@@ -93,10 +93,10 @@ write block, so a write either commits before the mark or meets it, and a second
 context waits until the first is done. It removes the row it found when it arrived, marked by its id,
 so it then answers `404`, and a context created again under the IRI while it waited stays. While the mark stands, the context reads as gone, and a
 creation under its IRI or any write to its statements answers `409`. A removal that stops halfway is
-finished by the next `DELETE` of the context, or at the next start (`ContextRemovalResumption`),
-which resumes each marked row by its id: a context created again under the IRI since is a new row and
-stays. Where a removal fails again, or the scan itself fails, the start scans again after 10 seconds,
-a minute and ten minutes. For example, a crash after the grants are revoked leaves the statements and the marked row;
+finished by the next `DELETE` of the context, or at the next start (`ContextRemovalResumption`, a
+task of the server's `AsyncWork`), which resumes each marked row by its id: a context created
+again under the IRI since is a new row and stays. Where a removal fails again, or the scan itself
+fails, the task is scheduled again after 10 seconds, a minute and ten minutes. For example, a crash after the grants are revoked leaves the statements and the marked row;
 the next start drops the statements and deletes the row.
 
 Once the drop is decided, the row notes it (`statementsRemovedAt`), and a resumed removal skips the

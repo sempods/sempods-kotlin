@@ -10,11 +10,13 @@ import org.bson.Document
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
+import java.time.Duration
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.sempods.mcp.SempodsMcpCollections
@@ -91,10 +93,22 @@ class LeaseDaoTest {
   fun `release frees the lease for the next holder, but only for the actual holder`() {
     val lease = newLease()
     assertTrue(dao.tryAcquire(lease, "a", 60_000))
-    dao.release(lease, "b") // not the holder — must be a no-op
+    dao.release(lease, "b", Duration.ofSeconds(5)) // not the holder — must be a no-op
     assertFalse(dao.tryAcquire(lease, "b", 60_000))
-    dao.release(lease, "a")
+    dao.release(lease, "a", Duration.ofSeconds(5))
     assertTrue(dao.tryAcquire(lease, "b", 60_000))
+  }
+
+  @Test
+  fun `a release gives up within its timeout when no server answers`() {
+    MongoClients.create("mongodb://127.0.0.1:1").use { unreachable ->
+      val started = System.nanoTime()
+
+      assertFails { LeaseDao(unreachable.getDatabase(dbName)).release(newLease(), "a", Duration.ofMillis(300)) }
+
+      val took = Duration.ofNanos(System.nanoTime() - started)
+      assertTrue(took < Duration.ofSeconds(5), "gave up after $took, not after the driver's 30 s server selection")
+    }
   }
 
   @Test

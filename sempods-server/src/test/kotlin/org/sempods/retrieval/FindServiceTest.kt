@@ -12,12 +12,14 @@ import org.eclipse.rdf4j.model.util.Models
 import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.junit.jupiter.api.Test
-import org.sempods.retrieval.impls.virtualthreads.VirtualThreadFindExecutor
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.retrieval.spi.FindExecutor
 import java.util.concurrent.Executors
 import java.net.URI
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -30,7 +32,7 @@ import kotlin.test.assertTrue
 class FindServiceTest {
 
   private val vf = SimpleValueFactory.getInstance()
-  private val executor = VirtualThreadFindExecutor()
+  private val executor = FindExecutor(VirtualThreadAsyncWork(ServiceLifecycle()).executor("find")::execute)
   private val name = vf.createIRI("https://schema.org/name")
   private val findResult = vf.createIRI("https://schema.sempods.org/findResult")
   private val text = vf.createIRI("https://schema.org/text")
@@ -113,7 +115,7 @@ class FindServiceTest {
     model.subjects().filterIsInstance<IRI>().map { it.stringValue() }.toSet()
 
   @Test
-  fun `each adapter runs under the caller's trace, and under none when the caller has none`() {
+  fun `each adapter runs under the caller's trace, and under one of its own when the caller has none`() {
     val seen = ConcurrentLinkedQueue<String>()
     val recording = object : FindAdapter {
       override fun find(request: FindRequest, sandbox: FindSandbox): Model {
@@ -128,7 +130,10 @@ class FindServiceTest {
     TraceContextHolder.with(trace) { service.find(request, sandbox) }
     service.find(request, sandbox)
 
-    assertEquals(listOf(trace.traceId, "none"), seen.toList())
+    val (joined, alone) = seen.toList()
+    assertEquals(trace.traceId, joined)
+    assertNotEquals("none", alone, "the async work gives a task submitted outside a trace one of its own")
+    assertNotEquals(trace.traceId, alone)
   }
 
   @Test

@@ -11,6 +11,7 @@ import org.sempods.client.rdf4j.SempodsRdf4jPod
 import org.sempods.pods.oauth.PodRequestVerifierTestImpl
 import org.sempods.retrieval.FindAdapterTestImpl
 import org.sempods.pods.store.PodGraphStoresTestImpl
+import org.sempods.commons.lifecycle.AsyncWorkTestImpl
 
 /**
  * The scenario a `withSetup { }` block in [SempodsIntegrationTest] runs in: the test implementations
@@ -34,6 +35,11 @@ class SempodsTestSetup internal constructor(
   val findAdapter: FindAdapterTestImpl,
   /** Where SPARQL reads reach a pod's store; this server's in-memory stores until a test calls `answerWith`. */
   val graphStores: PodGraphStoresTestImpl,
+  /**
+   * The async work's tasks this block's requests submit, such as the `find` fan-out; it refuses
+   * none until a test calls `refuse`.
+   */
+  val asyncWork: AsyncWorkTestImpl,
   private val podAccess: SempodsTestPodAccess,
 ) {
 

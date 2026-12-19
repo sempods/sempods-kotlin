@@ -6,7 +6,9 @@ import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.UpdateOptions
 import com.mongodb.client.model.Updates
+import java.time.Duration
 import java.util.Date
+import java.util.concurrent.TimeUnit
 import org.sempods.mcp.SempodsMcpCollections
 
 /**
@@ -70,9 +72,15 @@ class LeaseDao(db: MongoDatabase, collectionName: String = SempodsMcpCollections
     }
   }
 
-  /** Release the lease early (graceful shutdown / end of one-shot work); only the holder may. */
-  fun release(name: String, holder: String) {
-    leases.deleteOne(Filters.and(Filters.eq("_id", name), Filters.eq("holder", holder)))
+  /**
+   * Release the lease early (graceful shutdown / end of one-shot work); only the holder may. Gives up
+   * after [timeout], server selection included, and then leaves the lease to expire. The driver
+   * marks `withTimeout` as alpha.
+   */
+  fun release(name: String, holder: String, timeout: Duration) {
+    if (timeout.toMillis() <= 0) return // a timeout of 0 is no limit to the driver
+    leases.withTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
+      .deleteOne(Filters.and(Filters.eq("_id", name), Filters.eq("holder", holder)))
   }
 
   companion object {
