@@ -2,6 +2,7 @@ package org.sempods.commons.ktor.lifecycle
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -14,6 +15,7 @@ import org.sempods.commons.trace.TraceContextHolder
 import org.slf4j.MDC
 import java.time.Duration
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -61,10 +63,45 @@ class BackgroundScopeTest {
   }
 
   @Test
-  fun `the scope ends with the lifecycle`() {
-    val waiting = scope.launchTask("waits") { delay(Long.MAX_VALUE) }
+  fun `a periodic run that fails in a child, or times out inside, is followed by the next`() = runBlocking {
+    val runs = AtomicInteger()
+    val third = CompletableDeferred<Unit>()
+
+    val job = scope.launchEvery("tick", Duration.ofMillis(10), Duration.ZERO) {
+      when (runs.incrementAndGet()) {
+        1 -> launch { delay(10); error("a child failed") }
+        2 -> withTimeout(20) { delay(1_000) }
+        else -> third.complete(Unit)
+      }
+    }
+    withTimeout(5_000) { third.await() }
+    job.cancel()
+  }
+
+  @Test
+  fun `a stop lets a run finish, and starts no further one`() {
+    val started = CompletableDeferred<Unit>()
+    val runs = AtomicInteger()
+    val finished = AtomicInteger()
+    scope.launchEvery("tick", Duration.ofMillis(10), Duration.ZERO) {
+      runs.incrementAndGet()
+      started.complete(Unit)
+      delay(300)
+      finished.incrementAndGet()
+    }
+    runBlocking { withTimeout(5_000) { started.await() } }
 
     lifecycle.stop(Duration.ofSeconds(5))
+
+    assertEquals(1, runs.get(), "no run started once the stop began")
+    assertEquals(1, finished.get(), "the run under way finished")
+  }
+
+  @Test
+  fun `a stop cancels what outlasts its time`() {
+    val waiting = scope.launchTask("waits") { delay(Long.MAX_VALUE) }
+
+    lifecycle.stop(Duration.ofMillis(400))
 
     assertTrue(waiting.isCancelled, "the waiting task was cancelled")
     assertTrue(waiting.isCompleted, "and it ended before the stop returned")

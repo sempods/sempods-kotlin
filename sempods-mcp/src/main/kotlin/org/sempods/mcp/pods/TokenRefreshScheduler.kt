@@ -10,6 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.commons.ktor.lifecycle.BackgroundScope
+import org.sempods.commons.lifecycle.AsyncWork
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.StopStage
 import java.time.Duration
 import java.util.Date
 
@@ -50,8 +53,8 @@ private fun tickIntervalMs(config: SempodsMcpConfig) =
  * [LeaseDao.tryAcquire] doubles as the renewal, and a dying leader's lease simply expires
  * (≤ [leaseTtlMs]) before another replica takes over.
  */
-// Each tick runs as a task of the [BackgroundScope] it is started in, under a trace of its own, so a
-// failed refresh can be followed into the pod's log.
+// Each tick runs as a task of a [BackgroundScope] on the service's [AsyncWork], under a trace of its
+// own, so a failed refresh can be followed into the pod's log.
 class TokenRefreshScheduler(
   private val config: SempodsMcpConfig,
   private val tokenVaultDao: TokenVaultDao,
@@ -66,11 +69,20 @@ class TokenRefreshScheduler(
 ) {
 
   private var job: Job? = null
+  private var lifecycle: ServiceLifecycle? = null
   private val intervalMs = tickIntervalMs(config)
 
-  /** Starts the loop in [scope]; it ends with the scope, or at [stop]. */
-  fun start(scope: BackgroundScope) {
+  /**
+   * Starts the loop on [work]; it ends when [lifecycle] stops. Once the stop begins, a sweep takes
+   * no further row, and the rotation under way may finish: one cut off after the pod rotated would
+   * leave the spent refresh token in the vault. Then the lease is handed over.
+   */
+  fun start(work: AsyncWork, lifecycle: ServiceLifecycle) {
     if (job != null) return
+    this.lifecycle = lifecycle
+    // Registered before the scope, so it runs after the scope has ended.
+    lifecycle.onStop(StopStage.WORK, "$TASK lease") { stop(it) }
+    val scope = BackgroundScope(TASK, work, lifecycle)
     // Outlive one missed tick so leadership does not flap, but expire fast enough that a dead
     // leader's replacement steps in well inside the refresh window.
     val leaseTtlMs = (2 * intervalMs).coerceAtLeast(90_000)
@@ -91,13 +103,18 @@ class TokenRefreshScheduler(
     }
   }
 
-  fun stop() {
+  /**
+   * Ends the loop and releases the lease, within [timeout]. Best effort: a graceful shutdown hands
+   * the sweep over at once instead of the next leader waiting out the lease TTL, and a lease not
+   * released in time simply expires.
+   */
+  fun stop(timeout: Duration) {
     job?.cancel()
     job = null
-    // Best-effort early release so a graceful shutdown hands the sweep over immediately instead
-    // of the next leader waiting out the lease TTL.
-    runCatching { leaseDao.release(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value) }
+    runCatching { leaseDao.release(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value, timeout) }
   }
+
+  private fun stopping() = lifecycle?.isStopping == true
 
   /**
    * One sweep: the warm tier first, then preservation. Both hand their rows to the shared
@@ -135,6 +152,7 @@ class TokenRefreshScheduler(
     )
     val deadline = now + tierBudgetMs
     for ((index, tokens) in due.withIndex()) {
+      if (stopping()) return
       if (index > 0 && System.currentTimeMillis() >= deadline) {
         logger.info { "warm pass out of budget after $index of ${due.size} — the rest refreshes on demand" }
         return
@@ -185,6 +203,7 @@ class TokenRefreshScheduler(
     val trigger = RefreshTrigger.Preserving(notRotatedSince)
     val deadline = now + tierBudgetMs
     for ((index, tokens) in due.rows.withIndex()) {
+      if (stopping()) return
       if (index > 0 && System.currentTimeMillis() >= deadline) {
         // Said out loud: a pass that stops early otherwise reads, from every signal at this level,
         // exactly like one that covered everything.

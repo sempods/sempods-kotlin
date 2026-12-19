@@ -46,7 +46,7 @@ class VirtualThreadAsyncWork(lifecycle: ServiceLifecycle) : AsyncWork {
   }
 
   override fun scheduleEvery(name: String, period: Duration, initialDelay: Duration, task: Runnable): ScheduledTask =
-    Periodic(name, period, task).also { it.next(initialDelay) }
+    Periodic(name, period, task).also { it.first(initialDelay) }
 
   override fun executor(name: String): Executor = Executor { task ->
     val pool = executors[name] ?: throw RejectedExecutionException("The service is stopping; '$name' is not run")
@@ -62,14 +62,21 @@ class VirtualThreadAsyncWork(lifecycle: ServiceLifecycle) : AsyncWork {
     @Volatile
     private var pending: ScheduledFuture<*>? = null
 
-    fun next(delay: Duration) {
+    /** Schedules the first run; refused, like [schedule], while the service stops. */
+    fun first(delay: Duration) {
+      pending = timed(name, delay) { run() }
+    }
+
+    private fun next() {
       if (cancelled) return
       pending = try {
-        timed(name, delay) { startScheduled(name, task) { next(period) } }
+        timed(name, period) { run() }
       } catch (_: IllegalStateException) {
         null // the service stops; no further run
       }
     }
+
+    private fun run() = startScheduled(name, task) { next() }
 
     override fun cancel() {
       cancelled = true

@@ -159,6 +159,7 @@ class VirtualThreadAsyncWorkTest {
     Thread.sleep(400)
     assertEquals(0, late.get(), "a run due after the stop never starts")
     assertFailsWith<IllegalStateException> { work.schedule("refused", Duration.ZERO) {} }
+    assertFailsWith<IllegalStateException> { work.scheduleEvery("refused", Duration.ofSeconds(1), Duration.ZERO) {} }
     assertFailsWith<RejectedExecutionException> { work.executor("refused").execute {} }
   }
 }

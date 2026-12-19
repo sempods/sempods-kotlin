@@ -4,7 +4,6 @@ import org.sempods.mcp.oauth.IdentityProvider
 import com.google.inject.Guice
 import com.google.inject.Injector
 import com.mongodb.client.MongoClient
-import org.sempods.commons.ktor.lifecycle.BackgroundScope
 import org.sempods.commons.ktor.trace.installTraceContext
 import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.lifecycle.ServiceLifecycle
@@ -93,12 +92,9 @@ fun startSempodsMcp(config: SempodsMcpConfig) {
   val mongoClient = injector.getInstance(MongoClient::class.java)
   lifecycle.onStop(StopStage.RESOURCES, "mongodb client") { mongoClient.close() }
 
-  // Start the headless pod-token refresh loop: keeps connected pods reachable. Stopped before the
-  // scope ends, so it hands its lease over at once.
-  val tokenRefresh = injector.getInstance(TokenRefreshScheduler::class.java)
-  val work = injector.getInstance(AsyncWork::class.java)
-  tokenRefresh.start(BackgroundScope(TokenRefreshScheduler.TASK, work, lifecycle))
-  lifecycle.onStop(StopStage.WORK, "pod token refresh") { tokenRefresh.stop() }
+  // Start the headless pod-token refresh loop: keeps connected pods reachable, and ends with the
+  // lifecycle.
+  injector.getInstance(TokenRefreshScheduler::class.java).start(injector.getInstance(AsyncWork::class.java), lifecycle)
 
   embeddedServer(Netty, port = config.port) {
     monitor.subscribe(ApplicationStopped) { lifecycle.stop(SHUTDOWN_TIMEOUT) }

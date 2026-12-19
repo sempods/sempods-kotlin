@@ -8,8 +8,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ThreadContextElement
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -27,8 +28,10 @@ import kotlin.coroutines.CoroutineContext
 /**
  * A [CoroutineScope] for a service's background work, so a coroutine-based service uses the same
  * seam as a thread-based one: its coroutines run on [work]'s executor named [name], and the scope
- * ends when [lifecycle] stops. It is cancelled in [StopStage.WORK] and waits for its coroutines
- * within the time left. It registers after [work] did, so it ends before [work] drains.
+ * ends when [lifecycle] stops. It registers after [work] did, so it ends before [work] drains.
+ *
+ * It ends as [AsyncWork] does, in [StopStage.WORK]: no periodic task starts another run, and what
+ * runs may finish within the time left. What still runs then is cancelled.
  *
  * [launchTask] and [launchEvery] run a task as [AsyncWork] runs one: under a trace of its own
  * as a [TraceContextElement], with its name as the logging label `task`, and with its failure
@@ -42,13 +45,13 @@ class BackgroundScope(
 
   private val job = SupervisorJob()
 
+  /** Completed when the stop begins; a periodic task waits on it between runs. */
+  private val stopping = Job()
+
   override val coroutineContext: CoroutineContext = job + work.executor(name).asCoroutineDispatcher() + CoroutineName(name)
 
   init {
-    lifecycle.onStop(StopStage.WORK, name) { timeout ->
-      job.cancel()
-      runBlocking { withTimeoutOrNull(timeout.toMillis()) { job.join() } }
-    }
+    lifecycle.onStop(StopStage.WORK, name) { timeout -> stop(timeout) }
   }
 
   /** Runs [block] once. */
@@ -57,25 +60,54 @@ class BackgroundScope(
 
   /**
    * Runs [block] first after [initialDelay], then [period] after each run has ended, each run under a
-   * trace of its own. A run that fails is logged, and the next one still comes.
+   * trace of its own. A run that fails is logged, a child's failure and a timeout of its own
+   * included, and the next one still comes.
    */
   fun launchEvery(name: String, period: Duration, initialDelay: Duration, block: suspend CoroutineScope.() -> Unit): Job =
     launch(CoroutineName(name)) {
-      delay(initialDelay.toMillis())
-      while (isActive) {
+      var wait = initialDelay
+      while (!waitUnlessStopping(wait)) {
         withContext(taskContext(name)) { guarded(name, block) }
-        delay(period.toMillis())
+        wait = period
       }
     }
+
+  /** Waits [wait], or less if the stop begins meanwhile. Answers whether it began. */
+  private suspend fun waitUnlessStopping(wait: Duration): Boolean {
+    withTimeoutOrNull(wait.toMillis()) { stopping.join() }
+    return stopping.isCompleted
+  }
+
+  /**
+   * Starts no further run, lets what runs finish until a short grace before [timeout], then cancels
+   * what is left and waits that grace for it to end.
+   */
+  private fun stop(timeout: Duration) {
+    stopping.cancel()
+    job.complete()
+    val grace = minOf(timeout.dividedBy(4), CANCEL_GRACE)
+    runBlocking {
+      if (withTimeoutOrNull(timeout.minus(grace).toMillis()) { job.join() } == null) {
+        logger.warn { "Cancelling background coroutines still running: ${job.children.mapNotNull { it[CoroutineName]?.name }.joinToString()}" }
+        job.cancel()
+        withTimeoutOrNull(grace.toMillis()) { job.join() }
+      }
+    }
+  }
 
   private fun taskContext(name: String): CoroutineContext =
     TraceContextElement(TraceContext.random()) + TaskLabelElement(name) + CoroutineName(name)
 
-  private suspend fun CoroutineScope.guarded(name: String, block: suspend CoroutineScope.() -> Unit) {
+  /**
+   * Runs [block] and its children to their end, and logs what fails. A cancellation that is not the
+   * scope's own, such as a timeout inside the run, is a failure of the run.
+   */
+  private suspend fun guarded(name: String, block: suspend CoroutineScope.() -> Unit) {
     try {
-      block()
+      coroutineScope { block() }
     } catch (e: CancellationException) {
-      throw e
+      currentCoroutineContext().ensureActive()
+      logger.error(e) { "Background task '$name' failed" }
     } catch (e: Throwable) {
       logger.error(e) { "Background task '$name' failed" }
     }
@@ -83,6 +115,9 @@ class BackgroundScope(
 
   private companion object {
     private val logger = KotlinLogging.logger {}
+
+    /** The longest a stop waits for cancelled coroutines to end. */
+    private val CANCEL_GRACE: Duration = Duration.ofSeconds(1)
   }
 }
 
