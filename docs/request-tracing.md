@@ -125,7 +125,7 @@ on the calling thread and re-binds it inside the virtual thread it submits to, a
 a deployment binds. Anything else handing work to
 an executor owes the same two lines.
 
-Work that starts outside a request runs on `BackgroundWork` (`sempods-commons`), which binds the
+Work that starts outside a request runs on `AsyncWork` (`sempods-commons`), which binds the
 trace itself: a scheduled task runs under a trace of its own, and an executor's task under the
 trace bound where it was submitted. `BackgroundScope` in `sempods-commons-ktor` does the same for
 a coroutine. Its KDoc states the contract.

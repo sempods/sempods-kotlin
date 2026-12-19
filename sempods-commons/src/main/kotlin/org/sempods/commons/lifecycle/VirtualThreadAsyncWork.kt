@@ -1,7 +1,7 @@
 package org.sempods.commons.lifecycle
 
 import io.github.oshai.kotlinlogging.KotlinLogging
-import org.sempods.commons.lifecycle.BackgroundWork.Companion.TASK_LABEL
+import org.sempods.commons.lifecycle.AsyncWork.Companion.TASK_LABEL
 import org.sempods.commons.logging.LoggingCtx
 import org.sempods.commons.trace.TraceContext
 import org.sempods.commons.trace.TraceContextHolder
@@ -15,16 +15,16 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * [BackgroundWork] on a virtual thread per run. One platform thread keeps the time and starts each
+ * [AsyncWork] on a virtual thread per run. One platform thread keeps the time and starts each
  * run when it is due; it holds no idle threads otherwise. Each name has a thread-per-task executor
  * of its own, so a thread carries its task's name and the drain can say which tasks it interrupted.
  *
  * It registers its drain with [lifecycle], in [StopStage.WORK]. The drain stops the scheduled runs
  * before the executors, so a scheduled run can still fan out while it ends.
  */
-class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork {
+class VirtualThreadAsyncWork(lifecycle: ServiceLifecycle) : AsyncWork {
 
-  private val timer = ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("background-work-timer").factory()).apply {
+  private val timer = ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("async-work-timer").factory()).apply {
     removeOnCancelPolicy = true
   }
 
@@ -37,7 +37,7 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
   private var accepting = true
 
   init {
-    lifecycle.onStop(StopStage.WORK, "background work") { drain(it) }
+    lifecycle.onStop(StopStage.WORK, "async work") { drain(it) }
   }
 
   override fun schedule(name: String, delay: Duration, task: Runnable): ScheduledTask {
@@ -114,9 +114,9 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
           task.run()
         } catch (e: Throwable) {
           if (e is InterruptedException && !accepting) {
-            logger.info { "Background task '$name' was interrupted as the service stopped" }
+            logger.info { "Task '$name' was interrupted as the service stopped" }
           } else {
-            logger.error(e) { "Background task '$name' failed" }
+            logger.error(e) { "Task '$name' failed" }
           }
         }
       }
@@ -134,7 +134,7 @@ class VirtualThreadBackgroundWork(lifecycle: ServiceLifecycle) : BackgroundWork 
     timer.shutdownNow()
     val unfinished = awaitUntil(deadline, runs.shutdown()) + awaitUntil(deadline, executors.shutdown())
     if (unfinished.isNotEmpty()) {
-      logger.warn { "Interrupting background task(s) still running: ${unfinished.joinToString { it.first }}" }
+      logger.warn { "Interrupting task(s) still running: ${unfinished.joinToString { it.first }}" }
       unfinished.forEach { (_, pool) -> pool.shutdownNow() }
     }
   }

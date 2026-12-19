@@ -6,7 +6,7 @@ import com.google.inject.Injector
 import com.mongodb.client.MongoClient
 import org.sempods.commons.ktor.lifecycle.BackgroundScope
 import org.sempods.commons.ktor.trace.installTraceContext
-import org.sempods.commons.lifecycle.BackgroundWork
+import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.lifecycle.ServiceLifecycle
 import org.sempods.commons.lifecycle.StopStage
 import org.sempods.commons.logging.LoggingInitializer
@@ -87,7 +87,7 @@ fun startSempodsMcp(config: SempodsMcpConfig) {
   logger.info { "service base URL: ${config.mcpBaseUrl}" }
   logger.info { "trusted auth issuers: ${config.authIssuers.ifEmpty { listOf("none") }.joinToString()}" }
 
-  // What a stop ends after Ktor stopped taking requests: the background work, then the MongoDB
+  // What a stop ends after Ktor stopped taking requests: the async work, then the MongoDB
   // client. Ktor's own shutdown hook stops the engine and raises `ApplicationStopped`.
   val lifecycle = injector.getInstance(ServiceLifecycle::class.java)
   val mongoClient = injector.getInstance(MongoClient::class.java)
@@ -96,7 +96,7 @@ fun startSempodsMcp(config: SempodsMcpConfig) {
   // Start the headless pod-token refresh loop: keeps connected pods reachable. Stopped before the
   // scope ends, so it hands its lease over at once.
   val tokenRefresh = injector.getInstance(TokenRefreshScheduler::class.java)
-  val work = injector.getInstance(BackgroundWork::class.java)
+  val work = injector.getInstance(AsyncWork::class.java)
   tokenRefresh.start(BackgroundScope(TokenRefreshScheduler.TASK, work, lifecycle))
   lifecycle.onStop(StopStage.WORK, "pod token refresh") { tokenRefresh.stop() }
 
@@ -114,7 +114,7 @@ fun startSempodsMcp(config: SempodsMcpConfig) {
   }.start(wait = true)
 }
 
-/** How long the background work and the MongoDB client may take to stop, after Ktor's own stop. */
+/** How long the async work and the MongoDB client may take to stop, after Ktor's own stop. */
 private val SHUTDOWN_TIMEOUT: Duration = Duration.ofSeconds(15)
 
 private fun Application.healthRoutes() {

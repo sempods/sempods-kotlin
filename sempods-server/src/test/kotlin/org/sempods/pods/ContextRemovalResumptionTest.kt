@@ -1,7 +1,7 @@
 package org.sempods.pods
 
 import org.junit.jupiter.api.Test
-import org.sempods.commons.lifecycle.ManualBackgroundWork
+import org.sempods.commons.lifecycle.ManualAsyncWork
 import org.sempods.pods.ContextRemovalResumption.Companion.TASK
 import java.time.Duration
 import kotlin.test.assertEquals
@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 internal class ContextRemovalResumptionTest {
 
   private val retries = listOf(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(3))
-  private val work = ManualBackgroundWork()
+  private val work = ManualAsyncWork()
 
   @Test
   fun `a failed scan and removals that failed again are scanned again after each wait`() {

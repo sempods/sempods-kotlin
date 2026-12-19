@@ -6,9 +6,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.jupiter.api.Test
-import org.sempods.commons.lifecycle.BackgroundWork
+import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.lifecycle.ServiceLifecycle
-import org.sempods.commons.lifecycle.VirtualThreadBackgroundWork
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.commons.trace.TraceContext
 import org.sempods.commons.trace.TraceContextHolder
 import org.slf4j.MDC
@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 class BackgroundScopeTest {
 
   private val lifecycle = ServiceLifecycle()
-  private val scope = BackgroundScope("scope", VirtualThreadBackgroundWork(lifecycle), lifecycle)
+  private val scope = BackgroundScope("scope", VirtualThreadAsyncWork(lifecycle), lifecycle)
 
   @Test
   fun `a task carries its trace and its name across a dispatch`() = runBlocking {
@@ -32,7 +32,7 @@ class BackgroundScopeTest {
       val before = TraceContextHolder.get()
       delay(10)
       yield()
-      seen.complete(listOf(before, TraceContextHolder.get(), MDC.get(BackgroundWork.TASK_LABEL)))
+      seen.complete(listOf(before, TraceContextHolder.get(), MDC.get(AsyncWork.TASK_LABEL)))
     }
 
     val (before, after, label) = withTimeout(5_000) { seen.await() }

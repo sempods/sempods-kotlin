@@ -25,9 +25,9 @@ import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.jaxrs.JaxRsApplicationModule
 import org.sempods.commons.jaxrs.errors.ApiExceptionMapper
 import org.sempods.commons.jaxrs.filters.VaryHeaderFilter
-import org.sempods.commons.lifecycle.BackgroundWork
+import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.lifecycle.ServiceLifecycle
-import org.sempods.commons.lifecycle.VirtualThreadBackgroundWork
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.commons.mongo.MongoModule
 import org.sempods.admin.AdminAuthorizer
 import org.sempods.pods.grants.GrantStorePodAuthorizer
@@ -137,7 +137,6 @@ import org.sempods.query.SparqlQueryService
 import org.sempods.query.impls.connections.PodConnectionsBindingCheck
 import org.sempods.retrieval.FindAdapter
 import org.sempods.retrieval.FindService
-import org.sempods.retrieval.impls.virtualthreads.VirtualThreadFindExecutor
 import org.sempods.retrieval.spi.FindExecutor
 import org.sempods.retrieval.ResourceExpander
 import org.sempods.retrieval.impls.sparql.SparqlResourceExpander
@@ -357,17 +356,17 @@ class SempodsModule : BaseModule() {
   fun provideSempodsUriBuilder(): SempodsUriBuilder = SempodsUriBuilder(config.apiBaseUrl)
 
   /**
-   * The server's background work. A deployment that bounds its threads binds its own in a
+   * The server's async work. A deployment that bounds its threads binds its own in a
    * `Modules.override`.
    */
   @Provides
   @Singleton
-  fun backgroundWork(lifecycle: ServiceLifecycle): BackgroundWork = VirtualThreadBackgroundWork(lifecycle)
+  fun asyncWork(lifecycle: ServiceLifecycle): AsyncWork = VirtualThreadAsyncWork(lifecycle)
 
-  /** The `find` fan-out, on the background work's executor `find`. */
+  /** The `find` fan-out, on the async work's executor `find`. A deployment that bounds it binds its own pool. */
   @Provides
   @Singleton
-  fun findExecutor(work: BackgroundWork): FindExecutor = VirtualThreadFindExecutor(work)
+  fun findExecutor(work: AsyncWork): FindExecutor = FindExecutor(work.executor("find")::execute)
 
   /**
    * The thirteen MCP tools, run against this pod server over its own public HTTP surface.

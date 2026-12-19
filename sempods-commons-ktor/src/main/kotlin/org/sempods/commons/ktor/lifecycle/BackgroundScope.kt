@@ -15,8 +15,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.sempods.commons.ktor.trace.TraceContextElement
-import org.sempods.commons.lifecycle.BackgroundWork
-import org.sempods.commons.lifecycle.BackgroundWork.Companion.TASK_LABEL
+import org.sempods.commons.lifecycle.AsyncWork
+import org.sempods.commons.lifecycle.AsyncWork.Companion.TASK_LABEL
 import org.sempods.commons.lifecycle.ServiceLifecycle
 import org.sempods.commons.lifecycle.StopStage
 import org.sempods.commons.logging.LoggingCtx
@@ -30,13 +30,13 @@ import kotlin.coroutines.CoroutineContext
  * ends when [lifecycle] stops. It is cancelled in [StopStage.WORK] and waits for its coroutines
  * within the time left. It registers after [work] did, so it ends before [work] drains.
  *
- * [launchTask] and [launchEvery] run a task as [BackgroundWork] runs one: under a trace of its own
+ * [launchTask] and [launchEvery] run a task as [AsyncWork] runs one: under a trace of its own
  * as a [TraceContextElement], with its name as the logging label `task`, and with its failure
  * logged. A plain `launch` in this scope gets none of the three.
  */
 class BackgroundScope(
   name: String,
-  work: BackgroundWork,
+  work: AsyncWork,
   lifecycle: ServiceLifecycle,
 ) : CoroutineScope {
 

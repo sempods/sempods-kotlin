@@ -2,7 +2,7 @@ package org.sempods.mcp.pods
 
 import org.sempods.commons.ktor.lifecycle.BackgroundScope
 import org.sempods.commons.lifecycle.ServiceLifecycle
-import org.sempods.commons.lifecycle.VirtualThreadBackgroundWork
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import java.time.Duration
 import com.mongodb.ConnectionString
 import com.mongodb.MongoClientSettings
@@ -311,7 +311,7 @@ class TokenRefreshSchedulerTest {
     val (warm, preserved) = recordSweptPods()
     val scheduler = scheduler(instance = "replica-a")
     val lifecycle = ServiceLifecycle()
-    scheduler.start(BackgroundScope("test", VirtualThreadBackgroundWork(lifecycle), lifecycle))
+    scheduler.start(BackgroundScope("test", VirtualThreadAsyncWork(lifecycle), lifecycle))
     try {
       delay(500)
       assertTrue(warm.isEmpty() && preserved.isEmpty(), "a replica without the lease must not sweep")

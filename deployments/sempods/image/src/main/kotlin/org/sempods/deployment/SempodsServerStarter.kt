@@ -55,7 +55,7 @@ object SempodsServerStarter {
         // them, and a DAO whose index the stored data refuses fails here.
         val server = injector.getInstance(Server::class.java)
 
-        // The lifecycle stops Jetty, before the background work drains and the MongoDB client
+        // The lifecycle stops Jetty, before the async work drains and the MongoDB client
         // closes: Jetty's own shutdown hook would run beside those, in no order.
         val lifecycle = injector.getInstance(ServiceLifecycle::class.java)
         server.stopAtShutdown = false
@@ -80,7 +80,7 @@ object SempodsServerStarter {
   }
 
   /**
-   * How long a stop may take in all: Jetty's stop, the background work's drain, closing the MongoDB
+   * How long a stop may take in all: Jetty's stop, the async work's drain, closing the MongoDB
    * client. Shorter than the 30 seconds Kubernetes waits by default before it kills the process.
    */
   private val SHUTDOWN_TIMEOUT: Duration = Duration.ofSeconds(25)

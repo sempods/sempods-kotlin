@@ -18,14 +18,14 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-class VirtualThreadBackgroundWorkTest {
+class VirtualThreadAsyncWorkTest {
 
   private val lifecycle = ServiceLifecycle()
-  private val work = VirtualThreadBackgroundWork(lifecycle)
+  private val work = VirtualThreadAsyncWork(lifecycle)
 
   private class Seen(val trace: TraceContext?, val label: String?, val thread: String)
 
-  private fun seen() = Seen(TraceContextHolder.get(), MDC.get(BackgroundWork.TASK_LABEL), Thread.currentThread().name)
+  private fun seen() = Seen(TraceContextHolder.get(), MDC.get(AsyncWork.TASK_LABEL), Thread.currentThread().name)
 
   @Test
   fun `a scheduled task runs under a trace of its own, named as the task`() {
@@ -64,7 +64,7 @@ class VirtualThreadBackgroundWorkTest {
     val runs = AtomicInteger()
     val third = CountDownLatch(1)
 
-    val lines = CapturedLog.linesFrom(VirtualThreadBackgroundWork::class.java) {
+    val lines = CapturedLog.linesFrom(VirtualThreadAsyncWork::class.java) {
       val task = work.scheduleEvery(name, Duration.ofMillis(10), Duration.ZERO) {
         when (runs.incrementAndGet()) {
           1 -> throw IllegalStateException("first")
@@ -76,7 +76,7 @@ class VirtualThreadBackgroundWorkTest {
       task.cancel()
     }
 
-    assertEquals(2, lines.count { it == "Background task '$name' failed" }, lines.toString())
+    assertEquals(2, lines.count { it == "Task '$name' failed" }, lines.toString())
   }
 
   @Test

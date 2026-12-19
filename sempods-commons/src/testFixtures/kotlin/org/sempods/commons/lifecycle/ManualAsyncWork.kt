@@ -6,13 +6,13 @@ import java.time.Duration
 import java.util.concurrent.Executor
 
 /**
- * [BackgroundWork] on a clock the test moves, with no thread of its own: [advance] runs each task
+ * [AsyncWork] on a clock the test moves, with no thread of its own: [advance] runs each task
  * that comes due, on the test's thread, in the order they are due. A scheduled task runs under a
  * trace of its own, an executor's task at once under the caller's, as the default does.
  *
  * A task's failure is not caught here: it fails the test that ran it.
  */
-class ManualBackgroundWork : BackgroundWork {
+class ManualAsyncWork : AsyncWork {
 
   /** A task waiting for its time. */
   inner class Pending internal constructor(

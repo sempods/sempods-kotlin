@@ -13,8 +13,7 @@ import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.junit.jupiter.api.Test
 import org.sempods.commons.lifecycle.ServiceLifecycle
-import org.sempods.commons.lifecycle.VirtualThreadBackgroundWork
-import org.sempods.retrieval.impls.virtualthreads.VirtualThreadFindExecutor
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.retrieval.spi.FindExecutor
 import java.util.concurrent.Executors
 import java.net.URI
@@ -33,7 +32,7 @@ import kotlin.test.assertTrue
 class FindServiceTest {
 
   private val vf = SimpleValueFactory.getInstance()
-  private val executor = VirtualThreadFindExecutor(VirtualThreadBackgroundWork(ServiceLifecycle()))
+  private val executor = FindExecutor(VirtualThreadAsyncWork(ServiceLifecycle()).executor("find")::execute)
   private val name = vf.createIRI("https://schema.org/name")
   private val findResult = vf.createIRI("https://schema.sempods.org/findResult")
   private val text = vf.createIRI("https://schema.org/text")
@@ -133,7 +132,7 @@ class FindServiceTest {
 
     val (joined, alone) = seen.toList()
     assertEquals(trace.traceId, joined)
-    assertNotEquals("none", alone, "the background work gives a task submitted outside a trace one of its own")
+    assertNotEquals("none", alone, "the async work gives a task submitted outside a trace one of its own")
     assertNotEquals(trace.traceId, alone)
   }
 

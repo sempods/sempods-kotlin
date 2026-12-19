@@ -4,8 +4,8 @@ import java.time.Duration
 import java.util.concurrent.Executor
 
 /**
- * Work a service runs beside its requests: tasks once, after a delay or periodically, and named
- * executors for a fan-out such as `find`. [VirtualThreadBackgroundWork] is the default; a host that
+ * Work a service runs on threads it owns and stops with: tasks once, after a delay or
+ * periodically, and named executors for a request's fan-out, such as `find`. [VirtualThreadAsyncWork] is the default; a host that
  * bounds its threads through pools of its own binds one of its own here.
  *
  * What an implementation owes each task:
@@ -24,7 +24,7 @@ import java.util.concurrent.Executor
  *
  * A task is a [Runnable], so Java calls it as Kotlin does.
  */
-interface BackgroundWork {
+interface AsyncWork {
 
   /**
    * Runs [task] once, after [delay]. Refused with an [IllegalStateException] while the service
@@ -52,7 +52,7 @@ interface BackgroundWork {
   }
 }
 
-/** A task [BackgroundWork] has scheduled. */
+/** A task [AsyncWork] has scheduled. */
 fun interface ScheduledTask {
 
   /** Starts no further run. A run under way is left to end. */

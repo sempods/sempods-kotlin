@@ -4,9 +4,9 @@ import com.google.inject.Provides
 import com.google.inject.Singleton
 import com.mongodb.client.MongoDatabase
 import org.sempods.commons.guice.BaseModule
-import org.sempods.commons.lifecycle.BackgroundWork
+import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.lifecycle.ServiceLifecycle
-import org.sempods.commons.lifecycle.VirtualThreadBackgroundWork
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.commons.mongo.MongoModule
 import org.sempods.mcp.audit.AuditLog
 import org.sempods.mcp.oauth.IdentityProvider
@@ -109,7 +109,7 @@ class SempodsMcpModule(private val config: SempodsMcpConfig) : BaseModule() {
   fun serviceLifecycle(): ServiceLifecycle = ServiceLifecycle()
 
   @Provides @Singleton
-  fun backgroundWork(lifecycle: ServiceLifecycle): BackgroundWork = VirtualThreadBackgroundWork(lifecycle)
+  fun asyncWork(lifecycle: ServiceLifecycle): AsyncWork = VirtualThreadAsyncWork(lifecycle)
 
   @Provides @Singleton
   fun objectMapper(): ObjectMapper = jacksonObjectMapper()

@@ -9,7 +9,7 @@ import java.time.Instant
  *
  * A lifecycle is running from construction. [stop] moves it to stopping and runs what was
  * registered with [onStop], stage by stage in the order of [StopStage]: first the service stops
- * taking requests, then its background work drains, then it closes its resources, such as the
+ * taking requests, then its async work drains, then it closes its resources, such as the
  * MongoDB client. Within a stage the last registered runs first, so what was built on top of
  * something stops before it.
  *
@@ -78,7 +78,7 @@ enum class StopStage {
   /** Stop taking requests, and let those under way finish. */
   REQUESTS,
 
-  /** Drain the background work: what runs may finish within the time left, and is then interrupted. */
+  /** Drain the async work: what runs may finish within the time left, and is then interrupted. */
   WORK,
 
   /** Close what the requests and the work used, such as the MongoDB client. */
