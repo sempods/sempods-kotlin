@@ -17,6 +17,12 @@ private data class DelegateInstructions(
   val useStrictResult: Boolean = false,
 )
 
+/**
+ * The test observer: binds a proxy in place of a collaborator that calls [globalDefaultBehavior] and
+ * also each delegate an [observe] block registered for the current trace. A test changes or watches
+ * the collaborator for its own requests alone, in the injector every test shares. `docs/testing.md`
+ * §"The test observer" is the guide.
+ */
 open class GuiceAppTestProxy<T : Any>(
   type: KClass<T>? = null,
   typeLiteral: TypeLiteral<T>? = null,

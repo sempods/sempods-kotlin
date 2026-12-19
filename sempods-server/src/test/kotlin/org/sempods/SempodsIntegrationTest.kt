@@ -13,6 +13,7 @@ import org.sempods.pods.authentication.PodRequestAuthenticatorObserver
 import org.sempods.pods.oauth.PodRequestVerifierObserver
 import org.sempods.retrieval.FindAdapterObserver
 import org.sempods.pods.store.PodGraphStoresObserver
+import org.sempods.commons.lifecycle.AsyncWorkObserver
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
@@ -120,6 +121,9 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
   @Inject
   private lateinit var graphStoresObserver: PodGraphStoresObserver
 
+  @Inject
+  private lateinit var asyncWorkObserver: AsyncWorkObserver
+
   /**
    * Runs [block] in a fresh [SempodsTestSetup]. Each seam's test implementation is observed for the
    * block's trace, so what a test changes there reaches its own requests and no other class's.
@@ -133,14 +137,17 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
         idServerObserver.observeWithTestImpl { idServer ->
           findAdapterObserver.observeWithTestImpl { findAdapter ->
             graphStoresObserver.observeWithTestImpl { graphStores ->
-              SempodsTestSetup(
-                requestAuthenticator = requestAuthenticator,
-                requestVerifier = requestVerifier,
-                idServer = idServer,
-                findAdapter = findAdapter,
-                graphStores = graphStores,
-                podAccess = podAccess,
-              ).block()
+              asyncWorkObserver.observeWithTestImpl { asyncWork ->
+                SempodsTestSetup(
+                  requestAuthenticator = requestAuthenticator,
+                  requestVerifier = requestVerifier,
+                  idServer = idServer,
+                  findAdapter = findAdapter,
+                  graphStores = graphStores,
+                  asyncWork = asyncWork,
+                  podAccess = podAccess,
+                ).block()
+              }
             }
           }
         }

@@ -148,8 +148,9 @@ watching one. Two strict delegates in the same trace are a conflict and throw.
 
 Delegates are matched on `TraceContextHolder.getTraceId()`, so an observer registered by one test
 is invisible to another. It follows that **the observed work must happen on a thread that carries
-the trace**: code handed to an executor needs the same capture-and-rebind the production side does
-(`podIo` in `sempods-mcp`), or the delegate silently never fires.
+the trace**. The executors of `AsyncWork` bind the caller's trace for every task; code that hops
+threads another way needs the same capture-and-rebind (`podIo` in `sempods-mcp`), or the delegate
+silently never fires.
 
 The proxy needs an interface — it cannot wrap a final class. Where a collaborator is injected by
 concrete type, this mechanism does not apply.
@@ -180,7 +181,18 @@ until a test calls `answerWith`, or `overReturnWith` for an engine that does not
 that answers there decides who is calling, and `requestVerifier` is not asked. The fifth is `graphStores`
 (`PodGraphStoresObserver`), where SPARQL reads reach a pod's store: a test that answers there with
 a `PodGraphStores` or an RDF4J repository serves SPARQL and `find` from it, as
-`SharedGraphStoreSparqlHttpTest` does over one store holding two pods.
+`SharedGraphStoreSparqlHttpTest` does over one store holding two pods. The sixth is `asyncWork`
+(`AsyncWorkObserver`, `sempods-commons` test fixtures). It cannot proxy method calls, because a
+service takes its executors while it is wired, outside any test's trace; it looks at each task
+instead. It lists the tasks the block's requests ran, such as each `find` adapter, and refuses an
+executor's tasks for the block alone (`refuse("find")`), as a full or stopping pool does. A
+scheduled task runs under a trace of its own, so a test sees only that its trace scheduled it; a
+test that runs scheduled tasks itself constructs the class with `ManualAsyncWork`.
+
+**A new seam brings its observer.** Where an integration test may need to change a seam, the seam
+gets a test implementation that answers like the real one until a test changes it, and joins
+`withSetup` as one more nested `observe`. Without it, a test has to stub the seam for every class
+in the JVM, which the shared injector cannot isolate.
 
 `podAs` and `rdfAs` in the setup carry the block's trace, so their requests reach these test
 implementations. Seeding (`SempodsTestPodAccess.podFor`, `seedEvent`) carries none: a fixture always

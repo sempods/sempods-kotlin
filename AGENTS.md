@@ -117,6 +117,9 @@ Vision and architecture:
 
 IST documentation:
 
+- Testing (IST): [`docs/testing.md`](docs/testing.md) — how the integration suites are composed,
+  and the **test observer**: each test run changes or watches a seam for its own trace alone, in the
+  injector every test shares. Read it before writing a test double, a fake or a fixture
 - Naming (IST): `docs/naming.md` — the authority for how "sempods" is written in prose and
   in code, the package namespace, and the names that are frozen because a deployed host, a database
   or a published IRI depends on them
@@ -144,7 +147,8 @@ IST documentation:
 
 ## Working rules
 
-- Any behavior change must come with tests (prefer HTTP-level conformance tests).
+- Any behavior change must come with tests (prefer HTTP-level conformance tests). A test changes a
+  seam through its test observer ([`docs/testing.md`](docs/testing.md)), and a new seam brings one.
 - Prefer explicit specs + conformance tests over clever query rewriting. This is a working rule
   rather than a property of the model, which is why it is here and not in the list above.
 - Be conservative with backward-incompatible changes.
