@@ -5,6 +5,7 @@ import org.sempods.commons.trace.TraceContext
 import org.sempods.commons.trace.TraceContextHolder
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
@@ -93,5 +94,30 @@ class AsyncWorkObserverTest {
     }
 
     ran.get(5, TimeUnit.SECONDS)
+  }
+
+  @Test
+  fun `what a held task's executor work schedules after the task returned is held too`() {
+    val released = CountDownLatch(1)
+    val scheduled = CountDownLatch(1)
+    val worker = observer.executor("worker")
+
+    observer.observeWithTestImpl { testImpl ->
+      testImpl.hold()
+      observer.schedule("first", Duration.ZERO) {
+        worker.execute {
+          released.await(5, TimeUnit.SECONDS)
+          observer.schedule("retry", Duration.ZERO) {}
+          scheduled.countDown()
+        }
+      }
+
+      assertEquals(listOf("first"), testImpl.advance())
+      released.countDown()
+      assertTrue(scheduled.await(5, TimeUnit.SECONDS))
+
+      assertEquals(listOf("retry"), testImpl.held.map { it.name })
+      assertEquals(listOf("retry"), testImpl.advance())
+    }
   }
 }

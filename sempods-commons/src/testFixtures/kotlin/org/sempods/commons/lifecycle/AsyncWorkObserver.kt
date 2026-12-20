@@ -33,7 +33,12 @@ class AsyncWorkObserver(delegate: AsyncWork) : AsyncWork {
   fun <R> observeWithTestImpl(block: (testImpl: AsyncWorkTestImpl) -> R): R =
     TraceContextHolder.withInherited { bound ->
       val testImpl = AsyncWorkTestImpl(real, stateful = true, underOwnTrace = ::runUnderOwnTrace)
-      serving(bound.traceId, testImpl) { block(testImpl) }
+      serve(bound.traceId, testImpl)
+      try {
+        block(testImpl)
+      } finally {
+        synchronized(testImpls) { testImpls.values.removeIf { it === testImpl } }
+      }
     }
 
   override fun schedule(name: String, delay: Duration, task: Runnable): ScheduledTask =
@@ -47,16 +52,19 @@ class AsyncWorkObserver(delegate: AsyncWork) : AsyncWork {
   private fun current(): AsyncWorkTestImpl =
     TraceContextHolder.getTraceId()?.let(testImpls::get) ?: globalDefaultBehavior
 
+  /**
+   * Runs a held [task] under a trace of its own that leads back to [testImpl] until the test's block
+   * ends, not only while the task runs: work the task handed to an executor carries the trace and
+   * may schedule after the task has returned.
+   */
   private fun runUnderOwnTrace(testImpl: AsyncWorkTestImpl, task: Runnable) {
-    TraceContextHolder.with(TraceContext.random()) { own -> serving(own.traceId, testImpl) { task.run() } }
+    TraceContextHolder.with(TraceContext.random()) { own ->
+      synchronized(testImpls) { if (testImpl in testImpls.values) serve(own.traceId, testImpl) }
+      task.run()
+    }
   }
 
-  private fun <R> serving(traceId: String, testImpl: AsyncWorkTestImpl, block: () -> R): R {
+  private fun serve(traceId: String, testImpl: AsyncWorkTestImpl) {
     check(testImpls.putIfAbsent(traceId, testImpl) == null) { "Trace '$traceId' already observes the async work" }
-    try {
-      return block()
-    } finally {
-      testImpls.remove(traceId, testImpl)
-    }
   }
 }
