@@ -182,20 +182,33 @@ The setup holds these seams:
 | `idServer` | `IdServerObserver` | A variant of the suite's `FakeOidcProvider` | its own settings |
 | `findAdapter` | `FindAdapterObserver` | A `find` engine beside the SPARQL adapter; answers nothing. It runs on a thread of its own, and `FindService` re-binds the trace there | `answerWith`, `overReturnWith` for an engine that does not scope itself |
 | `graphStores` | `PodGraphStoresObserver` | Where SPARQL reads reach a pod's store, as `SharedGraphStoreSparqlHttpTest` uses over one store holding two pods | `answerWith` |
-| `asyncWork` | `AsyncWorkObserver` (`sempods-commons` test fixtures) | The tasks the block's requests run, such as each `find` adapter; read from `ran` and `scheduled` | `refuse`, as a full or stopping pool does |
+| `asyncWork` | `AsyncWorkObserver` (`sempods-commons` test fixtures) | The tasks the block's requests run, such as each `find` adapter; read from `ran` and `scheduled` | `refuse`, as a full or stopping pool does; `hold`, then `advance` to run the scheduled tasks on a clock the test moves |
 | `adminAuthorizer` | `AdminAuthorizerObserver` | The host admin authority, knowing the suite's credential | `answerWith`, `unconfigured` |
 | `mediaStore` | `PodMediaStoreObserver` | Where uploaded bytes go | `afterPut` |
 | `aiService` | `AiServiceObserver` | The AI provider behind the AI routes; refuses every call | `answerWith` |
 
 `AsyncWorkObserver` cannot proxy method calls, because a service takes its executors while it is
-wired, outside any test's trace; it looks at each task instead. A scheduled task runs under a trace
-of its own, so a test sees only that its trace scheduled it; a test that runs scheduled tasks itself
-constructs the class with `ManualAsyncWork`.
+wired, outside any test's trace; it picks the test implementation for each task instead. A scheduled
+task runs under a trace of its own. One the test holds runs under a trace that leads back to the
+test's implementation, so what it schedules in turn is held too.
 
 **A new seam brings its observer.** Where an integration test may need to change a seam, the seam
 gets a test implementation that answers like the real one until a test changes it, and joins
 `withSetup` as one more nested `observe`. Without it, a test has to stub the seam for every class
 in the JVM, which the shared injector cannot isolate.
+
+**A unit test uses the same test implementation.** It constructs it over the real one or a stand-in,
+instead of writing a fake of its own, so a scripted answer or a clock is written once and serves
+both kinds of test. `ContextRemovalResumptionTest` runs its retries on an `AsyncWorkTestImpl` that
+holds them. A fake of its own stays where the test needs behaviour no test implementation has, such
+as an adapter that says it scopes itself and does not.
+
+**A stateless test implementation keeps nothing.** One that records, or that can serve as the
+suite-wide default, takes `stateful`. Only a stateful instance, the one a test gets or constructs,
+records, holds tasks or takes an answer. A stateless one passes everything to the real
+implementation and refuses a change, so no test's answer reaches another and nothing grows over the
+run (`FindAdapterTestImpl`, `AsyncWorkTestImpl`, `PodGraphStoresTestImpl`). One that exists only per
+block and records nothing, such as `AdminAuthorizerTestImpl`, needs no flag.
 
 `podAs` and `rdfAs` in the setup carry the block's trace, so their requests reach these test
 implementations. Seeding (`SempodsTestPodAccess.podFor`, `seedEvent`) carries none: a fixture always

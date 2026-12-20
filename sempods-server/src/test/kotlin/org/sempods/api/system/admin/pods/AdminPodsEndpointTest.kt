@@ -13,8 +13,9 @@ import org.bson.types.ObjectId
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsFacade
 import org.sempods.SempodsUriBuilder
-import org.sempods.admin.AdminAuthorization
-import org.sempods.admin.AdminAuthorizer
+import org.sempods.admin.AdminAuthorizerObserver
+import org.sempods.admin.AdminAuthorizerObserver.Companion.TEST_ADMIN_SECRET
+import org.sempods.admin.AdminAuthorizerTestImpl
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.ServedModules
@@ -57,13 +58,11 @@ class AdminPodsEndpointTest {
     served = ServedModules(contextLifecycle = true, podManagement = true),
     podGraphStores = podGraphStores,
     writeBlocks = writeBlocks,
-    adminAuthorizer = object : AdminAuthorizer {
-      override fun authorize(authorizationHeader: String?) = AdminAuthorization.Authorized("admin")
-    },
+    adminAuthorizer = AdminAuthorizerTestImpl(AdminAuthorizerObserver.suiteAuthorizer()),
   )
 
   private fun delete(): Int = try {
-    endpoint.deletePod(authorization = "Bearer admin", pod = "alice", owners = listOf(owner)).status
+    endpoint.deletePod(authorization = "Bearer $TEST_ADMIN_SECRET", pod = "alice", owners = listOf(owner)).status
   } catch (e: WebApplicationException) {
     e.response.status
   }
@@ -102,7 +101,7 @@ class AdminPodsEndpointTest {
 
   private fun create(managementClient: String? = null): Int = try {
     val member = managementClient?.let { ""","managementClient":"$it"""" } ?: ""
-    endpoint.createPod(authorization = "Bearer admin", pod = "alice", body = """{"ownerWebId":"$owner"$member}""").status
+    endpoint.createPod(authorization = "Bearer $TEST_ADMIN_SECRET", pod = "alice", body = """{"ownerWebId":"$owner"$member}""").status
   } catch (e: WebApplicationException) {
     e.response.status
   }

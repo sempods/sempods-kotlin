@@ -4,9 +4,6 @@ import com.google.inject.Inject
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
-import org.sempods.ai.AiService
-import org.sempods.ai.AiStructuredOutputRequest
-import org.sempods.ai.AiStructuredOutputResponse
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.okhttp.TestHttpClient
@@ -46,12 +43,7 @@ class PodAiSemWebEndpointHttpTest : SempodsIntegrationTest() {
   fun `text2model answers the graph the provider returns`() = withSetup {
     val pod = sempodsTestFactory.newPod()
     val output = """{"@type":"https://schema.org/Action","https://schema.org/name":"Auto zur Reparatur bringen"}"""
-    aiService.answerWith(
-      object : AiService {
-        override fun generateStructuredOutput(request: AiStructuredOutputRequest) =
-          AiStructuredOutputResponse(model = "test-model", content = output, json = JsonMappers.default().readTree(output))
-      },
-    )
+    aiService.answerWith(output)
 
     val answer = post(pod.name, "text2model", "Bearer ${appToken(pod.name)}", text2model)
 

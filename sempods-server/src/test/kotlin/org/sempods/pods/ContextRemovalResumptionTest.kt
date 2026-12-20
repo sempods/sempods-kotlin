@@ -1,7 +1,9 @@
 package org.sempods.pods
 
 import org.junit.jupiter.api.Test
-import org.sempods.commons.lifecycle.ManualAsyncWork
+import org.sempods.commons.lifecycle.AsyncWorkTestImpl
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.pods.ContextRemovalResumption.Companion.TASK
 import java.time.Duration
 import kotlin.test.assertEquals
@@ -10,7 +12,7 @@ import kotlin.test.assertTrue
 internal class ContextRemovalResumptionTest {
 
   private val retries = listOf(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(3))
-  private val work = ManualAsyncWork()
+  private val work = AsyncWorkTestImpl(VirtualThreadAsyncWork(ServiceLifecycle()), stateful = true).apply { hold() }
 
   @Test
   fun `a failed scan and removals that failed again are scanned again after each wait`() {
@@ -19,12 +21,12 @@ internal class ContextRemovalResumptionTest {
     ContextRemovalResumption.resume(work, { answers.removeFirst()() }, retries)
 
     assertEquals(listOf(TASK), work.advance(), "the first scan runs at once")
-    assertEquals(listOf(Duration.ofSeconds(1)), work.scheduled.map { it.dueIn })
+    assertEquals(listOf(Duration.ofSeconds(1)), work.held.map { it.dueIn })
     assertEquals(listOf(TASK), work.advance(Duration.ofSeconds(1)))
-    assertEquals(listOf(Duration.ofSeconds(2)), work.scheduled.map { it.dueIn })
+    assertEquals(listOf(Duration.ofSeconds(2)), work.held.map { it.dueIn })
     assertEquals(listOf(TASK), work.advance(Duration.ofSeconds(2)))
     assertTrue(answers.isEmpty())
-    assertEquals(emptyList(), work.scheduled, "the last scan left nothing")
+    assertEquals(emptyList(), work.held, "the last scan left nothing")
   }
 
   @Test
@@ -32,7 +34,7 @@ internal class ContextRemovalResumptionTest {
     ContextRemovalResumption.resume(work, { 0 }, retries)
 
     assertEquals(listOf(TASK), work.advance())
-    assertEquals(emptyList(), work.scheduled)
+    assertEquals(emptyList(), work.held)
   }
 
   @Test
@@ -43,6 +45,6 @@ internal class ContextRemovalResumptionTest {
     work.advance(Duration.ofMinutes(1))
 
     assertEquals(retries.size + 1, scans)
-    assertEquals(emptyList(), work.scheduled)
+    assertEquals(emptyList(), work.held)
   }
 }

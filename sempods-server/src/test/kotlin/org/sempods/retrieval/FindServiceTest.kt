@@ -44,13 +44,14 @@ class FindServiceTest {
   private fun modelOf(vararg iris: String): Model =
     LinkedHashModel().apply { iris.forEach { add(vf.createIRI(it), name, vf.createLiteral("x"), contextA) } }
 
-  private fun adapter(model: Model) = object : FindAdapter {
-    override val selfScoped = true
-    override fun find(request: FindRequest, sandbox: FindSandbox): Model = model
-  }
+  private fun adapter(model: Model): FindAdapter = FindAdapterTestImpl(stateful = true).apply { answerWith(model) }
 
   /** An index that cannot scope: it answers [model] whatever the caller may read. */
-  private fun index(model: Model) = object : FindAdapter {
+  private fun index(model: Model): FindAdapter = FindAdapterTestImpl(stateful = true).apply { overReturnWith(model) }
+
+  /** An adapter that says it scopes itself and still answers all of [model], outside the selection too. */
+  private fun leaking(model: Model) = object : FindAdapter {
+    override val selfScoped = true
     override fun find(request: FindRequest, sandbox: FindSandbox): Model = model
   }
 
@@ -299,7 +300,7 @@ class FindServiceTest {
       add(observation, text, vf.createLiteral("Harbour map"), outside)
     }
 
-    val result = find(adapter, on = scopedTo(contextA, contextB), expander = HoldingExpander(mapOf(hit to setOf(contextA))))
+    val result = search(leaking(adapter), on = scopedTo(contextA, contextB), expander = HoldingExpander(mapOf(hit to setOf(contextA))))
 
     assertEquals(1, result.size, "$result")
     assertEquals(vf.createLiteral("Harbour map"), result.single().`object`)
@@ -343,7 +344,7 @@ class FindServiceTest {
       add(hit, text, vf.createLiteral("stored outside the selection"), vf.createIRI("https://example.org/t/_system/contexts/C"))
     }
 
-    val result = find(adapter, on = scopedTo(contextA))
+    val result = search(leaking(adapter), on = scopedTo(contextA), expander = CapturingExpander())
 
     assertEquals(1, result.size, "$result")
     assertEquals(vf.createLiteral("Harbour map"), result.single().`object`)

@@ -15,8 +15,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * The [PodGraphStores] one `withSetup { }` block's resource reads and writes and SPARQL reads reach:
  * [real] until a test says otherwise through [answerWith]. Every commit through it is kept in
  * [commits].
+ *
+ * Only a [stateful] instance keeps commits or takes an answer. A stateless one is [real], so it can
+ * serve every test of a run.
  */
-class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
+class PodGraphStoresTestImpl(val real: PodGraphStores, private val stateful: Boolean = false) : PodGraphStores {
 
   @Volatile
   private var answer: PodGraphStores = real
@@ -27,10 +30,15 @@ class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
   private val recorded = CopyOnWriteArrayList<Commit>()
 
   /** Every commit made through these stores so far, in order. */
-  val commits: List<Commit> get() = recorded.toList()
+  val commits: List<Commit>
+    get() {
+      requireStateful()
+      return recorded.toList()
+    }
 
   /** Lets [stores] serve every read from now on. */
   fun answerWith(stores: PodGraphStores) {
+    requireStateful()
     answer = stores
   }
 
@@ -46,14 +54,20 @@ class PodGraphStoresTestImpl(val real: PodGraphStores) : PodGraphStores {
     })
   }
 
-  override fun forPod(pod: PodRef): PodGraphStore? = answer.forPod(pod)?.let { store ->
-    object : PodGraphStore by store {
+  override fun forPod(pod: PodRef): PodGraphStore? {
+    val store = answer.forPod(pod) ?: return null
+    if (!stateful) return store
+    return object : PodGraphStore by store {
       override fun commit(change: GraphChange): CommitReceipt =
         store.commit(change).also { recorded.add(Commit(pod, change, it)) }
     }
   }
 
   override fun create(pod: PodRef) = answer.create(pod)
+
+  private fun requireStateful() {
+    check(stateful) { "a stateless PodGraphStoresTestImpl keeps nothing and takes no answer; construct it with stateful = true" }
+  }
 
   override fun drop(pod: PodRef) = answer.drop(pod)
 

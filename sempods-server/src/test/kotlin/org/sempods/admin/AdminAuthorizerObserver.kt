@@ -34,11 +34,12 @@ class AdminAuthorizerObserver private constructor(
     /** The client id [TEST_ADMIN_SECRET] resolves to. */
     const val TEST_ADMIN_CLIENT_ID = "test-admin"
 
+    /** The authority the suite binds, knowing [TEST_ADMIN_SECRET]; a unit test puts it behind its own [AdminAuthorizerTestImpl]. */
+    fun suiteAuthorizer(): AdminAuthorizer = StaticCredentialAdminAuthorizer(mapOf(TEST_ADMIN_CLIENT_ID to TEST_ADMIN_SECRET))
+
     @JvmStatic
     fun bindTestProxy(binder: Binder) {
-      val observer = AdminAuthorizerObserver(
-        real = StaticCredentialAdminAuthorizer(mapOf(TEST_ADMIN_CLIENT_ID to TEST_ADMIN_SECRET)),
-      )
+      val observer = AdminAuthorizerObserver(real = suiteAuthorizer())
       binder.bind(AdminAuthorizer::class.java).toInstance(observer.injectableProxy)
       binder.bind(AdminAuthorizerObserver::class.java).toInstance(observer)
     }
