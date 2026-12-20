@@ -25,6 +25,7 @@ import org.sempods.mcp.pods.PodAuthorizationAnswer
 import org.sempods.mcp.pods.PodClientIdentity
 import org.sempods.mcp.pods.PodConnectStateStore
 import org.sempods.mcp.pods.PodOAuthClient
+import org.sempods.mcp.pods.PodOAuthException
 import org.sempods.mcp.pods.PodOAuthMetadata
 import org.sempods.mcp.pods.PodUrlPolicy
 import org.sempods.mcp.pods.readPodAuthorizationAnswer
@@ -162,14 +163,26 @@ fun Application.webUiEndpoint(
     // first connect takes the profile's own, and `/pods/separate` is a first connect.
     val identity = registration?.let { PodClientIdentity.profileOf(base, it.redirectUri) } ?: profile
     val redirectUri = PodClientIdentity.callbackUri(base, identity)
+    // A pod that refuses the registration gets the static client too: a pod may open DCR to its
+    // own origins only and still accept `did:web`. Any other failure stays one, so a pod that is
+    // briefly unwell does not hand a connection an identity it then keeps.
     val podClientId = reused
       ?: metadata.registrationEndpoint?.let {
-        podOAuthClient.registerClient(
-          metadata,
-          redirectUri,
-          softwareVersion = SempodsMcpVersion.current,
-          clientName = PodClientIdentity.clientName(identity),
-        )
+        try {
+          podOAuthClient.registerClient(
+            metadata,
+            redirectUri,
+            softwareVersion = SempodsMcpVersion.current,
+            clientName = PodClientIdentity.clientName(identity),
+          )
+        } catch (refused: PodOAuthException) {
+          if (!refused.isRegistrationRefused) throw refused
+          logger.info {
+            "pod '${forLog(podBaseUrl)}' refused registration (${refused.oauthErrorCode}) — " +
+              "presenting the static did:web client"
+          }
+          null
+        }
       }
       ?: PodClientIdentity.didWebClientId(base, identity)
     if (registration != null && registration.clientId != podClientId) {

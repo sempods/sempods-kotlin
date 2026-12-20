@@ -101,8 +101,10 @@ at `/.well-known/did.json` for the host-only identifier and at the profile's own
 both. No JWKS means the pod
 token's subject is trusted via the direct TLS token response (`subject_verified: false`). The convention is
 taken **only on a genuine 404** for the AS metadata — a transient failure propagates rather than
-silently downgrading a full pod. The machine MCP/AS endpoints stay at the root; `/_system` is the reserved system
-namespace.
+silently downgrading a full pod. The static client is also what a pod gets that publishes DCR but
+refuses this service's registration with an RFC 7591 §3.2.2 error, such as `invalid_redirect_uri` from a
+pod that registers only its own origins; any other DCR failure ends the connect. The machine MCP/AS
+endpoints stay at the root; `/_system` is the reserved system namespace.
 
 ## Read tools
 
