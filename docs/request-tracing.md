@@ -125,15 +125,19 @@ on the calling thread and re-binds it inside the virtual thread it submits to, a
 a deployment binds. Anything else handing work to
 an executor owes the same two lines.
 
+Work that starts outside a request runs on `AsyncWork` (`sempods-commons`), which binds the
+trace itself: a scheduled task runs under a trace of its own, and an executor's task under the
+trace bound where it was submitted. `BackgroundScope` in `sempods-commons-ktor` does the same for
+a coroutine. Its KDoc states the contract.
+
 ## Scope
 
 Propagation only. No OpenTelemetry SDK, no collector, no spans with timestamps — so there is no
 waterfall view, only a shared id across log lines. A collector added later reads the headers
 without any change here, which is why the standard was chosen over a bespoke one.
 
-All three services — the pod server, the identity service and the hosted MCP service — are wired. What is still open is narrower: work that starts *outside* a request
-carries no trace — `sempods-mcp`'s `TokenRefreshScheduler` sweep is the one that exists today, and
-its pod calls go out without a header.
+All three services — the pod server, the identity service and the hosted MCP service — are wired,
+work outside a request included.
 
 ## Tests
 

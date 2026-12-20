@@ -7,14 +7,13 @@ import org.sempods.mcp.persist.PodKey
 import org.sempods.mcp.persist.PodTokens
 import org.sempods.mcp.persist.TokenVaultDao
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.sempods.commons.ktor.lifecycle.BackgroundScope
+import org.sempods.commons.lifecycle.AsyncWork
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.StopStage
+import java.time.Duration
 import java.util.Date
 
 /** The tick, and the floor under it. A top-level function so the budget below can default off it. */
@@ -54,10 +53,8 @@ private fun tickIntervalMs(config: SempodsMcpConfig) =
  * [LeaseDao.tryAcquire] doubles as the renewal, and a dying leader's lease simply expires
  * (≤ [leaseTtlMs]) before another replica takes over.
  */
-// TODO: the sweep runs outside any request, so its pod calls carry no `traceparent` — one failed
-//  refresh cannot be followed into the pod's log. Binding a fresh trace per sweep iteration
-//  (`TraceContextHolder.with(TraceContext.random())`, or the coroutine element from
-//  `commons-ktor`) would close that; see `docs/request-tracing.md` §Scope.
+// Each tick runs as a task of a [BackgroundScope] on the service's [AsyncWork], under a trace of its
+// own, so a failed refresh can be followed into the pod's log.
 class TokenRefreshScheduler(
   private val config: SempodsMcpConfig,
   private val tokenVaultDao: TokenVaultDao,
@@ -71,39 +68,53 @@ class TokenRefreshScheduler(
   private val tierBudgetMs: Long = tickIntervalMs(config) / 2,
 ) {
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var job: Job? = null
+  private var lifecycle: ServiceLifecycle? = null
   private val intervalMs = tickIntervalMs(config)
 
-  fun start() {
+  /**
+   * Starts the loop on [work]; it ends when [lifecycle] stops. Once the stop begins, a sweep takes
+   * no further row, and the rotation under way may finish: one cut off after the pod rotated would
+   * leave the spent refresh token in the vault. Then the lease is handed over.
+   */
+  fun start(work: AsyncWork, lifecycle: ServiceLifecycle) {
     if (job != null) return
+    this.lifecycle = lifecycle
+    // Registered before the scope, so it runs after the scope has ended.
+    lifecycle.onStop(StopStage.WORK, "$TASK lease") { stop(it) }
+    val scope = BackgroundScope(TASK, work, lifecycle)
     // Outlive one missed tick so leadership does not flap, but expire fast enough that a dead
     // leader's replacement steps in well inside the refresh window.
     val leaseTtlMs = (2 * intervalMs).coerceAtLeast(90_000)
-    job = scope.launch {
-      logger.info {
-        "Pod token refresh loop started (window=${config.podTokenRefreshWindowSeconds}s, " +
-          "warmIdle=${config.podTokenWarmIdleSeconds}s, preserve=${config.podTokenFamilyPreserveSeconds}s, " +
-          "interval=${intervalMs}ms, instance=${instanceId.value})"
-      }
-      while (isActive) {
-        if (leaseDao.tryAcquire(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value, leaseTtlMs)) {
-          runCatching { refreshDueTokens() }.onFailure { logger.warn(it) { "refresh sweep failed" } }
-        } else {
-          logger.debug { "refresh-sweep lease held by another replica — skipping this tick" }
+    logger.info {
+      "Pod token refresh loop started (window=${config.podTokenRefreshWindowSeconds}s, " +
+        "warmIdle=${config.podTokenWarmIdleSeconds}s, preserve=${config.podTokenFamilyPreserveSeconds}s, " +
+        "interval=${intervalMs}ms, instance=${instanceId.value})"
+    }
+    job = scope.launchEvery(TASK, period = Duration.ofMillis(intervalMs), initialDelay = Duration.ZERO) {
+      if (leaseDao.tryAcquire(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value, leaseTtlMs)) {
+        runCatching { refreshDueTokens() }.onFailure {
+          if (it is CancellationException) throw it
+          logger.warn(it) { "refresh sweep failed" }
         }
-        delay(intervalMs)
+      } else {
+        logger.debug { "refresh-sweep lease held by another replica — skipping this tick" }
       }
     }
   }
 
-  fun stop() {
+  /**
+   * Ends the loop and releases the lease, within [timeout]. Best effort: a graceful shutdown hands
+   * the sweep over at once instead of the next leader waiting out the lease TTL, and a lease not
+   * released in time simply expires.
+   */
+  fun stop(timeout: Duration) {
     job?.cancel()
     job = null
-    // Best-effort early release so a graceful shutdown hands the sweep over immediately instead
-    // of the next leader waiting out the lease TTL.
-    runCatching { leaseDao.release(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value) }
+    runCatching { leaseDao.release(LeaseDao.TOKEN_REFRESH_SWEEP, instanceId.value, timeout) }
   }
+
+  private fun stopping() = lifecycle?.isStopping == true
 
   /**
    * One sweep: the warm tier first, then preservation. Both hand their rows to the shared
@@ -141,6 +152,7 @@ class TokenRefreshScheduler(
     )
     val deadline = now + tierBudgetMs
     for ((index, tokens) in due.withIndex()) {
+      if (stopping()) return
       if (index > 0 && System.currentTimeMillis() >= deadline) {
         logger.info { "warm pass out of budget after $index of ${due.size} — the rest refreshes on demand" }
         return
@@ -191,6 +203,7 @@ class TokenRefreshScheduler(
     val trigger = RefreshTrigger.Preserving(notRotatedSince)
     val deadline = now + tierBudgetMs
     for ((index, tokens) in due.rows.withIndex()) {
+      if (stopping()) return
       if (index > 0 && System.currentTimeMillis() >= deadline) {
         // Said out loud: a pass that stops early otherwise reads, from every signal at this level,
         // exactly like one that covered everything.
@@ -214,6 +227,9 @@ class TokenRefreshScheduler(
 
   companion object {
     private val logger = KotlinLogging.logger {}
+
+    /** The task's name, and the label of its log lines. */
+    const val TASK = "pod-token-refresh"
 
     /**
      * How many rows one tier reads per tick. Matched to what the time budget could spend anyway at

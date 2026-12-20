@@ -29,6 +29,10 @@ import org.sempods.pods.media.PodMediaModule
 import org.sempods.pods.media.impls.fs.FilesystemPodMediaStore
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.retrieval.FindAdapterObserver
+import org.sempods.commons.lifecycle.AsyncWork
+import org.sempods.commons.lifecycle.AsyncWorkObserver
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.pods.store.PodGraphStoresObserver
 import okhttp3.OkHttpClient
 import java.nio.file.Files
@@ -140,6 +144,15 @@ data class SempodsTestModule(
    * The suite does not set `SEMPODS_SECRET_KEY`, so it brings its own key. How a deployment
    * resolves one is `PodSecretKeyTest`'s.
    */
+  /** The server's async work, observed per trace: a `withSetup` block sees the tasks its requests fan out to. */
+  @Provides
+  @Singleton
+  fun asyncWorkObserver(lifecycle: ServiceLifecycle): AsyncWorkObserver = AsyncWorkObserver(VirtualThreadAsyncWork(lifecycle))
+
+  @Provides
+  @Singleton
+  fun asyncWork(observer: AsyncWorkObserver): AsyncWork = observer
+
   @Provides
   @Singleton
   fun provideSecretCipher(): SecretCipher = SecretCipher(ByteArray(SecretCipher.KEY_BYTES) { (it + 1).toByte() })

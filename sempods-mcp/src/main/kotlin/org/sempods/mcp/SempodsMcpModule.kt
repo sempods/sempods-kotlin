@@ -4,6 +4,9 @@ import com.google.inject.Provides
 import com.google.inject.Singleton
 import com.mongodb.client.MongoDatabase
 import org.sempods.commons.guice.BaseModule
+import org.sempods.commons.lifecycle.AsyncWork
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.commons.mongo.MongoModule
 import org.sempods.mcp.audit.AuditLog
 import org.sempods.mcp.oauth.IdentityProvider
@@ -100,6 +103,13 @@ class SempodsMcpModule(private val config: SempodsMcpConfig) : BaseModule() {
     // dependency nobody declared.
     binder().requireExplicitBindings()
   }
+
+  /** What runs beside the requests, and the order it stops in; `startSempodsMcp` drives it. */
+  @Provides @Singleton
+  fun serviceLifecycle(): ServiceLifecycle = ServiceLifecycle()
+
+  @Provides @Singleton
+  fun asyncWork(lifecycle: ServiceLifecycle): AsyncWork = VirtualThreadAsyncWork(lifecycle)
 
   @Provides @Singleton
   fun objectMapper(): ObjectMapper = jacksonObjectMapper()

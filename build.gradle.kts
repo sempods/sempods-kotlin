@@ -395,7 +395,7 @@ subprojects {
     "sempods-auth-core" to "`OneTimeStore`, `RefreshTokenStore` and `BrowserSignIn` take a Kotlin lambda",
     "sempods-mcp-core" to "`PodToolPlan.Call` and `ReauthorizeChallengeStore` take a Kotlin lambda",
     "sempods-commons-ktor" to "its surface is a `kotlin.coroutines.CoroutineContext.Element`, whose " +
-      "inherited `fold` is a Kotlin function type",
+      "inherited `fold` is a Kotlin function type, and `BackgroundScope`, which takes `suspend` blocks",
   )
 
   if (name in publishedModules) {

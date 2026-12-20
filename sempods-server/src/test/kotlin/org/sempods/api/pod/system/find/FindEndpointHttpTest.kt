@@ -12,9 +12,12 @@ import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.getAll
 import org.eclipse.rdf4j.model.Model
 import org.junit.jupiter.api.Test
+import org.sempods.client.SempodsFindQuery
+import org.sempods.client.SempodsStatusException
 import java.io.ByteArrayInputStream
 import java.net.URI
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -522,5 +525,29 @@ class FindEndpointHttpTest : SempodsIntegrationTest() {
       .execute()
 
     assertPodBearerChallenge(response, pod.name)
+  }
+
+  @Test
+  fun `each adapter of a find runs as a task of the async work, under the request's trace`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val needle = "fanout${TestUtil.randomId()}"
+    newPublicEvent(pod.name, "$needle party")
+
+    val found = podAs(pod.name).find().text(SempodsFindQuery.text(needle))
+
+    assertEquals(200, found.status)
+    assertTrue(asyncWork.ran.size >= 2, "the SPARQL adapter and the setup's engine: ${asyncWork.ran}")
+    assertTrue(asyncWork.ran.all { it == "find" }, asyncWork.ran.toString())
+  }
+
+  @Test
+  fun `a find whose fan-out the pool refuses answers 500`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    asyncWork.refuse("find")
+
+    val refused = assertFailsWith<SempodsStatusException> { podAs(pod.name).find().text(SempodsFindQuery.text("anything")) }
+
+    assertEquals(500, refused.status)
+    assertEquals(emptyList(), asyncWork.ran)
   }
 }

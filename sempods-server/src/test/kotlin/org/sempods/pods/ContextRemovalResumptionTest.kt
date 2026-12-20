@@ -1,41 +1,48 @@
 package org.sempods.pods
 
 import org.junit.jupiter.api.Test
+import org.sempods.commons.lifecycle.ManualAsyncWork
+import org.sempods.pods.ContextRemovalResumption.Companion.TASK
 import java.time.Duration
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 internal class ContextRemovalResumptionTest {
 
   private val retries = listOf(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(3))
+  private val work = ManualAsyncWork()
 
   @Test
   fun `a failed scan and removals that failed again are scanned again after each wait`() {
     val answers = ArrayDeque<() -> Int>(listOf({ throw IllegalStateException("MongoDB is not there yet") }, { 1 }, { 0 }))
-    val waited = mutableListOf<Duration>()
 
-    assertTrue(ContextRemovalResumption.resume({ answers.removeFirst()() }, retries) { waited += it })
+    ContextRemovalResumption.resume(work, { answers.removeFirst()() }, retries)
 
-    assertEquals(retries.take(2), waited)
+    assertEquals(listOf(TASK), work.advance(), "the first scan runs at once")
+    assertEquals(listOf(Duration.ofSeconds(1)), work.scheduled.map { it.dueIn })
+    assertEquals(listOf(TASK), work.advance(Duration.ofSeconds(1)))
+    assertEquals(listOf(Duration.ofSeconds(2)), work.scheduled.map { it.dueIn })
+    assertEquals(listOf(TASK), work.advance(Duration.ofSeconds(2)))
     assertTrue(answers.isEmpty())
+    assertEquals(emptyList(), work.scheduled, "the last scan left nothing")
   }
 
   @Test
   fun `a scan that leaves nothing ends at once`() {
-    val waited = mutableListOf<Duration>()
+    ContextRemovalResumption.resume(work, { 0 }, retries)
 
-    assertTrue(ContextRemovalResumption.resume({ 0 }, retries) { waited += it })
-
-    assertEquals(emptyList(), waited)
+    assertEquals(listOf(TASK), work.advance())
+    assertEquals(emptyList(), work.scheduled)
   }
 
   @Test
   fun `removals still failing after the last wait are left for the next start`() {
     var scans = 0
 
-    assertFalse(ContextRemovalResumption.resume({ scans++; 1 }, retries) {})
+    ContextRemovalResumption.resume(work, { scans++; 1 }, retries)
+    work.advance(Duration.ofMinutes(1))
 
     assertEquals(retries.size + 1, scans)
+    assertEquals(emptyList(), work.scheduled)
   }
 }

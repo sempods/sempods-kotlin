@@ -1,5 +1,8 @@
 package org.sempods.mcp.pods
 
+import org.sempods.commons.lifecycle.ServiceLifecycle
+import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
+import java.time.Duration
 import com.mongodb.ConnectionString
 import com.mongodb.MongoClientSettings
 import com.mongodb.client.MongoClient
@@ -10,7 +13,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.spyk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.bson.Document
 import org.junit.jupiter.api.AfterAll
@@ -25,6 +30,7 @@ import org.sempods.mcp.persist.LeaseDao
 import org.sempods.mcp.persist.PodKey
 import org.sempods.mcp.persist.PodTokens
 import org.sempods.mcp.persist.TokenVaultDao
+import java.util.Collections
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -306,16 +312,38 @@ class TokenRefreshSchedulerTest {
 
     val (warm, preserved) = recordSweptPods()
     val scheduler = scheduler(instance = "replica-a")
-    scheduler.start()
+    val lifecycle = ServiceLifecycle()
+    scheduler.start(VirtualThreadAsyncWork(lifecycle), lifecycle)
     try {
       delay(500)
       assertTrue(warm.isEmpty() && preserved.isEmpty(), "a replica without the lease must not sweep")
     } finally {
-      scheduler.stop()
+      lifecycle.stop(Duration.ofSeconds(5))
     }
 
     // And the holder does sweep, on the same rows.
     scheduler(instance = "replica-b").refreshDueTokens()
     assertEquals(1, preserved.size)
+  }
+
+  @Test
+  fun `a stop lets the rotation under way finish, takes no further row, and hands the lease over`() {
+    seed("first", rotatedAt = Date(System.currentTimeMillis() - 40 * DAY_MS))
+    seed("second", rotatedAt = Date(System.currentTimeMillis() - 40 * DAY_MS))
+    val started = CompletableDeferred<Unit>()
+    val finished = Collections.synchronizedList(mutableListOf<String>())
+    coEvery { provider.refreshIfDue(any(), any()) } coAnswers {
+      started.complete(Unit)
+      delay(300) // the pod rotated; verifying and persisting takes a moment
+      finished += firstArg<PodTokens>().pod
+    }
+    val lifecycle = ServiceLifecycle()
+    scheduler(config(warmIdleSeconds = 0)).start(VirtualThreadAsyncWork(lifecycle), lifecycle)
+    runBlocking { withTimeout(5_000) { started.await() } }
+
+    lifecycle.stop(Duration.ofSeconds(5))
+
+    assertEquals(1, finished.size, "the rotation under way finished, and no other row was started")
+    assertTrue(leases.tryAcquire(LeaseDao.TOKEN_REFRESH_SWEEP, "replica-b", 60_000), "the lease was released")
   }
 }
