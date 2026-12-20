@@ -17,8 +17,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The graph store contract against [ConnectionGraphStore] over one [repository] that holds every
- * pod, each context a graph under `{pod}/_system/contexts/`. Statements of no pod sit beside them,
- * in the default graph and in a graph of their own, as on a store that tenants share.
+ * pod, each context a graph under `{pod}/_system/contexts/` and its sequence in
+ * [ConnectionGraphStore.journalGraph]. Statements of no pod sit beside them, in the default graph
+ * and in a graph of their own, as on a store that tenants share.
  */
 abstract class SharedRepositoryContractTest(protected val repository: Repository) : PodGraphStoresContractTest() {
 
@@ -41,8 +42,9 @@ abstract class SharedRepositoryContractTest(protected val repository: Repository
 
     override fun drop(pod: PodRef) {
       repository.connection.use { conn ->
+        val journal = ConnectionGraphStore.journalGraph(pod)
         val graphs = conn.contextIDs.use { ids ->
-          ids.filterIsInstance<IRI>().filter { ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
+          ids.filterIsInstance<IRI>().filter { it == journal || ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
         }
         // `clear()` without a context clears every graph of the store.
         if (graphs.isNotEmpty()) conn.clear(*graphs.toTypedArray())

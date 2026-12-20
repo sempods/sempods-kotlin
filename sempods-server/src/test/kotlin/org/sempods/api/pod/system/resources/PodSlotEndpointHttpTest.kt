@@ -6,6 +6,9 @@ import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.pods.contexts.persist.PodContextsDao
+import org.sempods.pods.journal.ChangeRecord
+import org.sempods.pods.journal.PodJournal
+import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.seedResource
 import org.sempods.pods.store.spi.CommitReceipt
@@ -49,6 +52,9 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var podContextsDao: PodContextsDao
+
+  @Inject
+  private lateinit var podJournal: PodJournal
 
   private val httpClient by lazy { http.followingRedirects }
   private val objectMapper = JsonMappers.default()
@@ -175,12 +181,12 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
     podFacade.seedResource(sempodsTestFactory.ref(pod), URI(bob), LinkedHashModel().apply {
       add(Values.iri(bob), Values.iri(age), Values.literal("1", XSD.INTEGER), Values.iri(contextUri.toString()))
     })
-    // A store that normalises a value: `01` is the `1` it holds, so the commit changes nothing.
+    // A store that normalises a value: `01` is the `1` it holds, so the change changes nothing.
     val real = graphStores.real
     graphStores.answerWith(object : PodGraphStores by real {
       override fun forPod(pod: PodRef): PodGraphStore? = real.forPod(pod)?.let { store ->
         object : PodGraphStore by store {
-          override fun commit(change: GraphChange): CommitReceipt = CommitReceipt.unchanged()
+          override fun net(change: GraphChange): CommitReceipt = CommitReceipt.unchanged()
         }
       }
     })
@@ -456,16 +462,17 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
       add(Values.iri(bob), children, Values.iri(carol), Values.iri(ctxA.toString()))
       add(Values.iri(bob), children, Values.iri(carol), Values.iri(ctxB.toString()))
     })
-    val before = graphStores.commits.size
+    val podId = checkNotNull(pod.id).toPodId()
+    val before = checkNotNull(podJournal.head(podId)).sequence
 
     val replaced = podAs(pod.name, bearer = tokenA).slots().put(bob, schemaChildren, SempodsContent.of("""[{"@id":"$dave"}]"""), inContext(ctxA))
 
     assertEquals(204, replaced.status)
-    val commit = graphStores.commits.drop(before).single()
-    assertEquals(Values.iri(ctxA.toString()), commit.change.context)
-    assertEquals(setOf(Values.iri(dave)), commit.receipt.added.objects())
-    assertEquals(setOf(Values.iri(carol)), commit.receipt.removed.objects())
-    assertEquals(setOf(Values.iri(ctxA.toString())), commit.receipt.added.contexts() + commit.receipt.removed.contexts())
+    val change = podJournal.records(podId, after = before, upTo = Long.MAX_VALUE).complete.single().change as ChangeRecord.Change.Data
+    assertEquals(Values.iri(ctxA.toString()), change.context)
+    assertEquals(setOf(Values.iri(dave)), change.added.objects())
+    assertEquals(setOf(Values.iri(carol)), change.removed.objects())
+    assertEquals(setOf(Values.iri(ctxA.toString())), change.added.contexts() + change.removed.contexts())
     assertEquals(
       setOf(Values.iri(carol)),
       assertNotNull(podFacade.getResource(ref, URI(bob), listOf(ctxB))).objects(),

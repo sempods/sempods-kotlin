@@ -12,6 +12,7 @@ import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.sempods.pods.applyNext
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
@@ -177,12 +178,12 @@ class ConnectionGraphStoreIsolationTest {
   fun `a commit to a context that is not the pod's is refused and changes nothing`() {
     val statement = repository.valueFactory.createStatement(shared, name, literal("Alice's, in Bob's"))
 
-    assertFailsWith<IllegalArgumentException> { alice.commit(GraphChange.Delta(bobNotes, added = listOf(statement), removed = emptyList())) }
-    assertFailsWith<IllegalArgumentException> { alice.commit(GraphChange.DropContext(bobNotes)) }
-    assertFailsWith<IllegalArgumentException> { alice.commit(GraphChange.DropContext(metadata)) }
+    assertFailsWith<IllegalArgumentException> { alice.applyNext(GraphChange.Delta(bobNotes, added = listOf(statement), removed = emptyList())) }
+    assertFailsWith<IllegalArgumentException> { alice.applyNext(GraphChange.DropContext(bobNotes)) }
+    assertFailsWith<IllegalArgumentException> { alice.applyNext(GraphChange.DropContext(metadata)) }
 
     assertEquals(setOf<Value>(literal("Bob's")), bob.resource(shared, all).objects())
-    assertTrue(alice.commit(GraphChange.DropContext(alicePrivate)).changed)
+    assertTrue(alice.applyNext(GraphChange.DropContext(alicePrivate)).changed)
     assertEquals(setOf<Value>(literal("Bob's")), bob.resource(shared, all).objects())
   }
 
@@ -198,7 +199,7 @@ class ConnectionGraphStoreIsolationTest {
     assertTrue(alice.resource(shared, GraphScope.Contexts(strays)).isEmpty())
     assertTrue(alice.column("SELECT ?o FROM <$beside> FROM <$escaping> WHERE { <$shared> ?p ?o }", "o").isEmpty())
     for (graph in strays) {
-      assertFailsWith<IllegalArgumentException> { alice.commit(GraphChange.DropContext(graph)) }
+      assertFailsWith<IllegalArgumentException> { alice.applyNext(GraphChange.DropContext(graph)) }
     }
   }
 

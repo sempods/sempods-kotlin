@@ -1,8 +1,8 @@
 # The collection layer (IST)
 
-What the pod server stores that is not RDF. The RDF itself lives in the MemoryStore; its durable
-form is the pod's journal (`journal`, `journal.heads`, `journal.checkpoints`) and the restart base
-in `resources` — see
+What the pod server stores that is not RDF. The RDF itself lives in the pod's store. The pod's
+journal (`journal`, `journal.heads`, `journal.checkpoints`) decides each write, and the in-memory
+store comes back from it and the restart base in `resources` — see
 [`../src/main/kotlin/org/sempods/pods/AGENTS.md`](../src/main/kotlin/org/sempods/pods/AGENTS.md) and
 `write-through.md`. This document is about the others.
 

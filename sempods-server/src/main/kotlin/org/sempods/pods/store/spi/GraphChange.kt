@@ -8,7 +8,7 @@ import org.eclipse.rdf4j.model.impl.LinkedHashModel
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 
 /**
- * What one [PodGraphStore.commit] changes, in one context: no write spans contexts
+ * What one write changes, in one context: no write spans contexts
  * ([`SPS-CRUD-013`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-013)).
  * Deleting a resource in all its contexts is [PodGraphStores.drop]'s business when a pod goes, never
  * a change.
@@ -70,18 +70,17 @@ sealed interface GraphChange {
 }
 
 /**
- * What a [PodGraphStore.commit] changed: the statements it added and the ones it removed, each in
- * its context. Net, so a statement the store already held is not in [added], and one it did not
- * hold is not in [removed]. Both are read-only.
+ * What a change changes in a store ([PodGraphStore.net]) or changed ([PodGraphStore.apply]): the
+ * statements it added and the ones it removed, each in its context. Net, so a statement the store
+ * already held is not in [added], and one it did not hold is not in [removed]. Both are read-only.
  *
  * A store that matches a literal by its value, as TDB2 does, and cannot say which statement it
  * matched names each statement as the change wrote it. Its [added] may then name a literal it held
  * already, beside the removal of another literal of that subject and predicate, or two spellings
- * of one value that it holds as one. A commit that only spells a value another way counts as a
+ * of one value that it holds as one. A change that only spells a value another way counts as a
  * change. `ConnectionGraphStore` over SPARQL text is such a store.
  *
- * An empty receipt is a commit that changed nothing. The change sequence that names a commit
- * arrives with the pod's journal ([#143](https://github.com/sempods/sempods-kotlin/issues/143)).
+ * An empty receipt is a change that changes nothing.
  */
 class CommitReceipt internal constructor(added: Model, removed: Model, copy: Boolean) {
 
@@ -92,20 +91,20 @@ class CommitReceipt internal constructor(added: Model, removed: Model, copy: Boo
 
   val removed: Model = if (copy) LinkedHashModel(removed).unmodifiable() else removed.unmodifiable()
 
-  /** Whether the commit changed the store. */
+  /** Whether the change changes the store. */
   val changed: Boolean get() = added.isNotEmpty() || removed.isNotEmpty()
 
   override fun toString(): String = "CommitReceipt(+${added.size}, -${removed.size})"
 
   companion object {
 
-    /** A commit that changed nothing. */
+    /** A change that changes nothing. */
     @JvmStatic
     fun unchanged(): CommitReceipt = CommitReceipt(LinkedHashModel(), LinkedHashModel())
 
     /**
      * A receipt that keeps [added] and [removed] as read-only views rather than copying them, so a
-     * large commit does not hold its statements twice. The caller hands both over and changes
+     * large change does not hold its statements twice. The caller hands both over and changes
      * neither afterwards.
      */
     internal fun taking(added: Model, removed: Model): CommitReceipt = CommitReceipt(added, removed, copy = false)

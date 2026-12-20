@@ -91,12 +91,12 @@ class InMemoryPodRepositoryApplyTest {
 
     assertEquals(setOf(nameA), receipt.added.withoutContext(), "the type was held already")
     assertTrue(receipt.removed.isEmpty(), "a statement that was not held is not removed")
-    val appliedBefore = repo.applied
+    val appliedBefore = repo.sequence
 
     val again = repo.commitApplied(GraphChange.Delta(ctx, added = listOf(typed, nameA), removed = emptyList()))
 
     assertFalse(again.changed)
-    assertEquals(appliedBefore, repo.applied, "an unchanged commit makes no record")
+    assertEquals(appliedBefore, repo.sequence, "an unchanged commit makes no record")
   }
 
   @Test
@@ -149,21 +149,19 @@ class InMemoryPodRepositoryApplyTest {
     val fewer = LinkedHashModel(listOf(inContext(typed)))
     val other = LinkedHashModel(listOf(inContext(typed), inContext(statement(iri, name, Values.literal("never held")))))
     listOf(fewer, other).forEach { removed ->
-      val record = ChangeRecord(repo.podId, repo.applied + 1, "write-bad", Instant.now(), StateHash.EMPTY, ChangeRecord.Change.ContextRemoved(ctx, removed))
+      val record = ChangeRecord(repo.podId, repo.sequence + 1, "write-bad", Instant.now(), StateHash.EMPTY, ChangeRecord.Change.ContextRemoved(ctx, removed))
 
-      assertFailsWith<IllegalStateException> { repo.apply(record) }
+      assertFailsWith<IllegalStateException> { repo.applyRecord(record) }
 
       assertEquals(setOf(typed, named), repo.statementsOf(iri, ctx).withoutContext(), "the context is as it was")
     }
   }
 
-  private var sequence = 0L
-
   /** What the journal writer does once the head moved: the store applies the record. */
   private fun InMemoryPodRepository.commitApplied(change: GraphChange): CommitReceipt {
-    val net = net(change) ?: return CommitReceipt.unchanged()
-    val record = ChangeRecord(podId, ++sequence, "write-$sequence", Instant.now(), StateHash.EMPTY, net)
-    apply(record)
+    val net = changeOf(change) ?: return CommitReceipt.unchanged()
+    val record = ChangeRecord(podId, sequence + 1, "write-${sequence + 1}", Instant.now(), StateHash.EMPTY, net)
+    applyRecord(record)
     return CommitReceipt(record.added, record.removed)
   }
 

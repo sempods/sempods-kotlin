@@ -11,8 +11,9 @@ record; the store applies it afterwards. Three collections hold it (package `jou
 
 - `journal` — the change records, one per commit that changed something and one per context's
   removal, numbered per pod without gaps. Record 0 starts the chain. A record over 15 MiB of N-Quads
-  is stored in parts, one document each. Only record 0 and the records from the restart base's
-  checkpoint up to the head are kept.
+  is stored in parts, one document each. Only record 0 and the records from the store's position up
+  to the head are kept: from the restart base's checkpoint for the in-memory store, from the
+  sequence it applied for a kept store.
 - `journal.heads` — one document per pod: the sequence decided last, the write id of its record, the
   pod's writer and the state hash after it.
 - `journal.checkpoints` — how far each consumer of the journal has applied it.
@@ -21,9 +22,18 @@ Every write to them waits for a majority's on-disk journal (`WriteConcern.MAJORI
 whatever the connection string asks for. A decided write has been answered, so it has to survive a
 crash of MongoDB.
 
-The in-memory store (`MemoryStore` behind each `InMemoryPodRepository`) is volatile. It comes back
-from the **restart base**: the consumer of the journal that keeps the pod's quads as `resources`
-rows, one per `(resource, context)`, with its checkpoint.
+A pod's store is one of two kinds:
+
+- **The in-memory store** (`MemoryStore` behind each `InMemoryPodRepository`) is volatile. It comes
+  back from the **restart base**: the consumer of the journal that keeps the pod's quads as
+  `resources` rows, one per `(resource, context)`, with its checkpoint.
+- **A kept store**, a deployment's own `PodGraphStores`, keeps its statements and, beside them, the
+  sequence of the last record it applied (`PodGraphStore.applied`). It moves both in one transaction
+  (`apply`), so it needs no restart base. `ConnectionGraphStore` keeps the sequence as
+  `<{pod}/_system/journal> rdf:value 7` in the graph of that IRI, outside the pod's contexts.
+
+`JournaledStores` is the pod layer's way to either: it brings the store to the head before it is
+read or written, and has the journal decide each write.
 
 Pod media assignments, grants and the context registry are outside the journal. Their cascades live
 in `ContextRemoval` and `SempodsFacade.deletePod`.
@@ -60,31 +70,37 @@ goes through `PodGraphStores.drop` (see "Pod deletion" below).
 
 ### The commit
 
-`InMemoryPodRepository.commit` hands the change to `JournalWriter`, under the store's write lock:
+`JournaledStores.commit` hands the change to `JournalWriter`, in the pod's write block, and on the
+in-memory store under its write lock:
 
-1. **Net.** The store says what the change changes now: the statements of `added` it does not hold
-   and those of `removed` it holds, or every statement of a dropped context. A delta that changes
-   nothing ends here, with no record. A delta that would leave a restart base row over 15 MiB fails
-   here too: the base could never write that row, and would stop at its record for good.
+1. **Net.** The store says what the change changes now (`PodGraphStore.net`): the statements of
+   `added` it does not hold and those of `removed` it holds, or every statement of a dropped
+   context. A delta that changes nothing ends here, with no record. On the in-memory store, a delta
+   that would leave a restart base row over 15 MiB fails here too: the base could never write that
+   row, and would stop at its record for good. A kept store that applied no record yet starts the
+   pod's chain here: record 0 carries the hash of what it holds, and the store applies it.
 2. **Stage.** The writer writes the record under `head + 1`, with the state hash moved by the net
    delta. A large record goes in parts, part 0 first; each names its index and how many there are.
    A record above the head is not decided.
 3. **Decide.** It moves the head to `head + 1` in one update of the head document, on the condition
    that the head still names the sequence it read and this writer. Once the head moved, the write
    happened.
-4. **Apply.** The store applies the record, in one `SNAPSHOT` transaction. Readers see the change
+4. **Apply.** The store applies the record, in one `SNAPSHOT` transaction, only on top of the record
+   before it (R3): a kept store moves its sequence in the same transaction. Readers see the change
    from here on.
-5. **Restart base.** The base rewrites the rows of the resources and contexts the record touches,
-   then moves its checkpoint and deletes the records below it. It takes the record as the writer
-   holds it, and reads from the journal only the records below it that it has not applied yet. Record 0 stays, and so does the
-   record at the checkpoint: a load whose checkpoint is at the head checks it is there. With the
-   head at 9 and the checkpoint at 7, the journal holds records 0, 7, 8 and 9.
+5. **Retention.** On the in-memory store, the restart base rewrites the rows of the resources and
+   contexts the record touches, then moves its checkpoint and deletes the records below it. It takes
+   the record as the writer holds it, and reads from the journal only the records below it that it
+   has not applied yet. With the head at 9 and the checkpoint at 7, the journal holds records 0, 7,
+   8 and 9. A kept store holds the record now, and the journal deletes the records below it: with
+   the store at 9, records 0 and 9 stay. Record 0 stays, and so does the record at the store's
+   position: a load at the head checks it is there.
 
 Dropping a context always takes a record, so removing an empty context leaves a trace. One record
 carries the removal and the quads it removes; the registry row goes after it. The commit holds those
 quads once, as one model that the record, the receipt and the restart base share, beside their
-N-Quads text while the record is staged. The store checks them against the context statement by
-statement as it applies the record.
+N-Quads text while the record is staged. The in-memory store checks them against the context
+statement by statement as it applies the record; a kept store checks that its receipt names them.
 
 **A context's removal can be resumed.** `ContextRemoval` first marks the registry row
 (`removingSince`), then runs the steps of `ContextRemovalSteps`: it revokes the grants, pulls the
@@ -113,9 +129,9 @@ the record.
 | Where it fails | What happened | What follows |
 |---|---|---|
 | Before the head moved | Nothing. A staged record, or some of its parts, is above the head | The writer deletes it. The next write first looks for any part at its sequence: this writer's leftovers go, another writer's refuse the write |
-| The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is dropped and loads again |
+| The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is brought to the head again |
 | The head names another writer | Nothing | The write fails (R1) |
-| The apply | The write happened | The store is dropped; the pod's next request loads it with the record |
+| The apply | The write happened | The pod's next request brings the store to the head with the record: the in-memory store is dropped and loads again, a kept store replays it. With a kept store at 8 and the head at 9, the journal keeps records 8 and 9 until then |
 | The restart base | The write happened | The base catches up with the next commit or the next load. It stops before a missing record or one with a part missing, so its checkpoint never passes one |
 
 A record has no size limit of its own. One quad over 15 MiB fails before it is staged, as does a
@@ -124,7 +140,8 @@ row over the limit at step 1.
 A caller that still holds a store the cache dropped goes on in the store loaded after it, for the
 same pod. A closed Sail would open again empty.
 
-`PodJournalFaultTest` makes each of these fail as a crash or a lost answer would.
+`PodJournalFaultTest` makes each of these fail as a crash or a lost answer would, and
+`KeptStoreJournalTest` does so over a kept store.
 
 ### Resource boundary — no blank nodes, RFC 3987 IRIs only
 
@@ -164,11 +181,12 @@ names what a record of the lifecycle would need.
 
 ## Reads
 
-Reads are served from the **store**, through the `PodGraphStore` that `PodGraphStores.forPod`
-hands out: resource reads and SPARQL alike run over a read connection. They enter **no** write block
-and take **no** write lock — the `MemoryStore` serves concurrent reads while a commit runs, and a
-reader sees the state before the commit or after it (SNAPSHOT isolation). The store holds this pod alone, so a read of all contexts
-reads the whole store. What each read returns is on `PodGraphStore`.
+Reads are served from the **store**, through the `PodGraphStore` that `JournaledStores.forPod`
+hands out once the store is at the head: resource reads and SPARQL alike run over a read
+connection. They enter **no** write block and take **no** write lock — the store serves concurrent
+reads while a record is applied, and a reader sees the state before the apply or after it (SNAPSHOT
+isolation). The in-memory store holds this pod alone, so a read of all contexts reads the whole
+store. What each read returns is on `PodGraphStore`.
 
 Domain listings such as `findEvents` are not a sempods concern: they live in the consuming
 application as SPARQL-native queries over the pod — sempods exposes only generic SPARQL.
@@ -233,13 +251,32 @@ Until it is decided, one way out accepts the rows as they stand: delete the pod'
 `journal` and `journal.checkpoints` (`podId`) and in `journal.heads` (`_id`), and restart the
 server. The next load starts the pod's journal again at record 0, and what the rows lack is gone.
 
+### A kept store
+
+`JournaledStores` brings a kept store to the head on the pod's first request in a process, in the
+pod's write block, and again after an apply failed:
+
+1. the journal's records after the sequence the store applied, up to the head, each applied with
+   all its parts as `PodGraphStore.apply` applies a record;
+2. a check of the state reached, every quad of the pod's contexts, against the head's hash.
+
+Then the journal deletes the records below the store's sequence. A store that applied none while
+the pod has a head replays from record 0, and finds a gap where the records it needs were deleted:
+a store emptied or replaced after it applied them. A head that is missing while the store applied
+records or the journal holds some, or a store ahead of the head, is an inconsistent head. The
+findings are those of the table above, rows short of the old count aside, and each refuses writes;
+the store serves the state it reached.
+
 ## Pod deletion
 
 A pod's store is set up through `PodGraphStores.create` before its registry row is written
-(`AdminPodsEndpoint`). The in-memory backend starts a new pod's chain at its first load.
+(`AdminPodsEndpoint`). The in-memory backend starts a new pod's chain at its first load, a kept
+store at the pod's first write.
 
 `SempodsFacade.deletePod` drops the pod's store through `PodGraphStores.drop` while the registry row
-is still there: here the restart base's rows, the journal and the cached `MemoryStore`. It removes the
+is still there: here the restart base's rows, the journal and the cached `MemoryStore`. A kept store
+drops its sequence with its statements, so a pod created again under the name starts on a store
+that applied none. It removes the
 rows and the journal by the pod's id as well, whatever the binding, since a deployment that moved to
 a store of its own can still hold them from before. The rest of the cascade, and its order, are the facade's.
 

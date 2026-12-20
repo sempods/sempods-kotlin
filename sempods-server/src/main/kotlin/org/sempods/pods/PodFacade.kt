@@ -31,16 +31,17 @@ import org.eclipse.rdf4j.model.impl.SimpleValueFactory
  * The pod server's own way in: endpoints call this directly, with no service abstraction in front
  * of it. A consumer outside the process arrives over HTTP instead.
  *
- * Resources are read from and written to the store [PodGraphStores.forPod] hands out for the pod.
- * A write runs in the pod's write block ([writeBlock]): it reads what it changes in one context,
- * stages the net [GraphChange.Delta] against that read, and commits it (`write-through.md`
- * §"The write block").
+ * Resources are read from and written to the store [PodGraphStores.forPod] hands out for the pod,
+ * through [JournaledStores], which brings it to the head of the pod's journal and decides each write
+ * there. A write runs in the pod's write block ([writeBlock]): it reads what it changes in one
+ * context, stages the net [GraphChange.Delta] against that read, and commits it
+ * (`write-through.md` §"The write block").
  *
  * See docs/architecture/module-layering.md.
  */
 class PodFacade @Inject internal constructor(
   private val sempodsFacade: SempodsFacade,
-  private val podGraphStores: PodGraphStores,
+  private val stores: JournaledStores,
   private val podDao: PodDao,
   private val podContextsDao: PodContextsDao,
   private val sempodsUriBuilder: SempodsUriBuilder,
@@ -51,7 +52,7 @@ class PodFacade @Inject internal constructor(
 
   /** [pod]'s store, or `404` where this deployment holds none. */
   private fun store(pod: PodRef): PodGraphStore =
-    podGraphStores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
+    stores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
 
   /**
    * Runs [block] as [pod]'s write block: no other write to the pod runs until it returns
@@ -103,7 +104,8 @@ class PodFacade @Inject internal constructor(
 
   /** Commits [change] to [pod]'s store and moves the pod's `lastModifiedAt` when the store changed. */
   private fun commit(pod: PodRef, change: GraphChange): Boolean {
-    val changed = store(pod).commit(change).changed
+    val receipt = stores.commit(pod, change) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
+    val changed = receipt.changed
     if (changed) {
       podDao.updateLastModifiedAt(pod.name)
     }

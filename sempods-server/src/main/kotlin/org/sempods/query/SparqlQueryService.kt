@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.JournaledStores
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.store.spi.SparqlRead
 import org.sempods.query.impls.connections.PodConnectionsGraphStores
@@ -59,9 +60,19 @@ import java.time.Duration
  * A read that runs into the time limit fails with [SparqlExecutionBoundException], wherever the
  * result is being read when it does: in these methods, or in the writer and source they hand back.
  */
-class SparqlQueryService @Inject constructor(
-  private val stores: PodGraphStores,
+class SparqlQueryService private constructor(
+  private val forPod: (PodRef) -> PodGraphStore?,
 ) {
+
+  /**
+   * Reads the stores [stores] hands out as they are. The pod server's own composition provides one
+   * that first brings a store to the head of its pod's journal.
+   */
+  @Inject
+  constructor(stores: PodGraphStores) : this(stores::forPod)
+
+  /** Reads each pod's store as [stores] brings it to the head of the pod's journal. */
+  internal constructor(stores: JournaledStores) : this(stores::forPod)
 
   /** Reads through a deployment's [PodConnections], as before [PodGraphStores] existed. */
   @Suppress("DEPRECATION")
@@ -201,7 +212,7 @@ class SparqlQueryService @Inject constructor(
   }
 
   private fun storeOf(pod: PodRef): PodGraphStore =
-    stores.forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
+    forPod(pod) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
 
   private fun read(query: String, bindings: Map<String, Value> = emptyMap()) =
     SparqlRead(text = query, timeout = MAX_EXECUTION_TIME, bindings = bindings)

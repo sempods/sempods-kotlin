@@ -30,9 +30,11 @@ interface PodGraphStores {
   fun create(pod: PodRef)
 
   /**
-   * Removes [pod]'s store and every statement in it. The pod server calls it while the pod's
-   * registry row is still there, or when writing that row failed after [create]. The one way a
-   * resource goes from all its contexts at once. Dropping a store that is not there does nothing.
+   * Removes [pod]'s store, every statement in it and the sequence it applied
+   * ([PodGraphStore.applied]): a pod created again under the name starts with a store that applied
+   * none. The pod server calls it while the pod's registry row is still there, or when writing that
+   * row failed after [create]. The one way a resource goes from all its contexts at once. Dropping a
+   * store that is not there does nothing.
    */
   fun drop(pod: PodRef)
 }

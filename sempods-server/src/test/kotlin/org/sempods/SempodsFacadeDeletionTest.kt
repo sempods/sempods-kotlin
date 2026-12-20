@@ -7,6 +7,7 @@ import io.mockk.verify
 import org.bson.types.ObjectId
 import org.junit.jupiter.api.Test
 import org.sempods.pods.InMemoryPodRepository
+import org.sempods.pods.JournaledStores
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.mongo.persist.PodDao
@@ -74,7 +75,15 @@ class SempodsFacadeDeletionTest {
     podServiceClientStore = mockk(relaxed = true),
     podServiceAuditLogDao = mockk(relaxed = true),
     podRepositoryCacheProvider = Provider { cache },
-    podGraphStoresProvider = Provider { stores() },
+    journaledStoresProvider = Provider {
+      JournaledStores(
+        stores = stores(),
+        sempodsFacade = facadeOf(),
+        journal = journal,
+        writer = mockk(relaxed = true),
+        writeBlocks = writeBlocks,
+      )
+    },
     sempodsUriBuilder = SempodsUriBuilder("https://pods.example"),
     writeBlocks = writeBlocks,
   ).also {
@@ -87,6 +96,9 @@ class SempodsFacadeDeletionTest {
       restartBase = mockk(relaxed = true),
     )
   }
+
+  /** The facade under test, for the stores it reaches through its provider. */
+  private fun facadeOf(): SempodsFacade = facade
 
   private fun PodGraphStore?.id() = (assertNotNull(this) as InMemoryPodRepository).podId
 

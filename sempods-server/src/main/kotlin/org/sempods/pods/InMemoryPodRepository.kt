@@ -4,6 +4,7 @@ import org.sempods.pods.journal.ChangeRecord
 import org.sempods.pods.journal.JournalWriter
 import org.sempods.pods.journal.JournaledStore
 import org.sempods.pods.journal.RecoveryFinding
+import org.sempods.pods.journal.StateHash
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore.WholeConnection
 import org.sempods.pods.store.spi.CommitReceipt
@@ -22,11 +23,12 @@ import kotlin.concurrent.withLock
  * The in-memory backend's store of one pod — the behaviour `write-through.md` (next to this file)
  * describes.
  *
- * The pod's journal decides each [commit] ([JournalWriter]): the record is staged and the head moved
+ * The pod's journal decides each [write] ([JournalWriter]): the record is staged and the head moved
  * before this store applies it, and a reader sees the change only from then on. The store keeps the
- * sequence it applied last ([applied]) and applies record *n* only on top of *n* − 1 (R3). It is
+ * sequence it applied last ([sequence]) and applies record *n* only on top of *n* − 1 (R3). It is
  * volatile: [PodRepositoryCache] loads it from the restart base and replays the journal up to the
- * head.
+ * head. [apply] applies a record the pod layer decided without the restart base, which then does
+ * not hold it after a restart.
  *
  * Reads come from the **store**, through [ConnectionGraphStore] over a read connection: the store
  * holds this pod alone. Reads take no [writeLock] — the MemoryStore serves concurrent reads while a
@@ -46,8 +48,10 @@ internal class InMemoryPodRepository(
   private val writeLock = ReentrantLock()
 
   @Volatile
-  override var applied: Long = -1
+  override var sequence: Long = -1
     private set
+
+  override val volatile: Boolean = true
 
   /** What the load of this store found wrong; a finding of a kind that refuses writes stops them. */
   @Volatile
@@ -74,16 +78,30 @@ internal class InMemoryPodRepository(
     return if (next != null) next.withConnection(block) else rdfRepository.connection.use(block)
   }
 
-  /** Decided in the pod's journal, then applied ([JournalWriter.commit]). */
-  override fun commit(change: GraphChange): CommitReceipt {
-    replacement()?.let { return it.commit(change) }
+  /** Decided in the pod's journal, then applied, and followed by the restart base ([JournalWriter.commit]). */
+  internal fun write(change: GraphChange): CommitReceipt {
+    replacement()?.let { return it.write(change) }
     return writeLock.withLock {
-      // Closed while this commit waited for the lock: the next store holds the state at the head.
-      replacement()?.commit(change) ?: journalWriter.commit(this, change)
+      // Closed while this write waited for the lock: the next store holds the state at the head.
+      replacement()?.write(change) ?: journalWriter.commit(this, change)
     }
   }
 
-  override fun net(change: GraphChange): ChangeRecord.Change? = withConnection { conn ->
+  override fun applied(): Long? = (replacement() ?: this).sequence.takeIf { it >= 0 }
+
+  override fun apply(sequence: Long, change: GraphChange?): CommitReceipt? {
+    replacement()?.let { return it.apply(sequence, change) }
+    return writeLock.withLock {
+      replacement()?.let { return@withLock it.apply(sequence, change) }
+      if (sequence <= this.sequence) return@withLock null
+      check(sequence == this.sequence + 1) { "pod $podName applied ${this.sequence} and cannot apply $sequence" }
+      val receipt = change?.let { applyUnsequenced(it) } ?: CommitReceipt.unchanged()
+      this.sequence = sequence
+      receipt
+    }
+  }
+
+  override fun changeOf(change: GraphChange): ChangeRecord.Change? = withConnection { conn ->
     when (change) {
       is GraphChange.Delta -> {
         val added = change.added.filterNotTo(LinkedHashModel()) { conn.holds(it) }
@@ -98,19 +116,19 @@ internal class InMemoryPodRepository(
     }
   }
 
-  override fun apply(record: ChangeRecord) = apply(record, live = true)
+  override fun applyRecord(record: ChangeRecord) = applyRecord(record, live = true)
 
   /**
-   * Applies [record] as [apply] does. [live] is a commit's own apply: the store must change exactly
-   * as the record says. A replay at load is not live: the rows it started from may already hold part
-   * of the record.
+   * Applies [record] as [applyRecord] does. [live] is a commit's own apply: the store must change
+   * exactly as the record says. A replay at load is not live: the rows it started from may already
+   * hold part of the record.
    */
-  internal fun apply(record: ChangeRecord, live: Boolean): Unit = writeLock.withLock {
-    if (record.sequence <= applied) return
-    check(record.sequence == applied + 1) { "pod $podName applied $applied and cannot apply ${record.sequence}" }
+  internal fun applyRecord(record: ChangeRecord, live: Boolean): Unit = writeLock.withLock {
+    if (record.sequence <= sequence) return
+    check(record.sequence == sequence + 1) { "pod $podName applied $sequence and cannot apply ${record.sequence}" }
     when (val c = record.change) {
       is ChangeRecord.Change.Data -> {
-        val receipt = super.commit(GraphChange.Delta(c.context, c.added, c.removed))
+        val receipt = applyUnsequenced(GraphChange.Delta(c.context, c.added, c.removed))
         // R2: the record is the net change against this store, so the store changes exactly so.
         check(!live || (receipt.added == record.added && receipt.removed == record.removed)) {
           "pod $podName applied record ${record.sequence} as $receipt, not as the record says"
@@ -119,7 +137,7 @@ internal class InMemoryPodRepository(
       is ChangeRecord.Change.ContextRemoved -> drop(record.sequence, c, live)
       is ChangeRecord.Change.Start, is ChangeRecord.Change.Handover -> Unit
     }
-    applied = record.sequence
+    sequence = record.sequence
   }
 
   /**
@@ -153,7 +171,7 @@ internal class InMemoryPodRepository(
   }
 
   /** Marks the state loaded from the restart base as the one at [sequence]. */
-  internal fun loadedAt(sequence: Long) = writeLock.withLock { applied = sequence }
+  internal fun loadedAt(sequence: Long) = writeLock.withLock { this.sequence = sequence }
 
   override fun discard() = onDiscard(this)
 
@@ -165,6 +183,8 @@ internal class InMemoryPodRepository(
   internal fun statementsNow(): Model = withConnection { conn ->
     LinkedHashModel().also { model -> conn.getStatements(null, null, null, false).use { it.forEach(model::add) } }
   }
+
+  override fun state(): StateHash = StateHash.of(statementsNow())
 
   private fun RepositoryConnection.holds(st: Statement): Boolean =
     hasStatement(st.subject, st.predicate, st.`object`, false, st.context)

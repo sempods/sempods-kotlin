@@ -16,6 +16,7 @@ import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsUriBuilder
+import org.sempods.pods.applyNext
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.spec.PodRef
@@ -55,7 +56,7 @@ class ConnectionGraphStoreWrappedSailTest {
 
     val held = store.resource(subject, scope)
     assertEquals(listOf<Value>(node), held.map { it.`object` })
-    val receipt = store.commit(GraphChange.Delta(context, added = emptyList(), removed = held))
+    val receipt = store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = held))
 
     assertEquals(1, receipt.removed.size)
     assertTrue(store.resource(subject, scope).isEmpty())
@@ -69,12 +70,12 @@ class ConnectionGraphStoreWrappedSailTest {
     val subClass = values.createStatement(place, RDFS.SUBCLASSOF, thing, context)
     val aPlace = values.createStatement(subject, RDF.TYPE, place, context)
     // The inferencer adds `subject a schema:Thing` to the context.
-    store.commit(GraphChange.Delta(context, added = listOf(subClass, aPlace), removed = emptyList()))
+    store.applyNext(GraphChange.Delta(context, added = listOf(subClass, aPlace), removed = emptyList()))
 
     assertEquals(setOf(aPlace), store.resource(subject, scope).toSet())
     val aThing = values.createStatement(subject, RDF.TYPE, thing, context)
-    assertEquals(setOf(aThing), store.commit(GraphChange.Delta(context, added = listOf(aThing), removed = emptyList())).added.toSet())
-    assertEquals(setOf(subClass, aPlace, aThing), store.commit(GraphChange.DropContext(context)).removed.toSet())
+    assertEquals(setOf(aThing), store.applyNext(GraphChange.Delta(context, added = listOf(aThing), removed = emptyList())).added.toSet())
+    assertEquals(setOf(subClass, aPlace, aThing), store.applyNext(GraphChange.DropContext(context)).removed.toSet())
   }
 
   @Test
@@ -86,7 +87,7 @@ class ConnectionGraphStoreWrappedSailTest {
     repository.connection.use { it.add(legacy) }
 
     assertEquals(setOf(legacy), store.resource(subject, scope).toSet())
-    assertEquals(setOf(legacy), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
+    assertEquals(setOf(legacy), store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
     assertTrue(store.resource(subject, scope).isEmpty())
   }
 

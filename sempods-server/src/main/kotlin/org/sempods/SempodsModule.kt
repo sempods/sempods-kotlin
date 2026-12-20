@@ -107,6 +107,7 @@ import org.sempods.pods.ContextRemovalResumption
 import org.sempods.pods.ContextRemovalSteps
 import org.sempods.pods.DefaultContextRemovalSteps
 import org.sempods.pods.PodFacade
+import org.sempods.pods.JournaledStores
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.store.impls.memory.InMemoryPodGraphStores
@@ -203,12 +204,12 @@ class SempodsModule : BaseModule() {
     bind<PodDao>().asSingleton()
     bind<RdfResourceBackupDao>().asSingleton()
     bind<SempodsFacade>().asSingleton()
-    bind<SparqlQueryService>().asSingleton()
     bind<InMemoryPodGraphStores>().asSingleton()
     bind<PodGraphStores>().to(InMemoryPodGraphStores::class.java)
     // Eager, so a deployment that still binds PodConnections over this store fails the boot.
     bind<PodConnectionsBindingCheck>().asEagerSingleton()
     bind<PodRepositoryCache>().asSingleton()
+    bind<JournaledStores>().asSingleton()
     bind<PodWriteBlocks>().asSingleton()
     bind<PodFacade>().asSingleton()
     // A context's removal: the order here, the effects in the steps, which a test observes.
@@ -218,8 +219,8 @@ class SempodsModule : BaseModule() {
     // Eager: it resumes the context removals a stop left marked.
     bind<ContextRemovalResumption>().asEagerSingleton()
 
-    // The pods' journal: it decides each write of the in-memory store, and the restart base
-    // follows it (`pods/write-through.md`).
+    // The pods' journal: it decides each write to a pod's store, and the restart base follows the
+    // in-memory store (`pods/write-through.md`).
     bind<JournalFaults>().toInstance(NoJournalFaults)
     bind<PodJournal>().asSingleton()
     bind<JournalWriter>().asSingleton()
@@ -358,6 +359,15 @@ class SempodsModule : BaseModule() {
   @Provides
   @Singleton
   fun provideSempodsUriBuilder(): SempodsUriBuilder = SempodsUriBuilder(config.apiBaseUrl)
+
+  /**
+   * SPARQL reads of each pod's store as [JournaledStores] brings it to the head of the pod's journal.
+   * A composition without this module injects [SparqlQueryService] over its [PodGraphStores] as
+   * they are.
+   */
+  @Provides
+  @Singleton
+  internal fun sparqlQueryService(stores: JournaledStores): SparqlQueryService = SparqlQueryService(stores)
 
   /**
    * The server's async work. A deployment that bounds its threads binds its own in a
