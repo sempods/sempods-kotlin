@@ -6,8 +6,8 @@ import java.net.URI
 
 /**
  * A creation under [context], or a write into it, met the context's removal in progress
- * (`PodFacade.removeContext`). It answers `409`: the request was authorized, and the pod's state
- * changed underneath it (`SPS-CORE-014`). Once the removal ends, the IRI is free again.
+ * ([org.sempods.pods.ContextRemoval]). It answers `409`: the request was authorized, and the pod's
+ * state changed underneath it (`SPS-CORE-014`). Once the removal ends, the IRI is free again.
  */
 internal class ContextRemovalInProgressException(context: URI) : ApiException(
   statusCode = 409,

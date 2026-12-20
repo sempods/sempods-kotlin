@@ -259,7 +259,7 @@ class PodMediaDaoTest : SempodsIntegrationTest() {
     assertEquals(setOf(contextA), assertNotNull(dao.find(second.podId, mediaId)).contexts)
   }
 
-  // -- the context cascade (PodFacade.removeContext) --
+  // -- the context cascade (ContextRemoval) --
 
   @Test
   fun `removeContextFromAll strips the context from every media of the pod`() {

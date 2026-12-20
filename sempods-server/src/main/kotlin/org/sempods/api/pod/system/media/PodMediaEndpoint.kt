@@ -279,10 +279,10 @@ class PodMediaEndpoint @Inject constructor(
    *
    * The context was registered when the request was authorized, and getting here can take time: a
    * buffered body, or on the copy-from-URL path a remote fetch under a timeout of tens of seconds.
-   * `PodFacade.removeContext` runs in the same block, so the assignment either lands before the
-   * removal's mark, and the removal pulls it, or meets the mark or the missing row here. Without the
-   * block it could re-create an assignment the removal had just pulled: a media attached to a
-   * context that does not exist, never unreferenced, so never collectable.
+   * A context's removal (`ContextRemoval`) runs in the same block, so the assignment either lands
+   * before the removal's mark, and the removal pulls it, or meets the mark or the missing row here.
+   * Without the block it could re-create an assignment the removal had just pulled: a media attached
+   * to a context that does not exist, never unreferenced, so never collectable.
    */
   private fun <T> assignWhileRegistered(credentials: SempodsCredentials, contextUri: URI, assign: () -> T): T =
     podFacade.writeBlock(credentials.pod) {

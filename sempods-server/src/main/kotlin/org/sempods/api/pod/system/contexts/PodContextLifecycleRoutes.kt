@@ -12,6 +12,7 @@ import org.sempods.SempodsConfig
 import org.sempods.api.PodBearerRoutes
 import org.sempods.api.pod.resources.RepresentationTags
 import org.sempods.api.pod.resources.WriteConditions
+import org.sempods.pods.ContextRemoval
 import org.sempods.pods.PodFacade
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.contexts.persist.PodContextDbo
@@ -28,7 +29,7 @@ import java.net.URI
  *
  * **Why the decisions stay here.** Who may manage a context is this implementation's grant model —
  * the owner's [CONTEXTS_MANAGE_SCOPE] authority or a covering `#manage` grant — and deleting one
- * cascades into grants, refresh tokens, media assignments and the store ([PodFacade.removeContext]).
+ * cascades into grants, refresh tokens, media assignments and the store ([ContextRemoval]).
  * Both hold whether a route asks or not; the consent dialog creates contexts too, under the same
  * naming rules ([ContextPathRules]). So each operation runs every check itself, in the order the
  * routes answer them, and a caller cannot mutate without them. The module owns the wire surface.
@@ -39,6 +40,7 @@ import java.net.URI
 @ExperimentalSempodsServerApi
 class PodContextLifecycleRoutes @Inject internal constructor(
   private val podFacade: PodFacade,
+  private val contextRemoval: ContextRemoval,
   private val manageReach: PodManageReach,
   private val ownerAuthority: PodOwnerAuthority,
   private val bearerRoutes: PodBearerRoutes,
@@ -118,7 +120,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
 
   /**
    * Deletes the context [contextPath] names on [pod], with everything that hangs on it
-   * ([PodFacade.removeContext]): `204`. The checks, in order: `404` for an unknown pod, `400` for a
+   * ([ContextRemoval.remove]): `204`. The checks, in order: `404` for an unknown pod, `400` for a
    * path that cannot be a context, then [caller], `403` without the authority, and `404` where no
    * such context is registered. A removal that stopped halfway counts as registered: this one
    * resumes it. One still running holds the pod's write block, and this request waits for it and
@@ -128,7 +130,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
   fun remove(pod: String, contextPath: String, caller: () -> SempodsCredentials): Response {
     val contextUri = contextUri(pod, contextPath)
     authorize(pod, contextUri, caller())
-    if (!podFacade.removeContext(podName = pod, context = contextUri)) throw ContextRegistryResponses.unknownContext()
+    if (!contextRemoval.remove(podName = pod, context = contextUri)) throw ContextRegistryResponses.unknownContext()
     return Response.noContent().build()
   }
 

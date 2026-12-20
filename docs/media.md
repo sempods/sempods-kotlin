@@ -65,7 +65,7 @@ first one's row, and a shared description would let that second party read back 
 supplied.
 
 - `unreferencedSince` is stamped when the assignment set empties and cleared when it refills.
-- **Cascades**: `PodFacade.removeContext` pulls the context out of every assignment;
+- **Cascades**: a context's removal (`ContextRemoval`) pulls the context out of every assignment;
   `SempodsFacade.deletePod` stamps the pod's rows unreferenced rather than deleting them, so the
   grace period cushions an accidental pod deletion. Both are pure registry work and never touch a
   byte. Both stamp with `$ifNull`, so an unrelated deletion does not restart a running grace period.
@@ -88,8 +88,8 @@ code:
 - The **upload-versus-sweep** race is logged, counted as `brokenMedia`, listed by reconcile under
   `rowsWithoutObject`, and healed by the next upload of the same content.
 - The **context-deleted-mid-upload** race is closed. An upload or a context-copy checks the
-  context's registration and writes its assignment in the pod's write block, the one
-  `PodFacade.removeContext` runs in, so the assignment lands before the removal and goes with it,
+  context's registration and writes its assignment in the pod's write block, the one a context's
+  removal (`ContextRemoval`) runs in, so the assignment lands before the removal and goes with it,
   or the request answers `409`. The bytes go in before the block.
 - **Checksums**: an upload is covered by construction — the identifier *is* the digest of the
   staged file — and nothing re-reads the bytes afterwards. That is the backup's and the store's job

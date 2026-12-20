@@ -14,6 +14,7 @@ import org.sempods.client.rdf4j.SempodsRdf4jPod
 import org.sempods.pods.oauth.PodRequestVerifierTestImpl
 import org.sempods.retrieval.FindAdapterTestImpl
 import org.sempods.pods.store.PodGraphStoresTestImpl
+import org.sempods.pods.ContextRemovalStepsTestImpl
 import org.sempods.commons.lifecycle.AsyncWorkTestImpl
 
 /**
@@ -49,6 +50,8 @@ class SempodsTestSetup internal constructor(
   val mediaStore: PodMediaStoreTestImpl,
   /** The AI provider behind the AI routes; it refuses every call until a test calls `answerWith`. */
   val aiService: AiServiceTestImpl,
+  /** The effects of a context's removal, one per step; the real ones until a test calls `beforeStep`. */
+  internal val removalSteps: ContextRemovalStepsTestImpl,
   private val podAccess: SempodsTestPodAccess,
 ) {
 

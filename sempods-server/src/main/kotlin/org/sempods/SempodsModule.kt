@@ -102,9 +102,10 @@ import org.sempods.mcp.core.PodToolExecutor
 import org.sempods.mcp.core.SempodsMcpCoreModule
 import org.sempods.mcp.core.ToolCatalog
 import org.sempods.mcp.core.ToolVariant
-import org.sempods.pods.ContextRemovalFaults
+import org.sempods.pods.ContextRemoval
 import org.sempods.pods.ContextRemovalResumption
-import org.sempods.pods.NoContextRemovalFaults
+import org.sempods.pods.ContextRemovalSteps
+import org.sempods.pods.DefaultContextRemovalSteps
 import org.sempods.pods.PodFacade
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
@@ -209,8 +210,11 @@ class SempodsModule : BaseModule() {
     bind<PodConnectionsBindingCheck>().asEagerSingleton()
     bind<PodRepositoryCache>().asSingleton()
     bind<PodWriteBlocks>().asSingleton()
-    bind<ContextRemovalFaults>().toInstance(NoContextRemovalFaults)
     bind<PodFacade>().asSingleton()
+    // A context's removal: the order here, the effects in the steps, which a test observes.
+    bind<ContextRemoval>().asSingleton()
+    bind<DefaultContextRemovalSteps>().asSingleton()
+    bind<ContextRemovalSteps>().to(DefaultContextRemovalSteps::class.java)
     // Eager: it resumes the context removals a stop left marked.
     bind<ContextRemovalResumption>().asEagerSingleton()
 

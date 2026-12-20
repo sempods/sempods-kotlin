@@ -1,5 +1,6 @@
 package org.sempods.api.pod.system.media
 
+import org.sempods.pods.ContextRemoval
 import com.google.inject.Inject
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -59,6 +60,9 @@ import kotlin.test.assertTrue
  */
 @ResourceLock("sempods-media-source-buffers")
 class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var http: TestHttpClient
@@ -939,7 +943,7 @@ class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
     // answers. Everything that follows in the endpoint runs against a context that is gone.
     //
     // Without the second check the upload would re-create the very assignment
-    // `PodFacade.removeContext` had just pulled: a media attached to a context that no longer
+    // `ContextRemoval` had just pulled: a media attached to a context that no longer
     // exists, never unreferenced and therefore never collectable, and readable for as long as
     // somebody holds an unexpired token naming it. The window is not hypothetical — on this path it
     // is a remote fetch under a timeout measured in tens of seconds.
@@ -989,7 +993,7 @@ class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
     val podId = checkNotNull(pod.id)
 
     withSetup {
-      mediaStore.afterPut { podFacade.removeContext(pod.name, context) }
+      mediaStore.afterPut { contextRemoval.remove(pod.name, context) }
 
       val response = upload(pod, context, token)
 

@@ -8,20 +8,20 @@ import org.eclipse.rdf4j.model.vocabulary.RDFS
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.sempods.SempodsFacade
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.jaxrs.errors.ApiException
 import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.okhttp.TestHttpClient
+import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.commons.trace.TraceContextHolder
+import org.sempods.pods.ContextRemovalStepsTestImpl.Step
 import org.sempods.pods.contexts.ContextRemovalInProgressException
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.contexts.persist.deleteAsRemoval
 import org.sempods.pods.contexts.persist.markRemoving
-import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.journal.ChangeRecord
 import org.sempods.pods.journal.PodJournal
@@ -54,9 +54,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * A context removal under faults: each test stops [PodFacade.removeContext] after one of its steps,
- * as a crash there would, and checks that the mark holds the context until a later attempt or the
- * next start completes the removal (#541).
+ * A context removal under faults: each test stops [ContextRemoval.remove] before one of its steps,
+ * as a crash there would, through the steps' test observer, and checks that the mark holds the
+ * context until a later attempt or the next start completes the removal (#541).
  */
 class ContextRemovalFaultTest : SempodsIntegrationTest() {
 
@@ -64,19 +64,13 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   private lateinit var serviceAsyncWork: AsyncWork
 
   @Inject
-  private lateinit var sempodsFacade: SempodsFacade
-
-  @Inject
-  private lateinit var podGraphStores: PodGraphStores
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var podDao: PodDao
 
   @Inject
   private lateinit var podContextsDao: PodContextsDao
-
-  @Inject
-  private lateinit var podGrantsFacade: PodGrantsFacade
 
   @Inject
   private lateinit var podGrantsDao: PodGrantsDao
@@ -99,10 +93,17 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   @Inject
   private lateinit var cache: PodRepositoryCache
 
-  private class Crash : Error("simulated crash")
+  /** A crash in a removal; a request that meets it answers `500`. */
+  private class Crash : RuntimeException("simulated crash")
 
-  /** A [PodFacade] whose removals stop after [stopAt]. */
-  private fun stoppingAfter(stopAt: ContextRemovalStep) = intervening { step, _ -> if (step == stopAt) throw Crash() }
+  /** A failure no `Exception` handler catches, as running out of memory on a huge context is. */
+  private class Fatal : Error("simulated fatal error")
+
+  /** Removes [s]'s context in a block of its own, stopping before [step] as a crash there would. */
+  private fun stopBefore(step: Step, s: Seeded) = withSetup {
+    removalSteps.beforeStep { at, context -> if (at == step && context == s.context) throw Crash() }
+    assertFailsWith<Crash> { contextRemoval.remove(s.pod.name, s.context) }
+  }
 
   /** A pod with one public context that holds a resource, a grant and a media assignment. */
   private inner class Seeded(val pod: PodDbo = sempodsTestFactory.newPod(createPublicContext = false)) {
@@ -143,22 +144,41 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
 
   // By name: the steps are internal, and a test method is public.
   @ParameterizedTest
-  @ValueSource(strings = ["MARKED", "GRANTS_REVOKED", "MEDIA_UNASSIGNED", "STATEMENTS_REMOVED", "LATE_GRANTS_REVOKED"])
-  fun `a removal stopped after a step leaves the mark, and the next attempt completes it`(step: String) {
+  @ValueSource(strings = ["REVOKE_GRANTS", "UNASSIGN_MEDIA", "DROP_STATEMENTS", "REVOKE_LATE_GRANTS", "DELETE_ROW"])
+  fun `a removal stopped before a step leaves the mark, and the next attempt completes it`(step: String) {
     val seeded = Seeded()
 
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.valueOf(step)).removeContext(seeded.pod.name, seeded.context) }
+    stopBefore(Step.valueOf(step), seeded)
     seeded.assertMarked()
 
-    assertTrue(podFacade.removeContext(seeded.pod.name, seeded.context), "the marked row is found and the removal resumed")
+    assertTrue(contextRemoval.remove(seeded.pod.name, seeded.context), "the marked row is found and the removal resumed")
     seeded.assertRemoved()
-    assertFalse(podFacade.removeContext(seeded.pod.name, seeded.context), "a removal after the end finds nothing")
+    assertFalse(contextRemoval.remove(seeded.pod.name, seeded.context), "a removal after the end finds nothing")
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = ["REVOKE_GRANTS", "UNASSIGN_MEDIA", "DROP_STATEMENTS", "REVOKE_LATE_GRANTS", "DELETE_ROW"])
+  fun `over HTTP a DELETE stopped before a step answers 500 and leaves the mark, and the next DELETE completes it`(step: String) {
+    val s = Seeded()
+    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    fun delete() = http.prepareDelete(s.context.toString()).addHeader("Authorization", "Bearer $manager").execute()
+
+    withSetup {
+      removalSteps.beforeStep { at, context -> if (at == Step.valueOf(step) && context == s.context) throw Crash() }
+      val stopped = delete()
+      assertEquals(500, stopped.statusCode, stopped.responseBody)
+    }
+    s.assertMarked()
+
+    val completed = delete()
+    assertEquals(204, completed.statusCode, completed.responseBody)
+    s.assertRemoved()
   }
 
   @Test
   fun `while the mark stands, every write to the context and a creation under its IRI are refused`() {
     val seeded = Seeded()
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(seeded.pod.name, seeded.context) }
+    stopBefore(Step.REVOKE_GRANTS, seeded)
     val head = journal.head(seeded.podId.toPodId())
 
     assertFailsWith<ContextRemovalInProgressException> { podFacade.patchResource(seeded.ref, seeded.resource, seeded.context, seeded.label("again")) }
@@ -172,7 +192,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
       podFacade.registerContext(seeded.pod.name, seeded.context, label = null, description = null, public = false, createdBy = "test")
     }
 
-    assertTrue(podFacade.removeContext(seeded.pod.name, seeded.context))
+    assertTrue(contextRemoval.remove(seeded.pod.name, seeded.context))
     assertTrue(
       podFacade.createContext(podName = seeded.pod.name, contextUri = seeded.context, public = false, label = null, description = null),
       "the IRI is free once the removal ended",
@@ -202,31 +222,31 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   fun `a resumed removal that dies of an Error leaves the others to complete`() {
     val failing = Seeded()
     val other = Seeded()
-    for (s in listOf(failing, other)) {
-      assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
-    }
+    for (s in listOf(failing, other)) stopBefore(Step.REVOKE_GRANTS, s)
 
-    val failed = intervening { step, context ->
-      if (step == ContextRemovalStep.GRANTS_REVOKED && context == failing.context) throw Crash()
-    }.resumeContextRemovals()
+    var failed = 0
+    withSetup {
+      removalSteps.beforeStep { step, context -> if (step == Step.UNASSIGN_MEDIA && context == failing.context) throw Fatal() }
+      failed = contextRemoval.resumeStopped()
+    }
 
     assertTrue(failed >= 1, "the failure is counted")
     failing.assertMarked()
     other.assertRemoved()
-    assertTrue(podFacade.removeContext(failing.pod.name, failing.context))
+    assertTrue(contextRemoval.remove(failing.pod.name, failing.context))
     failing.assertRemoved()
   }
 
   @Test
   fun `the next start resumes a stopped removal, and drops the mark of a pod that is gone`() {
     val seeded = Seeded()
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.STATEMENTS_REMOVED).removeContext(seeded.pod.name, seeded.context) }
+    stopBefore(Step.REVOKE_LATE_GRANTS, seeded)
     val orphan = ObjectId()
     val orphanContext = "https://pod.test/gone/_system/contexts/notes"
     podContextsDao.create(orphan, orphanContext, null, null, "test")
     assertNotNull(podContextsDao.markRemoving(orphan, orphanContext, Instant.now()))
 
-    podFacade.resumeContextRemovals()
+    contextRemoval.resumeStopped()
 
     seeded.assertRemoved()
     assertNull(podContextsDao.fetchRow(orphan, orphanContext))
@@ -235,12 +255,12 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   @Test
   fun `at boot the resumption is a task of the async work`() {
     val seeded = Seeded()
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.GRANTS_REVOKED).removeContext(seeded.pod.name, seeded.context) }
+    stopBefore(Step.UNASSIGN_MEDIA, seeded)
 
     withSetup {
       asyncWork.hold()
 
-      ContextRemovalResumption(podFacade, serviceAsyncWork)
+      ContextRemovalResumption(contextRemoval, serviceAsyncWork)
 
       assertEquals(listOf(ContextRemovalResumption.TASK), asyncWork.held.map { it.name }, "scheduled, not run on the booting thread")
       seeded.assertMarked()
@@ -256,7 +276,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     val bearer = mintContextsManagerToken(seeded.pod.name, webIdUriDeriver.deriveFromEmail(owner.email))
     val path = seeded.context.toString().substringAfter("/_system/contexts/")
     val url = "${SempodsModule.config.apiBaseUrl}${seeded.pod.name}/_system/contexts/$path"
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.GRANTS_REVOKED).removeContext(seeded.pod.name, seeded.context) }
+    stopBefore(Step.UNASSIGN_MEDIA, seeded)
 
     fun put() = http.preparePut(url).addHeader("Content-Type", "application/json").addHeader("Authorization", "Bearer $bearer")
       .setBody("""{"label":"Notes"}""").execute()
@@ -270,19 +290,19 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = ["STATEMENTS_REMOVED", "LATE_GRANTS_REVOKED"])
+  @ValueSource(strings = ["REVOKE_LATE_GRANTS", "DELETE_ROW"])
   fun `resuming after the drop does not decide a second removal`(step: String) {
     val s = Seeded()
     val podId = s.podId.toPodId()
     val before = assertNotNull(journal.head(podId)).sequence
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.valueOf(step)).removeContext(s.pod.name, s.context) }
+    stopBefore(Step.valueOf(step), s)
     val drop = assertNotNull(journal.head(podId))
     assertEquals(before + 1, drop.sequence)
     val first = journal.records(podId, after = before, upTo = drop.sequence).complete.single()
     assertTrue(first.change is ChangeRecord.Change.ContextRemoved)
     assertEquals(1, first.removed.size)
     cache.invalidate(s.pod.name)
-    podFacade.resumeContextRemovals()
+    contextRemoval.resumeStopped()
     s.assertRemoved()
     val after = assertNotNull(journal.head(podId))
     val last = journal.records(podId, after = after.sequence - 1, upTo = after.sequence).complete.single()
@@ -297,28 +317,18 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     assertTrue(podFacade.createContext(s.pod.name, other, false, "Keep", null))
     assertTrue(podFacade.deleteFromContext(s.ref, s.resource, s.context))
     val before = assertNotNull(journal.head(id)).sequence
-    assertFailsWith<Crash> {
-      stoppingAfter(ContextRemovalStep.STATEMENTS_REMOVED).removeContext(s.pod.name, s.context)
-    }
+    stopBefore(Step.REVOKE_LATE_GRANTS, s)
     assertEquals(before + 1, journal.head(id)?.sequence, "an empty context still gets one record")
     assertTrue(podFacade.patchResource(s.ref, s.resource, other, s.label("keep")))
     val latest = assertNotNull(journal.head(id))
     assertEquals(before + 2, latest.sequence)
     assertTrue(journal.records(id, after = before, upTo = before + 1).complete.isEmpty())
     cache.invalidate(s.pod.name)
-    podFacade.resumeContextRemovals()
+    contextRemoval.resumeStopped()
     s.assertRemoved()
     assertNotNull(podFacade.getResource(s.ref, s.resource, listOf(other)))
     assertEquals(latest.sequence, journal.head(id)?.sequence)
   }
-
-  /** A [PodFacade] that runs [block] after each step of a removal. */
-  private fun intervening(block: (ContextRemovalStep, URI) -> Unit) = PodFacade(
-    sempodsFacade, podGraphStores, podDao, podContextsDao, podGrantsFacade, podMediaDao, sempodsUriBuilder, writeBlocks,
-    object : ContextRemovalFaults {
-      override fun after(step: ContextRemovalStep, context: URI) = block(step, context)
-    },
-  )
 
   /**
    * Over HTTP: DELETE [s]'s context, answered [deleted], then create it again, write a resource into
@@ -359,9 +369,9 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   @Test
   fun `a completed retry and new creation are preserved with no concurrent scan`() {
     val s = Seeded()
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
+    stopBefore(Step.REVOKE_GRANTS, s)
     retryAndRecreate(s)
-    podFacade.resumeContextRemovals()
+    contextRemoval.resumeStopped()
     checkRecreated(s)
   }
 
@@ -375,9 +385,9 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
       assertTrue(podFacade.createContext(s.pod.name, ctx, false, "Keep", null))
       assertTrue(podFacade.patchResource(s.ref, s.resource, ctx, s.label("keep")))
     }
-    assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MEDIA_UNASSIGNED).removeContext(s.pod.name, s.context) }
+    stopBefore(Step.DROP_STATEMENTS, s)
     cache.invalidate(s.pod.name)
-    podFacade.resumeContextRemovals()
+    contextRemoval.resumeStopped()
     s.assertRemoved()
     for (ctx in listOf(child, other)) {
       assertEquals("Keep", podFacade.findContext(s.pod.name, ctx)?.label)
@@ -393,30 +403,34 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   // The PATCH passed the route's own context check; the mark lands before its write block.
   @ParameterizedTest
   @ValueSource(strings = ["remove", "add"])
-  fun `a PATCH already admitted when the context is marked must not change its data`(operation: String) = withSetup {
+  fun `a PATCH already admitted when the context is marked must not change its data`(operation: String) {
     val s = Seeded()
     val writer = mintScopedToken(s.pod.name, listOf("${s.context}#write"))
     val resourceUrl = "${s.resource}?context=" + URLEncoder.encode(s.context.toString(), Charsets.UTF_8)
-    val actual = graphStores.real
     val first = AtomicBoolean(true)
-    graphStores.answerWith(object : PodGraphStores by actual {
-      override fun forPod(pod: PodRef): PodGraphStore? {
-        if (pod == s.ref && first.getAndSet(false)) {
-          assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
-        }
-        return actual.forPod(pod)
-      }
-    })
     val body = if (operation == "remove") """{"${RDFS.LABEL}":null}""" else """{"${RDFS.LABEL}":[{"@value":"new"}]}"""
     val before = journal.head(s.podId.toPodId())!!.sequence
-    val response = http.prepare("PATCH", resourceUrl)
-      .addHeader("Authorization", "Bearer $writer").addHeader("Content-Type", "application/merge-patch+json")
-      .setBody(body).execute()
+    lateinit var response: TestHttpResponse
+    withSetup {
+      removalSteps.beforeStep { step, context -> if (step == Step.REVOKE_GRANTS && context == s.context) throw Crash() }
+      val actual = graphStores.real
+      graphStores.answerWith(object : PodGraphStores by actual {
+        override fun forPod(pod: PodRef): PodGraphStore? {
+          if (pod == s.ref && first.getAndSet(false)) {
+            assertFailsWith<Crash> { contextRemoval.remove(s.pod.name, s.context) }
+          }
+          return actual.forPod(pod)
+        }
+      })
+      response = http.prepare("PATCH", resourceUrl)
+        .addHeader("Authorization", "Bearer $writer").addHeader("Content-Type", "application/merge-patch+json")
+        .setBody(body).execute()
+    }
     assertFalse(first.get(), "the request never reached the step")
     s.assertMarked()
     val after = journal.head(s.podId.toPodId())!!.sequence
     val data = podFacade.getResource(s.ref, s.resource, listOf(s.context))
-    assertTrue(podFacade.removeContext(s.pod.name, s.context))
+    assertTrue(contextRemoval.remove(s.pod.name, s.context))
     assertEquals(409, response.statusCode, "head $before -> $after, data $data, body ${response.responseBody}")
     assertEquals(before, after)
   }
@@ -424,20 +438,19 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   @Test
   fun `a pending item in the startup scan does not remove a replacement created before the item starts`() {
     val pending = listOf(Seeded(), Seeded())
-    for (s in pending) {
-      assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.MARKED).removeContext(s.pod.name, s.context) }
-    }
-    var replacement: Seeded? = null
+    for (s in pending) stopBefore(Step.REVOKE_GRANTS, s)
+    val replacement = AtomicReference<Seeded>()
     // The scan has read both rows. Finish and recreate the second before the scan reaches it.
-    val starter = intervening { step, context ->
-      if (step == ContextRemovalStep.MARKED && replacement == null && pending.any { it.context == context }) {
-        replacement = pending.single { it.context != context }
-        retryAndRecreate(assertNotNull(replacement))
+    withSetup {
+      removalSteps.beforeStep { step, context ->
+        if (step == Step.REVOKE_GRANTS && replacement.get() == null && pending.any { it.context == context }) {
+          replacement.set(pending.single { it.context != context })
+          retryAndRecreate(replacement.get())
+        }
       }
+      contextRemoval.resumeStopped()
     }
-    starter.resumeContextRemovals()
-    val s = assertNotNull(replacement)
-    checkRecreated(s)
+    checkRecreated(assertNotNull(replacement.get()))
   }
 
   @Test
@@ -446,22 +459,24 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
     val failure = AtomicReference<Throwable>()
     val done = CountDownLatch(1)
     var second: Thread? = null
-    val starter = intervening { step, context ->
-      if (context == s.context && step == ContextRemovalStep.MEDIA_UNASSIGNED && second == null) {
-        // Its own thread: the removal holds the pod's write block, which the DELETE waits for.
-        second = thread(name = "second-delete") {
-          try {
-            retryAndRecreate(s, deleted = 404)
-          } catch (e: Throwable) {
-            failure.set(e)
-          } finally {
-            done.countDown()
+    withSetup {
+      removalSteps.beforeStep { step, context ->
+        if (context == s.context && step == Step.DROP_STATEMENTS && second == null) {
+          // Its own thread: the removal holds the pod's write block, which the DELETE waits for.
+          second = thread(name = "second-delete") {
+            try {
+              retryAndRecreate(s, deleted = 404)
+            } catch (e: Throwable) {
+              failure.set(e)
+            } finally {
+              done.countDown()
+            }
           }
+          assertFalse(done.await(500, TimeUnit.MILLISECONDS), "the second DELETE waits for the removal in progress")
         }
-        assertFalse(done.await(500, TimeUnit.MILLISECONDS), "the second DELETE waits for the removal in progress")
       }
+      assertTrue(contextRemoval.remove(s.pod.name, s.context))
     }
-    assertTrue(starter.removeContext(s.pod.name, s.context))
     assertTrue(done.await(30, TimeUnit.SECONDS), "the second DELETE ends once the removal did")
     failure.get()?.let { throw it }
     checkRecreated(s)
@@ -481,22 +496,16 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
 
     val droppingA = CountDownLatch(1)
     val finishA = CountDownLatch(1)
-    val droppingB = CountDownLatch(1)
+    val markedB = CountDownLatch(1)
     val finishB = CountDownLatch(1)
-    val stores = graphStores.real
-    val pauseOnce = AtomicBoolean(true)
-    graphStores.answerWith(object : PodGraphStores by stores {
-      override fun forPod(pod: PodRef): PodGraphStore? {
-        if (pod == s.ref && pauseOnce.compareAndSet(true, false)) {
-          droppingA.countDown()
-          check(finishA.await(15, TimeUnit.SECONDS))
-        }
-        return stores.forPod(pod)
+    val pauseA = AtomicBoolean(true)
+    removalSteps.beforeStep { step, context ->
+      if (context == s.context && step == Step.DROP_STATEMENTS && pauseA.compareAndSet(true, false)) {
+        droppingA.countDown()
+        check(finishA.await(15, TimeUnit.SECONDS))
       }
-    })
-    val deletingB = intervening { step, context ->
-      if (context == other.context && step == ContextRemovalStep.MARKED) {
-        droppingB.countDown()
+      if (context == other.context && step == Step.REVOKE_GRANTS) {
+        markedB.countDown()
         check(finishB.await(15, TimeUnit.SECONDS))
       }
     }
@@ -511,14 +520,14 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
         while (writeBlocks.queued(s.pod.name) < size && System.nanoTime() < deadline) Thread.sleep(5)
         assertEquals(size, writeBlocks.queued(s.pod.name))
       }
-      val secondContext = async { deletingB.removeContext(other.pod.name, other.context) }
+      val secondContext = async { contextRemoval.remove(other.pod.name, other.context) }
       awaitQueue(1)
       val retry = async { delete() }
       awaitQueue(2)
       finishA.countDown()
       val firstResult = first.get(10, TimeUnit.SECONDS)
       assertEquals(204, firstResult)
-      assertTrue(droppingB.await(10, TimeUnit.SECONDS))
+      assertTrue(markedB.await(10, TimeUnit.SECONDS))
 
       val put = http.preparePut(url).addHeader("Authorization", "Bearer $manager")
         .addHeader("Content-Type", "application/json").setBody("""{"label":"Replacement"}""").execute()

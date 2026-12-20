@@ -1,5 +1,6 @@
 package org.sempods.api.pod.system.auth
 
+import org.sempods.pods.ContextRemoval
 import org.sempods.IdServerObserver
 import com.google.inject.Inject
 import com.mongodb.client.MongoDatabase
@@ -35,6 +36,9 @@ import kotlin.test.assertTrue
  * is `ServiceConsentExampleHttpTest`'s.
  */
 class ServiceConsentHttpTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var http: TestHttpClient
@@ -424,7 +428,7 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val gone = owned.context("gone")
     val service = services.register(owned.pod)
     val page = services.page(services.open(owned.pod, service.clientId, owned.cookie))
-    podFacade.removeContext(owned.pod.name, URI(gone))
+    contextRemoval.remove(owned.pod.name, URI(gone))
 
     val confirmed = flow.submit(page, owned.cookie, scopes = setOf("$c#read", "$gone#read"))
 

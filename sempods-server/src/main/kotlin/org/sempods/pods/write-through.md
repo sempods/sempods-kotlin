@@ -26,7 +26,7 @@ from the **restart base**: the consumer of the journal that keeps the pod's quad
 rows, one per `(resource, context)`, with its checkpoint.
 
 Pod media assignments, grants and the context registry are outside the journal. Their cascades live
-in `PodFacade.removeContext` and `SempodsFacade.deletePod`.
+in `ContextRemoval` and `SempodsFacade.deletePod`.
 
 ## Write flow
 
@@ -55,7 +55,7 @@ role is [#534](https://github.com/sempods/sempods-kotlin/issues/534).
 
 Every change names one context
 ([`SPS-CRUD-013`](https://github.com/sempods/sempods-spec/blob/main/spec/core/lod-crud.md#SPS-CRUD-013)).
-Deleting a context (`PodFacade.removeContext`) commits a `GraphChange.DropContext`; deleting a pod
+Deleting a context (`ContextRemoval`) commits a `GraphChange.DropContext`; deleting a pod
 goes through `PodGraphStores.drop` (see "Pod deletion" below).
 
 ### The commit
@@ -86,10 +86,10 @@ quads once, as one model that the record, the receipt and the restart base share
 N-Quads text while the record is staged. The store checks them against the context statement by
 statement as it applies the record.
 
-**A context's removal can be resumed.** `PodFacade.removeContext` first marks the registry row
-(`removingSince`), then revokes the grants, pulls the media assignments, drops the context, revokes
-late grants and deletes the row. Every step is safe to repeat. The whole removal runs in the pod's
-write block, so a write either commits before the mark or meets it, and a second `DELETE` of the
+**A context's removal can be resumed.** `ContextRemoval` first marks the registry row
+(`removingSince`), then runs the steps of `ContextRemovalSteps`: it revokes the grants, pulls the
+media assignments, drops the context, revokes late grants and deletes the row. Every step is safe
+to repeat. The whole removal runs in the pod's write block, so a write either commits before the mark or meets it, and a second `DELETE` of the
 context waits until the first is done. It removes the row it found when it arrived, marked by its id,
 so it then answers `404`, and a context created again under the IRI while it waited stays. While the mark stands, the context reads as gone, and a
 creation under its IRI or any write to its statements answers `409`. A removal that stops halfway is
@@ -159,7 +159,7 @@ consumer of the journal, such as the ChangeStreams of the
 This covers context as the **data dimension** of statements. Context as a **lifecycle entity** —
 creating a context, flipping its public flag, the grant and service-client revocations of its
 removal — leaves no record: a removal's record carries the quads it removes, and the registry and
-the grants keep the rest in their own stores. The comment at the end of `PodFacade.removeContext`
+the grants keep the rest in their own stores. The comment at the end of `ContextRemoval`'s steps
 names what a record of the lifecycle would need.
 
 ## Reads

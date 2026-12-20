@@ -15,6 +15,7 @@ import org.sempods.pods.authentication.PodRequestAuthenticatorObserver
 import org.sempods.pods.oauth.PodRequestVerifierObserver
 import org.sempods.retrieval.FindAdapterObserver
 import org.sempods.pods.store.PodGraphStoresObserver
+import org.sempods.pods.ContextRemovalStepsObserver
 import org.sempods.commons.lifecycle.AsyncWorkObserver
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
@@ -127,6 +128,9 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
   private lateinit var asyncWorkObserver: AsyncWorkObserver
 
   @Inject
+  private lateinit var removalStepsObserver: ContextRemovalStepsObserver
+
+  @Inject
   private lateinit var adminAuthorizerObserver: AdminAuthorizerObserver
 
   @Inject
@@ -152,18 +156,21 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
                 adminAuthorizerObserver.observeWithTestImpl { adminAuthorizer ->
                   mediaStoreObserver.observeWithTestImpl { mediaStore ->
                     aiServiceObserver.observeWithTestImpl { aiService ->
-                      SempodsTestSetup(
-                        requestAuthenticator = requestAuthenticator,
-                        requestVerifier = requestVerifier,
-                        idServer = idServer,
-                        findAdapter = findAdapter,
-                        graphStores = graphStores,
-                        asyncWork = asyncWork,
-                        adminAuthorizer = adminAuthorizer,
-                        mediaStore = mediaStore,
-                        aiService = aiService,
-                        podAccess = podAccess,
-                      ).block()
+                      removalStepsObserver.observeWithTestImpl { removalSteps ->
+                        SempodsTestSetup(
+                          requestAuthenticator = requestAuthenticator,
+                          requestVerifier = requestVerifier,
+                          idServer = idServer,
+                          findAdapter = findAdapter,
+                          graphStores = graphStores,
+                          asyncWork = asyncWork,
+                          adminAuthorizer = adminAuthorizer,
+                          mediaStore = mediaStore,
+                          aiService = aiService,
+                          removalSteps = removalSteps,
+                          podAccess = podAccess,
+                        ).block()
+                      }
                     }
                   }
                 }
