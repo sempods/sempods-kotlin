@@ -5,7 +5,9 @@ import com.google.inject.Inject
 import com.google.inject.Injector
 import com.google.inject.util.Modules
 import com.mongodb.client.MongoDatabase
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
+import org.sempods.ai.AiServiceObserver
+import org.sempods.pods.media.PodMediaStoreObserver
 import org.sempods.auth.ConsentTransactionStore
 import org.sempods.auth.core.FakeOidcProvider
 import org.sempods.pods.oauth.PodTokenIssuer
@@ -124,6 +126,15 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
   @Inject
   private lateinit var asyncWorkObserver: AsyncWorkObserver
 
+  @Inject
+  private lateinit var adminAuthorizerObserver: AdminAuthorizerObserver
+
+  @Inject
+  private lateinit var mediaStoreObserver: PodMediaStoreObserver
+
+  @Inject
+  private lateinit var aiServiceObserver: AiServiceObserver
+
   /**
    * Runs [block] in a fresh [SempodsTestSetup]. Each seam's test implementation is observed for the
    * block's trace, so what a test changes there reaches its own requests and no other class's.
@@ -138,15 +149,24 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
           findAdapterObserver.observeWithTestImpl { findAdapter ->
             graphStoresObserver.observeWithTestImpl { graphStores ->
               asyncWorkObserver.observeWithTestImpl { asyncWork ->
-                SempodsTestSetup(
-                  requestAuthenticator = requestAuthenticator,
-                  requestVerifier = requestVerifier,
-                  idServer = idServer,
-                  findAdapter = findAdapter,
-                  graphStores = graphStores,
-                  asyncWork = asyncWork,
-                  podAccess = podAccess,
-                ).block()
+                adminAuthorizerObserver.observeWithTestImpl { adminAuthorizer ->
+                  mediaStoreObserver.observeWithTestImpl { mediaStore ->
+                    aiServiceObserver.observeWithTestImpl { aiService ->
+                      SempodsTestSetup(
+                        requestAuthenticator = requestAuthenticator,
+                        requestVerifier = requestVerifier,
+                        idServer = idServer,
+                        findAdapter = findAdapter,
+                        graphStores = graphStores,
+                        asyncWork = asyncWork,
+                        adminAuthorizer = adminAuthorizer,
+                        mediaStore = mediaStore,
+                        aiService = aiService,
+                        podAccess = podAccess,
+                      ).block()
+                    }
+                  }
+                }
               }
             }
           }
@@ -346,7 +366,7 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
    * admin credential.
    */
   protected fun deletePodViaAdminApi(pod: String) {
-    val admin = podAccess.hostSessionFor(SempodsRequestAuth.bearer(AdminAuthorizerTestDouble.TEST_ADMIN_SECRET))
+    val admin = podAccess.hostSessionFor(SempodsRequestAuth.bearer(AdminAuthorizerObserver.TEST_ADMIN_SECRET))
     assertEquals(204, admin.deletePod(pod).status)
   }
 

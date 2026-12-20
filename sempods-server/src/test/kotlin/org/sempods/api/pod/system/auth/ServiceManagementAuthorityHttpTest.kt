@@ -5,7 +5,7 @@ import com.nimbusds.jwt.SignedJWT
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.okhttp.TestHttpClient
@@ -147,7 +147,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     val service = DidWebServiceFixture.newService()
 
     val created = http.preparePut("${SempodsModule.config.apiBaseUrl}_system/admin/pods/$podName")
-      .addHeader("Authorization", "Bearer ${AdminAuthorizerTestDouble.TEST_ADMIN_SECRET}")
+      .addHeader("Authorization", "Bearer ${AdminAuthorizerObserver.TEST_ADMIN_SECRET}")
       .addHeader("Content-Type", "application/json")
       .setBody("""{"ownerWebId":"$ownerWebId","managementClient":"${service.did}","managementClientName":"Owner Console"}""")
       .execute()
@@ -464,7 +464,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
 
   private fun createPod(podName: String, ownerWebId: String, managementClient: String): TestHttpResponse =
     http.preparePut("${SempodsModule.config.apiBaseUrl}_system/admin/pods/$podName")
-      .addHeader("Authorization", "Bearer ${AdminAuthorizerTestDouble.TEST_ADMIN_SECRET}")
+      .addHeader("Authorization", "Bearer ${AdminAuthorizerObserver.TEST_ADMIN_SECRET}")
       .addHeader("Content-Type", "application/json")
       .setBody("""{"ownerWebId":"$ownerWebId","managementClient":"$managementClient"}""")
       .execute()

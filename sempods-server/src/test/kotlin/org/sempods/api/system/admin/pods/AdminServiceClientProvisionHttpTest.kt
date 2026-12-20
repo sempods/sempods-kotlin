@@ -6,7 +6,7 @@ import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.SempodsTestSetup
 import org.sempods.commons.logging.CapturedLog
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.podId
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
@@ -49,7 +49,7 @@ class AdminServiceClientProvisionHttpTest : SempodsIntegrationTest() {
 
   private val objectMapper = ObjectMapper()
 
-  private val adminBearer = "Bearer ${AdminAuthorizerTestDouble.TEST_ADMIN_SECRET}"
+  private val adminBearer = "Bearer ${AdminAuthorizerObserver.TEST_ADMIN_SECRET}"
 
   private fun provisionUrl(pod: String, clientId: String) =
     "${SempodsModule.config.apiBaseUrl}_system/admin/pods/$pod/service-clients/$clientId"

@@ -4,7 +4,7 @@ import com.google.inject.Inject
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsCoreIntegrationTest
 import org.sempods.SempodsModule
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow
 import org.sempods.api.pod.system.auth.DidWebAccessFlow
 import org.sempods.api.pod.system.auth.DidWebServiceFixture
@@ -220,7 +220,7 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
     val owner = webIdUriDeriver.deriveFromEmail("$name@test.com")
 
     val response = http.preparePut("${SempodsModule.config.apiBaseUrl}_system/admin/pods/$name")
-      .addHeader("Authorization", "Bearer ${AdminAuthorizerTestDouble.TEST_ADMIN_SECRET}")
+      .addHeader("Authorization", "Bearer ${AdminAuthorizerObserver.TEST_ADMIN_SECRET}")
       .addHeader("Content-Type", "application/json")
       .setBody("""{"ownerWebId":"$owner","managementClient":"did:web:console.example"}""")
       .execute()

@@ -15,7 +15,6 @@ import org.sempods.SempodsTestSetup
 import org.sempods.api.assertPodBearerChallenge
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.contexts.persist.deleteAsRemoval
-import org.sempods.pods.media.InterveningPodMediaStore
 import org.sempods.pods.media.PodMediaRef
 import org.sempods.pods.media.PodMediaStore
 import org.sempods.pods.media.persist.PodMediaDao
@@ -989,11 +988,13 @@ class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
     val (context, token) = contextWithToken(pod, "tests/removed-${randomId()}")
     val podId = checkNotNull(pod.id)
 
-    val response = InterveningPodMediaStore.afterPut(podId.toPodId(), hook = { podFacade.removeContext(pod.name, context) }) {
-      upload(pod, context, token)
-    }
+    withSetup {
+      mediaStore.afterPut { podFacade.removeContext(pod.name, context) }
 
-    assertEquals(409, response.statusCode, "body=${response.responseBody}")
+      val response = upload(pod, context, token)
+
+      assertEquals(409, response.statusCode, "body=${response.responseBody}")
+    }
     assertFalse(podContextsDao.exists(podId = podId, contextUri = context.toString()))
     assertTrue(
       podMediaDao.iterate(podId) { rows -> rows.flatMap { it.contexts }.toList() }.none { it == context.toString() },

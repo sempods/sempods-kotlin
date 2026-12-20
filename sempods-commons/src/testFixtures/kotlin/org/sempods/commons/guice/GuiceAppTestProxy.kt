@@ -6,6 +6,7 @@ import com.google.inject.TypeLiteral
 import org.sempods.commons.trace.TraceContextHolder
 import io.mockk.mockkClass
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.function.Supplier
@@ -61,18 +62,7 @@ open class GuiceAppTestProxy<T : Any>(
           )
         }
 
-        strictDelegateResult = Supplier {
-          try {
-            if (args == null) {
-              method.invoke(delegate)
-            } else {
-              method.invoke(delegate, *args)
-            }
-          } catch (e: InvocationTargetException) {
-            (e.cause as? RuntimeException)?.let { throw it }
-            throw e
-          }
-        }
+        strictDelegateResult = Supplier { invokeUnwrapped(method, delegate, args) }
       } else {
         // strict yes, but result can be ignored
         try {
@@ -93,12 +83,20 @@ open class GuiceAppTestProxy<T : Any>(
       return@newProxyInstance it.get()
     }
 
-    return@newProxyInstance if (args == null) {
-      method.invoke(globalDefaultBehavior)
-    } else {
-      method.invoke(globalDefaultBehavior, *args)
-    }
+    return@newProxyInstance invokeUnwrapped(method, globalDefaultBehavior, args)
   } as T
+
+  /**
+   * Calls [method] on [target] and throws what it threw, rather than the reflection wrapper around
+   * it. A checked exception still reaches the caller wrapped: the JDK proxy wraps whatever a Kotlin
+   * interface does not declare, so a seam whose contract throws one needs an observer written out.
+   */
+  private fun invokeUnwrapped(method: Method, target: Any, args: Array<out Any?>?): Any? =
+    try {
+      if (args == null) method.invoke(target) else method.invoke(target, *args)
+    } catch (e: InvocationTargetException) {
+      throw e.targetException
+    }
 
   protected lateinit var injector: Injector
 

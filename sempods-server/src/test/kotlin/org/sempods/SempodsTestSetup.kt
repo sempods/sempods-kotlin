@@ -5,7 +5,10 @@ import org.sempods.client.SempodsPod
 import org.sempods.client.SempodsRequestAuth
 import org.sempods.client.media.SempodsPodMedia
 import org.sempods.controlplane.SempodsControlPlaneClient
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
+import org.sempods.admin.AdminAuthorizerTestImpl
+import org.sempods.ai.AiServiceTestImpl
+import org.sempods.pods.media.PodMediaStoreTestImpl
 import org.sempods.auth.core.FakeOidcProvider
 import org.sempods.client.rdf4j.SempodsRdf4jPod
 import org.sempods.pods.oauth.PodRequestVerifierTestImpl
@@ -40,6 +43,12 @@ class SempodsTestSetup internal constructor(
    * none until a test calls `refuse`.
    */
   val asyncWork: AsyncWorkTestImpl,
+  /** Who may use the host admin surface; the suite's admin credential until a test calls `answerWith` or `unconfigured`. */
+  val adminAuthorizer: AdminAuthorizerTestImpl,
+  /** Where uploaded bytes go; the suite's store, with a hook a test sets through `afterPut`. */
+  val mediaStore: PodMediaStoreTestImpl,
+  /** The AI provider behind the AI routes; it refuses every call until a test calls `answerWith`. */
+  val aiService: AiServiceTestImpl,
   private val podAccess: SempodsTestPodAccess,
 ) {
 
@@ -69,6 +78,6 @@ class SempodsTestSetup internal constructor(
 
   /** This server's host admin surface, by default under the suite's admin credential. */
   fun adminAs(
-    auth: SempodsRequestAuth = SempodsRequestAuth.bearer(AdminAuthorizerTestDouble.TEST_ADMIN_SECRET),
+    auth: SempodsRequestAuth = SempodsRequestAuth.bearer(AdminAuthorizerObserver.TEST_ADMIN_SECRET),
   ): SempodsControlPlaneClient = podAccess.hostSessionFor(auth)
 }

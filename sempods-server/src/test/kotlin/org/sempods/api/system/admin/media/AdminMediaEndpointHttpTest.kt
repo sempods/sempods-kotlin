@@ -4,7 +4,7 @@ import com.google.inject.Inject
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
 import org.sempods.pods.media.PodMediaFacade
 import org.sempods.pods.media.PodMediaStore
 import org.sempods.pods.media.persist.PodMedia
@@ -57,9 +57,6 @@ class AdminMediaEndpointHttpTest : SempodsIntegrationTest() {
   private lateinit var http: TestHttpClient
 
   @Inject
-  private lateinit var adminAuthorizer: AdminAuthorizerTestDouble
-
-  @Inject
   private lateinit var podMediaFacade: PodMediaFacade
 
   @Inject
@@ -73,7 +70,7 @@ class AdminMediaEndpointHttpTest : SempodsIntegrationTest() {
 
   private val objectMapper = ObjectMapper()
 
-  private val adminBearer = "Bearer ${AdminAuthorizerTestDouble.TEST_ADMIN_SECRET}"
+  private val adminBearer = "Bearer ${AdminAuthorizerObserver.TEST_ADMIN_SECRET}"
 
   private val context = URI("https://contexts.example.org/admin-media-${randomId()}")
 
@@ -112,7 +109,8 @@ class AdminMediaEndpointHttpTest : SempodsIntegrationTest() {
   fun `with no admin authority configured both routes fail closed`() {
     // 503, not 401: the deployment is misconfigured, not the caller. Fail closed either way — an
     // unconfigured authority never passes.
-    adminAuthorizer.withAuthorizer(AdminAuthorizerTestDouble.unconfigured) {
+    withSetup {
+      adminAuthorizer.unconfigured()
       assertEquals(503, post("sweep").statusCode)
       assertEquals(503, post("reconcile").statusCode)
     }
