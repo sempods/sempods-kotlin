@@ -24,7 +24,7 @@ class PodGraphStoresObserver private constructor(
 
   /** Runs [block] with a fresh [PodGraphStoresTestImpl] answering this trace's reads. */
   fun <R> observeWithTestImpl(block: (delegate: PodGraphStoresTestImpl) -> R): R = observe(
-    delegate = PodGraphStoresTestImpl(real = globalDefaultBehavior),
+    delegate = PodGraphStoresTestImpl(real = globalDefaultBehavior, stateful = true),
     useDelegateResult = true,
     block = block,
   )

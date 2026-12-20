@@ -60,4 +60,38 @@ class AsyncWorkObserverTest {
     ran.get(5, TimeUnit.SECONDS)
     assertTrue(ran.isDone)
   }
+
+  @Test
+  fun `a task the test holds runs under a trace of its own, and what it schedules is held too`() {
+    val traces = mutableListOf<String?>()
+
+    observer.observeWithTestImpl { testImpl ->
+      testImpl.hold()
+      val testTrace = TraceContextHolder.getTraceId()
+      observer.schedule("first", Duration.ofSeconds(1)) {
+        traces += TraceContextHolder.getTraceId()
+        observer.schedule("second", Duration.ofSeconds(1)) { traces += TraceContextHolder.getTraceId() }
+      }
+
+      assertEquals(listOf("first"), testImpl.advance(Duration.ofSeconds(1)))
+      assertEquals(listOf("second"), testImpl.held.map { it.name })
+      assertEquals(listOf("second"), testImpl.advance(Duration.ofSeconds(1)))
+      assertEquals(listOf("first", "second"), testImpl.scheduled)
+      assertEquals(2, traces.filterNotNull().toSet().size)
+      assertTrue(testTrace !in traces)
+    }
+  }
+
+  @Test
+  fun `a trace without a test implementation is recorded nowhere`() {
+    val ran = CompletableFuture<Unit>()
+
+    observer.observeWithTestImpl { testImpl ->
+      TraceContextHolder.with(TraceContext.random()) { observer.schedule("other", Duration.ZERO) { ran.complete(Unit) } }
+
+      assertEquals(emptyList(), testImpl.scheduled)
+    }
+
+    ran.get(5, TimeUnit.SECONDS)
+  }
 }

@@ -13,7 +13,7 @@ import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.jaxrs.errors.ApiException
-import org.sempods.commons.lifecycle.ManualAsyncWork
+import org.sempods.commons.lifecycle.AsyncWork
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.commons.trace.TraceContextHolder
@@ -59,6 +59,9 @@ import kotlin.test.assertTrue
  * next start completes the removal (#541).
  */
 class ContextRemovalFaultTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var serviceAsyncWork: AsyncWork
 
   @Inject
   private lateinit var sempodsFacade: SempodsFacade
@@ -233,14 +236,17 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   fun `at boot the resumption is a task of the async work`() {
     val seeded = Seeded()
     assertFailsWith<Crash> { stoppingAfter(ContextRemovalStep.GRANTS_REVOKED).removeContext(seeded.pod.name, seeded.context) }
-    val work = ManualAsyncWork()
 
-    ContextRemovalResumption(podFacade, work)
+    withSetup {
+      asyncWork.hold()
 
-    assertEquals(listOf(ContextRemovalResumption.TASK), work.scheduled.map { it.name }, "scheduled, not run on the booting thread")
-    seeded.assertMarked()
-    assertEquals(listOf(ContextRemovalResumption.TASK), work.advance())
-    seeded.assertRemoved()
+      ContextRemovalResumption(podFacade, serviceAsyncWork)
+
+      assertEquals(listOf(ContextRemovalResumption.TASK), asyncWork.held.map { it.name }, "scheduled, not run on the booting thread")
+      seeded.assertMarked()
+      assertEquals(listOf(ContextRemovalResumption.TASK), asyncWork.advance())
+      seeded.assertRemoved()
+    }
   }
 
   @Test
