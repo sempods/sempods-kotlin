@@ -332,7 +332,7 @@ class ClientFromJavaTest {
 
   @Test
   void loadsClassFilesBuiltForThatRelease() throws IOException {
-    // Class file versions run 44 ahead of the Java release: 65 is Java 21.
+    // Class file versions run 44 ahead of the Java release: 69 is Java 25.
     assertEquals(RELEASE + 44, classFileVersion(SempodsSession.class),
         "the Java " + RELEASE + " baseline is not what was built");
   }

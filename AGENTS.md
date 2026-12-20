@@ -182,8 +182,7 @@ Test flags: `-PtestStdout` restores standard streams for one run, `-PtestMethods
 methods concurrently as well as classes, `-PtestPortBase=<n>` gives a second build on the machine
 its own ports and databases.
 
-Java 25 is required to build; published bytecode targets Java 21. **A JDK 21 has to be installed
-beside it**, or `./gradlew test` fails in `:consumer-probe:client`.
+Java 25 is required to build.
 
 ## What this repository deliberately does not have
 

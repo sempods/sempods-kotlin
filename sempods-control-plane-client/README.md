@@ -3,8 +3,8 @@
 [Client family](../sempods-client/README.md) · [Service access](../sempods-server/docs/auth/service-clients.md)
 
 Use `org.sempods:sempods-control-plane-client` to create, name or delete pods, list an owner's pods
-and provision service clients over [Host provisioning](../sempods-server/docs/host-provisioning.md). It runs on
-**Java 21+**. Ordinary applications use the pod client.
+and provision service clients over [Host provisioning](../sempods-server/docs/host-provisioning.md).
+Ordinary applications use the pod client.
 
 Construct `SempodsControlPlaneClient` with a `SempodsSession` targeting the **server root** and
 a host admin credential, plus an installed OkHttp client. A pod access token cannot authorize

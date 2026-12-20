@@ -23,7 +23,7 @@ implementation(platform("org.sempods:sempods-bom:0.3.0"))
 implementation("org.sempods:sempods-client")
 ```
 
-Published bytecode targets **Java 21**, while the build itself runs on 25.
+The Java release the bytecode targets is `publishedJavaRelease` in the root `build.gradle.kts`.
 
 ## Versions
 

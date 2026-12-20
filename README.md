@@ -147,9 +147,8 @@ is what a `0.1.0` consumer reads before raising the platform.
 `platform(...)` supplies version constraints; `enforcedPlatform(...)` forces those versions even
 when another dependency requests a newer one.
 
-Published bytecode targets **Java 21**, and building this repository needs 25. A module that brings
-RDF4J needs **Java 25** to run, because RDF4J 6 is built for it. The
-[client guide](sempods-client/README.md#choose-modules) lists the runtime of each client module.
+From 0.4, published bytecode targets **Java 25**, the version this repository builds on; 0.3 targets
+Java 21.
 
 Gradle consumers can use the published `testFixtures(...)` capabilities. Maven consumers need
 the `test-fixtures` classifier and must supply its test dependencies themselves; these dependencies
