@@ -4,16 +4,21 @@ import com.google.inject.Inject
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
+import org.sempods.ai.AiService
+import org.sempods.ai.AiStructuredOutputRequest
+import org.sempods.ai.AiStructuredOutputResponse
 import org.sempods.api.assertPodBearerChallenge
+import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Who reaches the AI routes, `{pod}/_system/ai/semweb/{text2model,model2model}`. They take an app
- * token of this pod and nothing else, so each case stops before the provider is called: a token that
- * gets through is answered on its (empty) body.
+ * Who reaches the AI routes, `{pod}/_system/ai/semweb/{text2model,model2model}`, and what they answer
+ * with the provider's output. They take an app token of this pod and nothing else. The suite's
+ * provider refuses every call; a test answers for its own requests through `aiService`.
  */
 class PodAiSemWebEndpointHttpTest : SempodsIntegrationTest() {
 
@@ -22,12 +27,50 @@ class PodAiSemWebEndpointHttpTest : SempodsIntegrationTest() {
 
   private val routes = listOf("text2model", "model2model")
 
-  private fun post(pod: String, route: String, authorization: String?): TestHttpResponse =
+  private fun post(pod: String, route: String, authorization: String?, body: String = "{}"): TestHttpResponse =
     http.preparePost("${SempodsModule.config.apiBaseUrl}$pod/_system/ai/semweb/$route")
       .addHeader("Content-Type", "application/json")
       .apply { authorization?.let { addHeader("Authorization", it) } }
-      .setBody("{}")
+      .setBody(body)
       .execute()
+
+  private val text2model = """
+    {"content":{"text":"Morgen Auto zur Reparatur bringen","language":"de"},
+     "target":{"shacl":{"syntax":"text/turtle","data":"@prefix sh: <http://www.w3.org/ns/shacl#> ."}}}
+  """.trimIndent()
+
+  private fun appToken(pod: String): String =
+    mintScopedToken(pod, listOf("${sempodsTestFactory.publicContextUri(pod)}#read"))
+
+  @Test
+  fun `text2model answers the graph the provider returns`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val output = """{"@type":"https://schema.org/Action","https://schema.org/name":"Auto zur Reparatur bringen"}"""
+    aiService.answerWith(
+      object : AiService {
+        override fun generateStructuredOutput(request: AiStructuredOutputRequest) =
+          AiStructuredOutputResponse(model = "test-model", content = output, json = JsonMappers.default().readTree(output))
+      },
+    )
+
+    val answer = post(pod.name, "text2model", "Bearer ${appToken(pod.name)}", text2model)
+
+    assertEquals(200, answer.statusCode, answer.responseBody)
+    val json = JsonMappers.default().readTree(answer.responseBody)
+    assertEquals("ok", json["status"].asText())
+    assertEquals("Auto zur Reparatur bringen", json["graph"]["@graph"][0]["https://schema.org/name"].asText())
+  }
+
+  @Test
+  fun `a provider that fails is answered with ai_provider_error, without its message`() {
+    val pod = sempodsTestFactory.newPod()
+
+    val answer = post(pod.name, "text2model", "Bearer ${appToken(pod.name)}", text2model)
+
+    assertEquals(500, answer.statusCode, answer.responseBody)
+    assertTrue("ai_provider_error" in answer.responseBody, answer.responseBody)
+    assertFalse("configures no AI provider" in answer.responseBody, answer.responseBody)
+  }
 
   @Test
   fun `an app token of the pod gets through, and the request is judged on its body`() {

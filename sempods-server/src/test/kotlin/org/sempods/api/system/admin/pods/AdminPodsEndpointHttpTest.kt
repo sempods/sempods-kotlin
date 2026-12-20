@@ -7,7 +7,7 @@ import org.sempods.SempodsFacade
 import org.sempods.SempodsModule
 import org.sempods.SempodsTestSetup
 import org.sempods.commons.logging.CapturedLog
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.commons.okhttp.TestHttpClient
@@ -39,9 +39,6 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
   private lateinit var http: TestHttpClient
 
   @Inject
-  private lateinit var adminAuthorizer: AdminAuthorizerTestDouble
-
-  @Inject
   private lateinit var podDao: PodDao
 
   @Inject
@@ -49,7 +46,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
 
   private val objectMapper = ObjectMapper()
 
-  private val adminBearer = "Bearer ${AdminAuthorizerTestDouble.TEST_ADMIN_SECRET}"
+  private val adminBearer = "Bearer ${AdminAuthorizerObserver.TEST_ADMIN_SECRET}"
 
   private fun podUrl(pod: String) = "${SempodsModule.config.apiBaseUrl}_system/admin/pods/$pod"
 
@@ -650,7 +647,7 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     val wrong = delete(pod.name, authorization = "Bearer sc_wrong")
     assertEquals(401, wrong.statusCode)
     assertFalse(
-      wrong.responseBody.contains(AdminAuthorizerTestDouble.TEST_ADMIN_CLIENT_ID),
+      wrong.responseBody.contains(AdminAuthorizerObserver.TEST_ADMIN_CLIENT_ID),
       "the error must not disclose which admin clients exist: ${wrong.responseBody}",
     )
 
@@ -663,7 +660,8 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod()
     val body = """{"ownerEmail":"x-${randomId()}@test.com"}"""
 
-    adminAuthorizer.withAuthorizer(AdminAuthorizerTestDouble.unconfigured) {
+    withSetup {
+      adminAuthorizer.unconfigured()
       // With and without a credential alike: while the authority is unset, nothing gets through —
       // and the distinct status says the *server* is misconfigured, not that the caller is wrong.
       assertEquals(503, put(pod.name, body, authorization = null).statusCode)

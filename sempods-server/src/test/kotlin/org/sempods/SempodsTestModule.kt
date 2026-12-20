@@ -11,18 +11,14 @@ import com.google.inject.Singleton
 import org.sempods.commons.guice.BaseModule
 import org.sempods.pods.authentication.PodRequestAuthenticatorObserver
 import org.sempods.pods.oauth.PodRequestVerifierObserver
-import org.sempods.ai.AiService
-import org.sempods.ai.AiServiceException
-import org.sempods.ai.AiStructuredOutputRequest
-import org.sempods.ai.AiStructuredOutputResponse
+import org.sempods.ai.AiServiceObserver
 import org.sempods.api.pod.system.ai.semweb.PodAiSemWebModule
 import org.sempods.commons.tests.TestUtil
-import org.sempods.admin.AdminAuthorizer
-import org.sempods.admin.AdminAuthorizerTestDouble
+import org.sempods.admin.AdminAuthorizerObserver
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow
 import org.sempods.api.pod.system.auth.ServiceAccessFlow
 import org.sempods.auth.core.SecretCipher
-import org.sempods.pods.media.InterveningPodMediaStore
+import org.sempods.pods.media.PodMediaStoreObserver
 import org.sempods.pods.media.LoopbackOnlyAddressGuard
 import org.sempods.pods.media.PodMediaConfig
 import org.sempods.pods.media.PodMediaModule
@@ -64,10 +60,8 @@ data class SempodsTestModule(
     FindAdapterObserver.bindTestProxy(binder())
 
     // Overrides the env-selected admin authority (SempodsModule.bindAdminAuthorizer) with a known
-    // test credential, and lets a test swap in a different authorizer — see AdminAuthorizerTestDouble.
-    val adminAuthorizer = AdminAuthorizerTestDouble()
-    bind<AdminAuthorizer>().toInstance(adminAuthorizer)
-    bind<AdminAuthorizerTestDouble>().toInstance(adminAuthorizer)
+    // test credential.
+    AdminAuthorizerObserver.bindTestProxy(binder())
 
     PodRequestVerifierObserver.bindTestProxy(binder())
     PodRequestAuthenticatorObserver.bindTestProxy(binder())
@@ -78,14 +72,9 @@ data class SempodsTestModule(
     IdServerObserver.bindTestProxy(binder())
 
     // `SempodsModule` binds the AI routes only for a configured `AI_PROVIDER`, and the suite
-    // configures none. So it binds them here, with a provider that refuses every call: enough to
-    // test who reaches the routes, and nothing in the suite reaches a model.
-    bind<AiService>().toInstance(
-      object : AiService {
-        override fun generateStructuredOutput(request: AiStructuredOutputRequest): AiStructuredOutputResponse =
-          throw AiServiceException("the test suite configures no AI provider")
-      },
-    )
+    // configures none. So it binds them here, with a provider that refuses every call unless a test
+    // answers for its own requests.
+    AiServiceObserver.bindTestProxy(binder())
     install(PodAiSemWebModule(httpPort = config.httpPort))
 
     bindMediaForTests()
@@ -124,9 +113,11 @@ data class SempodsTestModule(
     // matters. It lets the copy-from-URL route be exercised end to end against a server the test
     // itself started; SempodsMediaModule passes MediaSourceAddressGuard.GLOBAL_UNICAST_ONLY and
     // offers no alternative.
+    val mediaStore = PodMediaStoreObserver(FilesystemPodMediaStore(root))
+    bind<PodMediaStoreObserver>().toInstance(mediaStore)
     install(
       PodMediaModule(
-        store = InterveningPodMediaStore(FilesystemPodMediaStore(root)),
+        store = mediaStore,
         config = PodMediaConfig(
           maxUploadBytes = TEST_MAX_UPLOAD_BYTES,
           // Short enough that a stalling source fails inside a test's patience rather than the

@@ -153,7 +153,9 @@ threads another way needs the same capture-and-rebind (`podIo` in `sempods-mcp`)
 silently never fires.
 
 The proxy needs an interface — it cannot wrap a final class. Where a collaborator is injected by
-concrete type, this mechanism does not apply.
+concrete type, this mechanism does not apply. It passes on unchecked exceptions as they were
+thrown; a checked one arrives wrapped in an `UndeclaredThrowableException`, so a seam whose
+contract throws one gets an observer written out instead (`PodMediaStoreObserver`).
 
 A test in `sempods-server` does not call `observe` itself. `SempodsIntegrationTest.withSetup`
 nests the observers and hands the block a `SempodsTestSetup` holding each seam's test
@@ -171,23 +173,24 @@ fun `a verifier that rejects is answered with the pod's bearer challenge`() = wi
 ```
 
 The block's requests reach the rejecting verifier; every other class still reaches the real one.
-A new seam's test implementation joins the setup as one more nested `observe`. The id-server is
-the second: `idServer` in the setup, a variant of the suite's `FakeOidcProvider` (`IdServerObserver`).
-The third is `findAdapter`, a `find` engine beside the built-in SPARQL adapter that answers nothing
-until a test calls `answerWith`, or `overReturnWith` for an engine that does not scope itself
-(`FindAdapterObserver`). It runs on a thread of its own, and
-`FindService` re-binds the trace there. The fourth is `requestAuthenticator`
-(`PodRequestAuthenticatorObserver`), which a request passes before it reaches the verifier: a test
-that answers there decides who is calling, and `requestVerifier` is not asked. The fifth is `graphStores`
-(`PodGraphStoresObserver`), where SPARQL reads reach a pod's store: a test that answers there with
-a `PodGraphStores` or an RDF4J repository serves SPARQL and `find` from it, as
-`SharedGraphStoreSparqlHttpTest` does over one store holding two pods. The sixth is `asyncWork`
-(`AsyncWorkObserver`, `sempods-commons` test fixtures). It cannot proxy method calls, because a
-service takes its executors while it is wired, outside any test's trace; it looks at each task
-instead. It lists the tasks the block's requests ran, such as each `find` adapter, and refuses an
-executor's tasks for the block alone (`refuse("find")`), as a full or stopping pool does. A
-scheduled task runs under a trace of its own, so a test sees only that its trace scheduled it; a
-test that runs scheduled tasks itself constructs the class with `ManualAsyncWork`.
+The setup holds these seams:
+
+| In the setup | Observer | Seam | A test changes it with |
+|---|---|---|---|
+| `requestAuthenticator` | `PodRequestAuthenticatorObserver` | Turns a request into the caller's credentials. A test that answers here decides who is calling, and `requestVerifier` is not asked | `answerWith` |
+| `requestVerifier` | `PodRequestVerifierObserver` | Decides who is calling | `answerWith` |
+| `idServer` | `IdServerObserver` | A variant of the suite's `FakeOidcProvider` | its own settings |
+| `findAdapter` | `FindAdapterObserver` | A `find` engine beside the SPARQL adapter; answers nothing. It runs on a thread of its own, and `FindService` re-binds the trace there | `answerWith`, `overReturnWith` for an engine that does not scope itself |
+| `graphStores` | `PodGraphStoresObserver` | Where SPARQL reads reach a pod's store, as `SharedGraphStoreSparqlHttpTest` uses over one store holding two pods | `answerWith` |
+| `asyncWork` | `AsyncWorkObserver` (`sempods-commons` test fixtures) | The tasks the block's requests run, such as each `find` adapter; read from `ran` and `scheduled` | `refuse`, as a full or stopping pool does |
+| `adminAuthorizer` | `AdminAuthorizerObserver` | The host admin authority, knowing the suite's credential | `answerWith`, `unconfigured` |
+| `mediaStore` | `PodMediaStoreObserver` | Where uploaded bytes go | `afterPut` |
+| `aiService` | `AiServiceObserver` | The AI provider behind the AI routes; refuses every call | `answerWith` |
+
+`AsyncWorkObserver` cannot proxy method calls, because a service takes its executors while it is
+wired, outside any test's trace; it looks at each task instead. A scheduled task runs under a trace
+of its own, so a test sees only that its trace scheduled it; a test that runs scheduled tasks itself
+constructs the class with `ManualAsyncWork`.
 
 **A new seam brings its observer.** Where an integration test may need to change a seam, the seam
 gets a test implementation that answers like the real one until a test changes it, and joins
