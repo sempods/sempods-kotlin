@@ -2,8 +2,8 @@
 
 [Client guide](../sempods-client/README.md) · [Media server behavior](../docs/media.md)
 
-Add `org.sempods:sempods-client-media` under the core's BOM. It runs on **Java 21+** and brings
-no RDF library. Construct `SempodsPodMedia(pod)` around an existing authenticated `SempodsPod`.
+Add `org.sempods:sempods-client-media` under the core's BOM. It brings no RDF library. Construct
+`SempodsPodMedia(pod)` around an existing authenticated `SempodsPod`.
 
 For example, ask the pod to fetch a file into its tasks context:
 

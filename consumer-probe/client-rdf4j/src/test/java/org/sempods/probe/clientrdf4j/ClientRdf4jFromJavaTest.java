@@ -58,9 +58,8 @@ import org.sempods.client.rdf4j.SempodsRdf4jSlots;
  * The RDF4J adapter as a Java consumer writes it, checked for what only a Java build and JVM can see.
  *
  * <p>As for the client core's probe: the compile across the project boundary is the first check, the
- * JVM the root build chooses the second, and what the classpath resolves the third. The JVM is Java 25,
- * not the core's 21: RDF4J 6 is built for 25. What the adapter does on the wire, the Kotlin suites of
- * {@code :sempods-client-rdf4j} prove.
+ * JVM the root build chooses the second, and what the classpath resolves the third. What the adapter
+ * does on the wire, the Kotlin suites of {@code :sempods-client-rdf4j} prove.
  */
 class ClientRdf4jFromJavaTest {
 

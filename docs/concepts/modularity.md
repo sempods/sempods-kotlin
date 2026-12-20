@@ -385,12 +385,11 @@ beyond any annotation — [#237](https://github.com/sempods/sempods-kotlin/issue
 
 **A probe per client artifact asks whether it is usable from Java.** `:consumer-probe:client`
 is a JUnit suite written in Java; across the project boundary its compile classpath is a consumer's,
-so a missing `@Throws` or anything else Java cannot call is a compile error there. It runs on a
-**Java 21** JVM, the lowest in this repository: bytecode built for 21 and only ever run on 25 would
-be a floor nobody stood on, and `:consumer-probe:client-media`, `:consumer-probe:control-plane` and
-`:consumer-probe:pod-management` stand on the same one. `:consumer-probe:client-rdf4j` asks the same of the RDF4J adapter, on
-**Java 25**: RDF4J 6 is built for 25, so a consumer of the adapter stands on nothing lower. Beside
-each, `checkNoForbiddenDependencies` fails if a consumer would resolve a library the module excludes
+so a missing `@Throws` or anything else Java cannot call is a compile error there. It is compiled for
+the published release, `publishedJavaRelease` in the root build, and runs on that JVM, the one a
+consumer needs. `:consumer-probe:client-media`, `:consumer-probe:client-rdf4j`,
+`:consumer-probe:control-plane` and `:consumer-probe:pod-management` ask the same of their modules.
+Beside each, `checkNoForbiddenDependencies` fails if a consumer would resolve a library the module excludes
 — a question dependency analysis cannot answer,
 because it advises on how a dependency is *declared* and has no notion of one being forbidden.
 
@@ -398,7 +397,9 @@ because it advises on how a dependency is *declared* and has no notion of one be
 `SempodsOkHttp.install` configured with OpenTelemetry's OkHttp library and reads the spans back from
 the SDK: a client span per attempt, a W3C `traceparent` naming it on the wire, and a call factory
 over a client without the sempods interceptors failing closed. It is a module of its own because
-the SDK and the instrumentation are what the client probe's classpath must not contain.
+the SDK and the instrumentation are what the client probe's classpath must not contain. It runs on
+the same JVM, and its `checkNoForbiddenDependencies` allows the SDK and the instrumentation and
+forbids what the client probe's does.
 
 **What no probe reaches is the POM.** A project dependency gives Gradle's own metadata, and the
 published POM is written from the same variants and then post-processed — the `pom.withXml` block

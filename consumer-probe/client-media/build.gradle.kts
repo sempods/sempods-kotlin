@@ -1,4 +1,4 @@
-// The media routes as a Java consumer compiles and runs them, on Java 21 and without an RDF library.
+// The media routes as a Java consumer compiles and runs them, without an RDF library.
 // Its JVM and the forbidden-dependency check are configured in the root build, as the other probes' are.
 
 dependencies {

@@ -1,5 +1,6 @@
 // The stubbed pod every client module's tests run against: `docs/testing.md` §"Stubbing an external
-// API". Unpublished, and why: the same document, §"Conventions".
+// API". Unpublished, and why: the same document, §"Conventions". The root build sets the release it
+// compiles for, the client modules' own.
 plugins {
   `java-library`
 }
@@ -17,14 +18,4 @@ dependencies {
   // Its own tests launch a class on the JUnit Platform to see what the base class releases after it.
   testImplementation(libs.junitPlatformEngine)
   testImplementation(libs.junitPlatformLauncher)
-}
-
-// The client modules compile their tests for Java 21, the release they publish, and resolve this
-// module for that release. The root build sets it on published modules only.
-tasks.withType<JavaCompile>().configureEach { options.release = 21 }
-kotlin {
-  compilerOptions {
-    jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
-    freeCompilerArgs.add("-Xjdk-release=21")
-  }
 }

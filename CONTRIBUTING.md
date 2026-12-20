@@ -194,9 +194,6 @@ nothing; `checkImageMetadata` keeps a container image from shipping without the 
 which commit it is; `checkPublishedSignatures` keeps what Java cannot call off every published
 module's surface, bar the eight the root build exempts by name.
 
-`./gradlew test` also needs a **JDK 21** installed beside the toolchain's 25, for
-`:consumer-probe:client`; `docs/concepts/modularity.md` §"Open-source readiness" says why.
-
 Every PR completes documentation for its own diff, including partial work on a larger issue.
 A behaviour change carries its documentation in the same commit —
 [the definition of done](docs/agents/documentation-strategy.md#definition-of-done) is the list. It is also

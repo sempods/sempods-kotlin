@@ -9,11 +9,10 @@ arbitrary blocking-work contract.
 
 ## Run
 
-Install JDK 21 and 25. From the repository root, run these **sequentially** on an otherwise idle host:
+From the repository root, on an otherwise idle host, run:
 
 ```sh
-./gradlew :consumer-probe:client:load21 --console=plain
-./gradlew :consumer-probe:client:load25 --console=plain
+./gradlew :consumer-probe:client:load --console=plain
 ```
 
 The default is three repetitions per workload and strategy, with two seconds of warmup and five
@@ -29,8 +28,8 @@ Options: `-PloadSeconds=10`, `-PloadWarmup=5`, `-PloadRepeats=5`, `-PloadConcurr
 `-PloadOutput=/absolute/result/directory`. A quick harness check uses `loadSeconds=1`, `loadRepeats=1`,
 `loadConcurrency=12`, `loadActive=4`; those results are not performance evidence.
 
-Each task writes `environment.properties` and `results.tsv` under
-`consumer-probe/client/build/load/java-<version>/`. Preserve both with the issue/PR evidence.
+The task writes `environment.properties` and `results.tsv` under `consumer-probe/client/build/load/`.
+Preserve both with the issue/PR evidence.
 The metadata records the runtime, OS, architecture, processor count, dependency filenames, protocol,
 payload sizes, delays, JVM flags and concurrency settings. Record the machine model, RAM and other
 load alongside it. Reference evidence must come from a clean, committed source revision. Keep that

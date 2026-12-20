@@ -154,7 +154,7 @@ not unblock an OkHttp read. The hosted MCP service's `PodIo` shows this bridge.
 
 ## Consumable as an artifact
 
-The [module table](../README.md#choose-modules) gives dependencies and Java requirements. The
+The [module table](../README.md#choose-modules) gives dependencies and the Java requirement. The
 core resolves no RDF4J, Jena or Jackson 2. Protocol JSON uses Jackson 3 internally and OAuth
 helpers use Nimbus internally; neither appears in the public API. OkHttp does appear there.
 
@@ -162,8 +162,8 @@ The RDF4J adapter exports the model, query and Rio APIs its public signatures us
 codec brings Jackson 2's streaming core, but no Jackson 2 mapper, Jena or `sempods-model`.
 The media module exports the RDF-free `sempods-media` contract.
 
-[Consumer probes](../../consumer-probe/) compile published APIs from Java and exercise their
-supported JVMs. [Modularity](../../docs/concepts/modularity.md#open-source-readiness) explains the checks.
+[Consumer probes](../../consumer-probe/) compile published APIs from Java and run them on the JVM a
+consumer needs. [Modularity](../../docs/concepts/modularity.md#open-source-readiness) explains the checks.
 
 ## Authority and deployment
 

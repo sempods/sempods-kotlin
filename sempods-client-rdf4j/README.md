@@ -2,9 +2,9 @@
 
 [Client guide](../sempods-client/README.md) · [Repository documentation](../docs/README.md)
 
-Add `org.sempods:sempods-client-rdf4j` under the same BOM as the core. It requires **Java 25**
-because it uses RDF4J 6. Construct `SempodsRdf4jPod(pod)` around an existing `SempodsPod`;
-its authentication, transport and request policy stay shared.
+Add `org.sempods:sempods-client-rdf4j` under the same BOM as the core. Construct
+`SempodsRdf4jPod(pod)` around an existing `SempodsPod`; its authentication, transport and request
+policy stay shared.
 
 ## Read a model
 

@@ -1,5 +1,6 @@
 // The client core traced by OpenTelemetry's OkHttp library, wired as a consumer wires it. A module of
-// its own because the SDK and the instrumentation are what the client probe must not resolve.
+// its own because the SDK and the instrumentation are what the client probe must not resolve. Its JVM
+// and the forbidden-dependency check are configured in the root build, as the other probes' are.
 
 dependencies {
   // `testImplementation` for the `implementation` a foreign build would write.

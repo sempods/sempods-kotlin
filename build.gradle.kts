@@ -50,6 +50,10 @@ val publishedModules = listOf(
 )
 extra["publishedModules"] = publishedModules
 
+// The Java release the published modules target, and so the JVM their consumers need. Set apart
+// from the toolchain, so a newer toolchain does not raise it.
+val publishedJavaRelease = 25
+
 // The commit the container images are built from, for the OCI `revision` label — README §"The three
 // services" says what it buys. `providers.exec` rather than a bare `ProcessBuilder`, so the value
 // stays a build input rather than something read behind Gradle's back, and every failure answers
@@ -202,9 +206,6 @@ subprojects {
   // readiness".
   class JavaProbe(
     val probed: String,
-    // The lowest JVM a consumer of [probed] can run on: the published bytecode's release, or the one
-    // a library it brings was built for.
-    val javaRelease: Int,
     // What a consumer must not resolve. A key with a `:` is one artifact's coordinates, matched
     // exactly — `org.sempods:sempods-media` is not `sempods-media-s3` — and one without is a
     // group, matched with the groups under it.
@@ -215,7 +216,6 @@ subprojects {
   val javaProbes = mapOf(
     ":consumer-probe:client" to JavaProbe(
       probed = ":sempods-client",
-      javaRelease = 21,
       forbidden = mapOf(
         "org.eclipse.rdf4j" to "RDF4J",
         "org.apache.jena" to "Jena",
@@ -228,8 +228,6 @@ subprojects {
     ),
     ":consumer-probe:client-media" to JavaProbe(
       probed = ":sempods-client-media",
-      // The media routes need no RDF library, so a consumer of them stays on the core's floor.
-      javaRelease = 21,
       forbidden = mapOf(
         "org.eclipse.rdf4j" to "RDF4J",
         "org.apache.jena" to "Jena",
@@ -241,8 +239,6 @@ subprojects {
     ),
     ":consumer-probe:client-rdf4j" to JavaProbe(
       probed = ":sempods-client-rdf4j",
-      // RDF4J 6 is built for Java 25.
-      javaRelease = 25,
       // RDF4J's JSON-LD codec brings Jackson 2's streaming core, and no mapper.
       forbidden = mapOf(
         "org.apache.jena" to "Jena",
@@ -252,8 +248,6 @@ subprojects {
     ),
     ":consumer-probe:control-plane" to JavaProbe(
       probed = ":sempods-control-plane-client",
-      // The admin surface is JSON over the core, so a consumer of it stays on the core's floor.
-      javaRelease = 21,
       forbidden = mapOf(
         "org.eclipse.rdf4j" to "RDF4J",
         "org.apache.jena" to "Jena",
@@ -265,8 +259,6 @@ subprojects {
     ),
     ":consumer-probe:pod-management" to JavaProbe(
       probed = ":sempods-pod-management-client",
-      // The grant routes are JSON over the core, so a consumer of them stays on the core's floor.
-      javaRelease = 21,
       forbidden = mapOf(
         "org.eclipse.rdf4j" to "RDF4J",
         "org.apache.jena" to "Jena",
@@ -276,6 +268,18 @@ subprojects {
       // As for the core probe: Jackson 3's databind depends on the 2.x annotations.
       allowed = setOf("com.fasterxml.jackson.core:jackson-annotations"),
     ),
+    // The OpenTelemetry SDK and its OkHttp instrumentation are this probe's point, so it may resolve
+    // them; what the core probe forbids, it forbids too.
+    ":consumer-probe:opentelemetry" to JavaProbe(
+      probed = ":sempods-client",
+      forbidden = mapOf(
+        "org.eclipse.rdf4j" to "RDF4J",
+        "org.apache.jena" to "Jena",
+        "com.fasterxml.jackson" to "Jackson 2",
+        "org.sempods:sempods-model" to "the legacy media and RDF DTOs",
+      ),
+      allowed = setOf("com.fasterxml.jackson.core:jackson-annotations"),
+    ),
   )
 
   javaProbes[path]?.let { probe ->
@@ -283,13 +287,12 @@ subprojects {
     // The suite's runtime graph is a consumer's, plus JUnit and the test logging binding.
     val testRuntimeClasspath = configurations.named("testRuntimeClasspath")
 
-    // Compiled with `--release` and run on that JVM. The suite is handed the release, so the number
-    // has one owner.
-    val javaRelease = probe.javaRelease
-    tasks.withType<JavaCompile>().configureEach { options.release = javaRelease }
+    // Compiled for the published release and run on that JVM, the one a consumer needs. The suite is
+    // handed the release, so the number has one owner.
+    tasks.withType<JavaCompile>().configureEach { options.release = publishedJavaRelease }
     tasks.withType<Test>().configureEach {
-      javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(javaRelease) }
-      systemProperty("sempods.probe.javaRelease", javaRelease)
+      javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(publishedJavaRelease) }
+      systemProperty("sempods.probe.javaRelease", publishedJavaRelease)
     }
 
     val checkNoForbiddenDependencies = tasks.register("checkNoForbiddenDependencies") {
@@ -653,23 +656,26 @@ subprojects {
     }
   }
 
+  // The published release for the artifacts, and for the mock pod, which their tests compile for that
+  // release and resolve. Raising it breaks every consumer still on the old one. Both halves, because
+  // Gradle fails a Kotlin target that disagrees with `compileJava`'s.
+  if (name in publishedModules || path == ":test-support:mock-pod") {
+    tasks.withType<JavaCompile>().configureEach { options.release = publishedJavaRelease }
+    tasks.withType<KotlinCompile>().configureEach {
+      compilerOptions {
+        jvmTarget = JvmTarget.fromTarget("$publishedJavaRelease")
+
+        // `jvmTarget` sets the class-file version but not which JDK classes are visible. On a
+        // toolchain of the same release this changes nothing; on a newer one, a call to a method the
+        // release lacks would compile here and die with `NoSuchMethodError` at the consumer.
+        freeCompilerArgs.add("-Xjdk-release=$publishedJavaRelease")
+      }
+    }
+  }
+
   if (name !in publishedModules) return@subprojects
 
   apply(plugin = "maven-publish")
-
-  // Java 21 for the artifacts; the build still compiles and tests on the toolchain 25 above.
-  // Raising this floor later breaks every consumer already on it. Both halves, because Gradle
-  // fails a Kotlin target that disagrees with `compileJava`'s.
-  tasks.withType<JavaCompile>().configureEach { options.release = 21 }
-  tasks.withType<KotlinCompile>().configureEach {
-    compilerOptions {
-      jvmTarget = JvmTarget.JVM_21
-
-      // `jvmTarget` sets the class-file version but not which JDK classes are visible: without
-      // this, a call to a Java 22 method compiles here and dies with `NoSuchMethodError` on 21.
-      freeCompilerArgs.add("-Xjdk-release=21")
-    }
-  }
 
   // Central requires both. Kotlin has no javadoc, so that jar is empty; it must merely exist.
   extensions.configure<JavaPluginExtension> {
