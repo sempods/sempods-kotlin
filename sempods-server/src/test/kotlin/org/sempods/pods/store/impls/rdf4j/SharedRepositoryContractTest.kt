@@ -1,6 +1,7 @@
 package org.sempods.pods.store.impls.rdf4j
 
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
 import org.eclipse.rdf4j.repository.Repository
@@ -57,7 +58,12 @@ abstract class SharedRepositoryContractTest(protected val repository: Repository
   protected fun storeOf(pod: PodRef, wrap: (RepositoryConnection) -> RepositoryConnection = { it }): PodGraphStore =
     object : ConnectionGraphStore(pod) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use { block(wrap(it)) }
+
+      override fun stored(literal: Literal): Literal = heldForm(literal)
     }
+
+  /** The form [repository] holds [literal] in ([ConnectionGraphStore.stored]). */
+  protected open fun heldForm(literal: Literal): Literal = literal
 
   override fun mintPod(): PodRef {
     val name = "kit-${UUID.randomUUID()}"

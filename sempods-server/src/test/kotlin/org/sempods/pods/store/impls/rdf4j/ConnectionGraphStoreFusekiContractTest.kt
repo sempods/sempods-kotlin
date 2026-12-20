@@ -2,7 +2,11 @@ package org.sempods.pods.store.impls.rdf4j
 
 import org.apache.jena.fuseki.main.FusekiServer
 import org.apache.jena.tdb2.TDB2Factory
+import org.apache.jena.datatypes.TypeMapper
+import org.apache.jena.graph.NodeFactory
+import org.apache.jena.tdb2.store.NodeIdInline
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.XSD
@@ -65,47 +69,7 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
   }
 
   @Test
-  fun `an apply finds a literal the store holds in another lexical form of the same value`() {
-    val pod = mintPod()
-    val store = storeOf(pod)
-    val context = mainContext(pod)
-    val subject = iri("${pod.uri}/event")
-    // TDB2 keeps `"01"^^xsd:integer` as `"1"^^xsd:integer`.
-    val count = values.createStatement(subject, name, values.createLiteral("01", XSD.INTEGER), context)
-    store.applyNext(GraphChange.Delta(context, added = listOf(count), removed = emptyList()))
-    assertEquals(
-      listOf(values.createLiteral("1", XSD.INTEGER)),
-      store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` },
-    )
-
-    assertFalse(store.applyNext(GraphChange.Delta(context, added = listOf(count), removed = emptyList())).changed)
-    assertEquals(1, store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = listOf(count))).removed.size)
-    assertTrue(store.resource(subject, GraphScope.Contexts(listOf(context))).isEmpty())
-  }
-
-  @Test
-  fun `an apply that rewrites a literal in another lexical form of its value keeps the value`() {
-    val pod = mintPod()
-    val store = storeOf(pod)
-    val context = mainContext(pod)
-    val scope = GraphScope.Contexts(listOf(context))
-    // TDB2 matches each to the `1` it holds; RDF4J cannot read the second as an integer at all.
-    listOf("01", " 1 ").forEachIndexed { i, lexical ->
-      val subject = iri("${pod.uri}/event$i")
-      fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
-      store.applyNext(GraphChange.Delta(context, added = listOf(count("1")), removed = emptyList()))
-
-      // What a resource write sends when the client spells the value it read back differently.
-      val receipt = store.applyNext(GraphChange.Delta(context, added = listOf(count(lexical)), removed = listOf(count("1"))))
-
-      assertEquals(setOf(count(lexical)), receipt.added.toSet(), "'$lexical'")
-      assertEquals(setOf(count("1")), receipt.removed.toSet(), "'$lexical'")
-      assertEquals(listOf(values.createLiteral("1", XSD.INTEGER)), store.resource(subject, scope).map { it.`object` }, "'$lexical'")
-    }
-  }
-
-  @Test
-  fun `an apply that removes a literal beside one the store holds apart keeps the one it holds`() {
+  fun `an apply removes a literal beside one of equal value that the store holds apart`() {
     val pod = mintPod()
     val store = storeOf(pod)
     val context = mainContext(pod)
@@ -120,8 +84,7 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     val receipt = store.applyNext(GraphChange.Delta(context, added = listOf(integer), removed = listOf(decimal)))
 
     assertEquals(setOf(decimal), receipt.removed.toSet())
-    // The exception CommitReceipt names: the store cannot say the integer was not what it matched.
-    assertEquals(setOf(integer), receipt.added.toSet())
+    assertTrue(receipt.added.isEmpty(), "the integer was held already")
     assertEquals(setOf(integer), store.resource(subject, scope).toSet())
   }
 
@@ -208,26 +171,19 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
 
   private fun mainContext(pod: PodRef): IRI = iri("${pod.uri}/${SempodsUriBuilder.CONTEXT_PATH_PREFIX}main")
 
+  /** The form TDB2 holds [literal] in: a value it stores inline comes back in Jena's canonical form. */
+  override fun heldForm(literal: Literal): Literal {
+    if (literal.language.isPresent) return literal
+    val node = NodeFactory.createLiteralDT(literal.label, TypeMapper.getInstance().getSafeTypeByName(literal.datatype.stringValue()))
+    val held = NodeIdInline.inline(node)?.let(NodeIdInline::extract) ?: return literal
+    return values.createLiteral(held.literalLexicalForm, values.createIRI(held.literalDatatypeURI))
+  }
+
   /**
    * [conn] behind a wrapper that names it as its delegate, counting in [asked] each call that RDF4J's
    * SPARQL client sends to the store. A query goes when it is evaluated, which the graph store does
    * once per query it prepares.
    */
-  @Test
-  fun `an apply that adds two spellings of one value names both, and the store holds one`() {
-    val pod = mintPod()
-    val store = storeOf(pod)
-    val context = mainContext(pod)
-    val subject = iri("${pod.uri}/event")
-    fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
-
-    val receipt = store.applyNext(GraphChange.Delta(context, added = listOf(count("1"), count("01")), removed = emptyList()))
-
-    // The count CommitReceipt allows a store that matches literals by value.
-    assertEquals(setOf(count("1"), count("01")), receipt.added.toSet())
-    assertEquals(listOf(values.createLiteral("1", XSD.INTEGER)), store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` })
-  }
-
   @Test
   fun `exists asks the store for one statement of the subject, or of one of its types`() {
     val pod = mintPod()

@@ -5,6 +5,7 @@ import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
+import org.eclipse.rdf4j.model.vocabulary.XSD
 import org.eclipse.rdf4j.query.QueryInterruptedException
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsUriBuilder
@@ -261,6 +262,34 @@ abstract class PodGraphStoresContractTest {
     assertEquals(setOf(held), store.resource(subject, GraphScope.AllContexts).plain(), "net changes nothing")
     assertEquals(net.added.plain(), store.applyNext(delta).added.plain(), "the apply changes what net said")
     assertEquals(setOf(held, new), store.net(GraphChange.DropContext(main)).removed.plain(), "a removal's net is every statement of the context")
+  }
+
+  @Test
+  fun `a receipt names each statement as a read returns it, and a read changes by the receipt alone`() {
+    val (pod, store) = newPod()
+    val subject = iri("event")
+    val main = context(pod, "main")
+    val scope = GraphScope.Contexts(listOf(main))
+    fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER))
+    // A store that holds a number by its value holds `"01"` as `"1"`, and there a change that only
+    // spells a held value another way changes nothing.
+    val changes = listOf(
+      GraphChange.Delta(main, added = listOf(count("01"), count("2")), removed = emptyList()),
+      GraphChange.Delta(main, added = listOf(count("1")), removed = listOf(count("01"))),
+      GraphChange.Delta(main, added = listOf(count("3"), count("03")), removed = listOf(count("002"))),
+    )
+
+    for (change in changes) {
+      val before = store.resource(subject, scope).plain()
+      val net = store.net(change)
+      val receipt = store.applyNext(change)
+      val after = store.resource(subject, scope).plain()
+
+      assertEquals(net.added.plain() to net.removed.plain(), receipt.added.plain() to receipt.removed.plain(), "$change")
+      assertTrue(receipt.added.plain().none { it in before }, "$change added nothing the store held")
+      assertTrue(before.containsAll(receipt.removed.plain()), "$change removed only what the store held")
+      assertEquals(before - receipt.removed.plain() + receipt.added.plain(), after, "$change")
+    }
   }
 
   @Test

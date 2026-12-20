@@ -63,7 +63,8 @@ interface PodGraphStore {
   /**
    * What [change] would change in this store now, without changing it: the statements of a
    * [GraphChange.Delta]'s `added` it does not hold and those of its `removed` it holds, or every
-   * statement of a [GraphChange.DropContext]'s context. Net against the store, as [apply] counts.
+   * statement of a [GraphChange.DropContext]'s context, each in the form the store holds it
+   * ([CommitReceipt]). Net against the store, as [apply] counts.
    */
   fun net(change: GraphChange): CommitReceipt
 
@@ -78,8 +79,7 @@ interface PodGraphStore {
    * none. A record at or below [applied] is a late apply: it changes nothing and answers `null`. A
    * record further on fails, since the ones between are missing.
    *
-   * Answers what it changed, net against the store as [net] counts. A store that matches literals by
-   * value counts only as far as [CommitReceipt] says.
+   * Answers what it changed, as [net] counts.
    */
   fun apply(sequence: Long, change: GraphChange?): CommitReceipt?
 }

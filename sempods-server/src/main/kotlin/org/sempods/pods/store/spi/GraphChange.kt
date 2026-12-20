@@ -74,11 +74,11 @@ sealed interface GraphChange {
  * statements it added and the ones it removed, each in its context. Net, so a statement the store
  * already held is not in [added], and one it did not hold is not in [removed]. Both are read-only.
  *
- * A store that matches a literal by its value, as TDB2 does, and cannot say which statement it
- * matched names each statement as the change wrote it. Its [added] may then name a literal it held
- * already, beside the removal of another literal of that subject and predicate, or two spellings
- * of one value that it holds as one. A change that only spells a value another way counts as a
- * change. `ConnectionGraphStore` over SPARQL text is such a store.
+ * Each statement is in the form the store holds it, the form a read returns afterwards, so a read
+ * after the change differs from one before it by exactly these statements. A store that holds a
+ * literal by its value, as TDB2 does, names `"1"^^xsd:integer` for a change that wrote
+ * `"01"^^xsd:integer`. A change that only spells a value it holds another way changes nothing
+ * there.
  *
  * An empty receipt is a change that changes nothing.
  */

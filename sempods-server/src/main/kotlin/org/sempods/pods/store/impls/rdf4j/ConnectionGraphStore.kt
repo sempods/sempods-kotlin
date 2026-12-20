@@ -78,7 +78,9 @@ import java.net.SocketTimeoutException
  *
  * The contract holds where the store hides a request from its readers until it is applied whole,
  * and reads what was last written to it. A store that applies a
- * write later, or answers reads from a replica that lags, does not meet it. Over SPARQL 1.1
+ * write later, or answers reads from a replica that lags, does not meet it. A store that holds a
+ * literal in another form than it was written, as TDB2 holds `"01"^^xsd:integer` as `"1"`, meets
+ * it where a subclass names that form in [stored]. Over SPARQL 1.1
  * Protocol the endpoint also answers with the statements written to it alone: RDF4J's client
  * cannot ask it to leave out statements it infers, and a change would take one of those for a
  * statement it holds.
@@ -107,6 +109,13 @@ abstract class ConnectionGraphStore private constructor(
 
   /** Runs [block] with a connection to the pod's statements, and closes it when [block] returns. */
   protected abstract fun <T> withConnection(block: (RepositoryConnection) -> T): T
+
+  /**
+   * [literal] in the form the store holds it, the form a read returns after it was written:
+   * [literal] itself where the store keeps each literal as written, which RDF4J's stores do. [net]
+   * and [apply] check and answer each statement in this form.
+   */
+  protected open fun stored(literal: Literal): Literal = literal
 
   /**
    * The graphs a read of [GraphScope.AllContexts] reads, of which the store keeps the pod's contexts
@@ -330,32 +339,39 @@ abstract class ConnectionGraphStore private constructor(
   private fun graphsOf(contexts: Array<Resource>): String =
     if (contexts.isEmpty()) "" else "VALUES ?g { ${contexts.joinToString(" ") { it.sparql() }} }"
 
-  /** What of [change] the store does not hold yet, and what it holds to remove. */
+  /**
+   * What of [change] the store does not hold yet, and what it holds to remove, in the form it holds
+   * them ([stored]). A statement the change both removes and adds in that form stays as it is.
+   */
   private fun RepositoryConnection.netOf(change: GraphChange.Delta): CommitReceipt {
+    val toAdd = change.added.mapTo(LinkedHashModel()) { it.inStoredForm() }
+    val toRemove = change.removed.mapTo(LinkedHashModel()) { it.inStoredForm() }
+    toAdd.filter { it in toRemove }.forEach { st ->
+      toAdd.remove(st)
+      toRemove.remove(st)
+    }
     if (!isSparqlClient()) {
       return CommitReceipt.taking(
-        added = change.added.filterNotTo(LinkedHashModel()) { holds(it) },
-        removed = change.removed.filterTo(LinkedHashModel()) { holds(it) },
+        added = toAdd.filterNotTo(LinkedHashModel()) { holds(it) },
+        removed = toRemove.filterTo(LinkedHashModel()) { holds(it) },
       )
     }
-    val held = held(change.context, change.added + change.removed)
-    val removed = change.removed.filterTo(LinkedHashModel()) { it in held }
-    // A store that matches a literal by its value, as TDB2 does, may find a removal and an addition
-    // in the one statement it holds, and SPARQL does not say which statement it matched. So a literal
-    // it holds goes out anyway where the change removes another literal of its subject and
-    // predicate. The removal goes first, so the store ends with the value whatever it matched.
-    val added = change.added.filterNotTo(LinkedHashModel()) { it in held && !removed.removesLiteralBeside(it) }
-    return CommitReceipt.taking(added = added, removed = removed)
+    val held = held(change.context, toAdd + toRemove)
+    return CommitReceipt.taking(
+      added = toAdd.filterNotTo(LinkedHashModel()) { it in held },
+      removed = toRemove.filterTo(LinkedHashModel()) { it in held },
+    )
+  }
+
+  private fun Statement.inStoredForm(): Statement = when (val o = `object`) {
+    is Literal -> stored(o).let { if (it == o) this else values.createStatement(subject, predicate, it, context) }
+    else -> this
   }
 
   private fun RepositoryConnection.holds(st: Statement): Boolean =
     hasStatement(st.subject, st.predicate, st.`object`, false, st.context)
 
-  /**
-   * Which of [statements], all in [context], the store holds. Each answer names a statement by its
-   * position, so a store that holds a literal in another lexical form of the same value, and matches
-   * it, answers for the statement as the change wrote it.
-   */
+  /** Which of [statements], all in [context], the store holds. Each answer names a statement by its position. */
   private fun RepositoryConnection.held(context: IRI, statements: Collection<Statement>): Set<Statement> =
     statements.chunked(HELD_PER_QUERY).flatMapTo(HashSet()) { chunk ->
       val rows = chunk.withIndex().joinToString(" ") { (i, st) -> "($i ${st.subject.sparql()} ${st.predicate.sparql()} ${st.`object`.sparql()})" }
@@ -375,10 +391,6 @@ abstract class ConnectionGraphStore private constructor(
       dataset = SimpleDataset()
       includeInferred = false
     }.evaluate()
-
-  /** Whether [st] has a literal object, and this removes a literal of its subject and predicate. */
-  private fun Model.removesLiteralBeside(st: Statement): Boolean =
-    st.`object` is Literal && filter(st.subject, st.predicate, null, st.context).any { it.`object` is Literal }
 
   /**
    * This value in SPARQL text. A query names no blank node, and an IRI or a language tag only where
