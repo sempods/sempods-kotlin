@@ -133,7 +133,7 @@ class PodMediaDao internal constructor(db: MongoDatabase, collectionName: String
 
   /**
    * Remove [context] from **every** media of [podId] that carries it, stamping the ones this leaves
-   * unreferenced. The context cascade `PodFacade.removeContext` drives, beside the grant revocation.
+   * unreferenced. The context cascade `ContextRemoval` drives, beside the grant revocation.
    *
    * Returns how many rows carried the context.
    *

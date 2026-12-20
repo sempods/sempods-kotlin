@@ -1,5 +1,6 @@
 package org.sempods.pods.oauth.flows
 
+import org.sempods.pods.ContextRemoval
 import com.google.inject.Inject
 import io.mockk.every
 import io.mockk.spyk
@@ -31,10 +32,13 @@ import kotlin.test.assertTrue
  * a check against contexts deleted meanwhile.
  *
  * The other paths run as they do in production: the context deletion through
- * [PodFacade.removeContext], the approval through [PodServiceConsentFlow], the removal through
+ * [ContextRemoval.remove], the approval through [PodServiceConsentFlow], the removal through
  * [PodServiceClientManagement].
  */
 internal class ServiceGrantReplaceTest : PodBrowserFlowTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var serviceClients: PodServiceClientStore
@@ -56,7 +60,7 @@ internal class ServiceGrantReplaceTest : PodBrowserFlowTest() {
     val doomed = owned.context("doomed")
     val service = serviceClients.register(owned.pod, "notes-app", setOf("$doomed#read")).registration
 
-    podFacade.removeContext(owned.pod.name, URI(doomed))
+    contextRemoval.remove(owned.pod.name, URI(doomed))
 
     assertConflict(owned, service, expectedScopes = emptySet())
   }
@@ -120,7 +124,7 @@ internal class ServiceGrantReplaceTest : PodBrowserFlowTest() {
     val owned = Owned()
     val gone = owned.context("gone")
     val service = serviceClients.registerProvisional(owned.pod, "notes", emptyList()).registration
-    podFacade.removeContext(owned.pod.name, URI(gone))
+    contextRemoval.remove(owned.pod.name, URI(gone))
 
     val answer = assertIs<GrantReplacement.Replaced>(replace(owned, service, setOf("$gone#read", owned.readScope)))
 
@@ -135,7 +139,7 @@ internal class ServiceGrantReplaceTest : PodBrowserFlowTest() {
     val service = serviceClients.registerProvisional(owned.pod, "notes", emptyList()).registration
 
     assertIs<GrantReplacement.Replaced>(replace(owned, service, setOf("$later#write")))
-    podFacade.removeContext(owned.pod.name, URI(later))
+    contextRemoval.remove(owned.pod.name, URI(later))
 
     assertEquals(emptySet(), current(owned, service.clientId).scopes)
   }
@@ -147,7 +151,7 @@ internal class ServiceGrantReplaceTest : PodBrowserFlowTest() {
     // which is gone, and leaves the new one alone.
     val owned = Owned()
     val gone = owned.context("gone")
-    podFacade.removeContext(owned.pod.name, URI(gone))
+    contextRemoval.remove(owned.pod.name, URI(gone))
     val service = serviceClients.register(owned.pod, "notes-app", emptySet()).registration
     val contexts = spyk(injector.getInstance(PodContextsDao::class.java))
     every { contexts.fetchByPod(any()) } answers {

@@ -652,7 +652,7 @@ class PodGrantsFacade @Inject constructor(
    * is repaired by calling this again with the same arguments. Nothing else is carried in memory
    * between the deletes and the sweep; that would be exactly the state a retry could no longer
    * reconstruct. The sweep runs
-   * before [org.sempods.pods.PodFacade.removeContext] touches data or the registry row, so a
+   * before [org.sempods.pods.ContextRemoval] touches data or the registry row, so a
    * failure here also leaves the caller's own retry path intact.
    */
   internal fun revokeContextGrants(pod: HostedPod, contextUri: String): GrantCascadeResult {

@@ -186,6 +186,7 @@ The setup holds these seams:
 | `adminAuthorizer` | `AdminAuthorizerObserver` | The host admin authority, knowing the suite's credential | `answerWith`, `unconfigured` |
 | `mediaStore` | `PodMediaStoreObserver` | Where uploaded bytes go | `afterPut` |
 | `aiService` | `AiServiceObserver` | The AI provider behind the AI routes; refuses every call | `answerWith` |
+| `removalSteps` | `ContextRemovalStepsObserver` | The effects of a context's removal, one per step. A hook that throws stops the removal before that step, as a crash there would; one that waits pauses it | `beforeStep` |
 
 `AsyncWorkObserver` cannot proxy method calls, because a service takes its executors while it is
 wired, outside any test's trace; it picks the test implementation for each task instead. A scheduled

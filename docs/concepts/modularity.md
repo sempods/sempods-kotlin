@@ -158,8 +158,8 @@ owns the resolution details. Creating and deleting a pod is host-level, and no
 `<context>#permission` grant can express it: at `createPod` the pod does not exist yet.
 Media and resource writes use the same `PodContextWriteAuthorizer` and the same
 `<context>#write` / `#write**` grants, so a split by subject matter would add no authority boundary.
-`createContext` and `removeContext` are pod-scoped too, although they operate on MongoDB rows
-rather than RDF statements.
+Creating and removing a context are pod-scoped too, although they operate on MongoDB rows rather
+than RDF statements.
 
 The boundary is marked by **two modules with two credentials** rather than two interfaces:
 `:sempods-client` (`SempodsSession`, the credential typed as `SempodsRequestAuth` —

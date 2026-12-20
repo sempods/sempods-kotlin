@@ -30,6 +30,7 @@ import org.sempods.commons.lifecycle.AsyncWorkObserver
 import org.sempods.commons.lifecycle.ServiceLifecycle
 import org.sempods.commons.lifecycle.VirtualThreadAsyncWork
 import org.sempods.pods.store.PodGraphStoresObserver
+import org.sempods.pods.ContextRemovalStepsObserver
 import okhttp3.OkHttpClient
 import java.nio.file.Files
 import java.time.Duration
@@ -66,6 +67,7 @@ data class SempodsTestModule(
     PodRequestVerifierObserver.bindTestProxy(binder())
     PodRequestAuthenticatorObserver.bindTestProxy(binder())
     PodGraphStoresObserver.bindTestProxy(binder())
+    ContextRemovalStepsObserver.bindTestProxy(binder())
 
     // Sign-ins complete against an in-process id-server, over the transport port, so the OIDC
     // round trip is genuinely exercised and no test opens a socket to do it.

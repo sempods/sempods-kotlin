@@ -1,5 +1,6 @@
 package org.sempods.api.pod.system.auth
 
+import org.sempods.pods.ContextRemoval
 import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
@@ -39,6 +40,9 @@ import kotlin.test.assertTrue
  * pin that the steps still add up to working access.
  */
 class DelegatedAccessHttpTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var http: TestHttpClient
@@ -191,7 +195,7 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val app = flow.register(owned.pod)
     val token = connect(owned, app, setOf("$projects#write**", "$alpha#read")).accessToken
 
-    podFacade.removeContext(owned.pod.name, URI(projects))
+    contextRemoval.remove(owned.pod.name, URI(projects))
 
     assertEquals(setOf(alpha), catalogue(owned.pod, token).readable)
   }
@@ -204,7 +208,7 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val alpha = owned.context("projects/alpha")
     val app = flow.register(owned.pod)
     val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
-    podFacade.removeContext(owned.pod.name, URI(alpha))
+    contextRemoval.remove(owned.pod.name, URI(alpha))
 
     val submitted = flow.submit(page, owned.cookie, scopes = setOf("$projects#read", "$alpha#write"))
     assertEquals(303, submitted.statusCode, submitted.responseBody)
@@ -227,7 +231,7 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val alpha = owned.context("projects/alpha")
     val app = flow.register(owned.pod)
     val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
-    podFacade.removeContext(owned.pod.name, URI(projects))
+    contextRemoval.remove(owned.pod.name, URI(projects))
 
     val submitted = flow.submit(page, owned.cookie, scopes = setOf("$projects#write**", "$alpha#read"))
     assertEquals(303, submitted.statusCode, submitted.responseBody)

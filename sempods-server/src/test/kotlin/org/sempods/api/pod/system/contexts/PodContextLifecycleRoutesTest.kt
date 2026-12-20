@@ -58,6 +58,7 @@ class PodContextLifecycleRoutesTest {
     }
     val routes = PodContextLifecycleRoutes(
       podFacade = podFacade,
+      contextRemoval = mockk(),
       manageReach = manageReach,
       ownerAuthority = mockk(),
       bearerRoutes = bearerRoutes,

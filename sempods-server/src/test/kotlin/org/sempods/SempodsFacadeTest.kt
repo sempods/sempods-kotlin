@@ -1,5 +1,6 @@
 package org.sempods
 
+import org.sempods.pods.ContextRemoval
 import com.google.inject.Inject
 import org.sempods.pods.oauth.DynamicClientRegistrationDao
 import org.sempods.auth.core.RefreshTokenStore
@@ -30,6 +31,9 @@ import java.time.temporal.ChronoUnit
 import kotlin.test.*
 
 class SempodsFacadeTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var sempodsFacade: SempodsFacade
@@ -240,7 +244,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `removeContext should cascade across grants, resources, and the context registry`() {
+  fun `removing a context cascades across grants, resources, and the context registry`() {
     // Refresh tokens are not in this cascade: a family carries feature scopes, so it holds no
     // authority over a context to lose, and what a deleted context takes away is the grant rows
     // the request path resolves from. Where that leaves an app with nothing at all, the family
@@ -254,7 +258,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
     seedContext(pod.name, podId, targetContext)
     seedContext(pod.name, podId, siblingContext)
 
-    podFacade.removeContext(pod.name, targetContext)
+    contextRemoval.remove(pod.name, targetContext)
 
     // Target context: gone everywhere.
     assertFalse(podContextsDao.exists(podId, targetContext.toString()), "registry row gone")
@@ -274,7 +278,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `removeContext on a manage root drops the root manage grant but leaves sub-contexts intact`() {
+  fun `removing a manage root drops the root manage grant but leaves sub-contexts intact`() {
     val pod = sempodsTestFactory.newPod()
     val podId = checkNotNull(pod.id)
 
@@ -291,7 +295,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
       grantedBy = "test",
     )
 
-    podFacade.removeContext(pod.name, rootContext)
+    contextRemoval.remove(pod.name, rootContext)
 
     assertFalse(podContextsDao.exists(podId, rootContext.toString()), "root context gone")
     assertTrue(podContextsDao.exists(podId, subContext.toString()), "sub-context untouched")
@@ -300,7 +304,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `removeContext on a sub-context leaves the manage root and its grant intact`() {
+  fun `removing a sub-context leaves the manage root and its grant intact`() {
     val pod = sempodsTestFactory.newPod()
     val podId = checkNotNull(pod.id)
 
@@ -317,7 +321,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
       grantedBy = "test",
     )
 
-    podFacade.removeContext(pod.name, subContext)
+    contextRemoval.remove(pod.name, subContext)
 
     assertTrue(podContextsDao.exists(podId, rootContext.toString()), "root context untouched")
     assertFalse(podContextsDao.exists(podId, subContext.toString()), "sub-context gone")
@@ -394,7 +398,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `removeContext pulls the context out of the media assignments`() {
+  fun `removing a context pulls it out of the media assignments`() {
     val pod = sempodsTestFactory.newPod()
     val podId = checkNotNull(pod.id)
     val targetContext = URI("https://contexts.example.org/${pod.name}/target-${randomId()}")
@@ -405,7 +409,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
     val onlyThere = seedMedia(podId, targetContext)
     val alsoElsewhere = seedMedia(podId, targetContext, siblingContext)
 
-    podFacade.removeContext(pod.name, targetContext)
+    contextRemoval.remove(pod.name, targetContext)
 
     val orphaned = assertNotNull(podMediaDao.find(podId, onlyThere))
     assertEquals(emptySet(), orphaned.contexts, "the media lost its only assignment")

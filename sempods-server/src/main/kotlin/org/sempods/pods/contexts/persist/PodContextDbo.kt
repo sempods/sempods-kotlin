@@ -33,7 +33,7 @@ internal data class PodContextDbo(
   val createdAt: Instant = Instant.now(),
   val createdBy: String?,
   /**
-   * When the context's removal began (`PodFacade.removeContext`), absent on a live context. A row
+   * When the context's removal began (`ContextRemoval`), absent on a live context. A row
    * with it reads as gone: the DAO's lookups leave it out, and it stays only so the removal can be
    * resumed and nothing is created under its IRI meanwhile.
    */

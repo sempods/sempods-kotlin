@@ -26,7 +26,7 @@ import java.time.Instant
  *   moves, and replay applies a record only when all its parts are there.
  * - **R7** A context's removal takes effect with one record that carries the quads it removes:
  *   [Change.ContextRemoved]. The registry row goes after it, and notes the decided drop, so a
- *   removal that resumes skips it (`PodFacade.removeContext`). A stop between the drop and that note
+ *   removal that resumes skips it (`ContextRemoval`). A stop between the drop and that note
  *   adds a second record, which removes nothing.
  */
 internal class ChangeRecord(

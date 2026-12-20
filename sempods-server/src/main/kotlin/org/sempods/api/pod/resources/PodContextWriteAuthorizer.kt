@@ -131,9 +131,9 @@ class PodContextWriteAuthorizer @Inject constructor(
    * measured in **tens of seconds**.
    *
    * The check closes that race only when it runs in the pod's write block together with the write
-   * it guards, as `PodMediaEndpoint` runs it: `PodFacade.removeContext` takes the same block, so the
-   * write either commits before the removal's mark or meets the mark here. Outside the block it
-   * narrows the window and no more.
+   * it guards, as `PodMediaEndpoint` runs it: a context's removal (`ContextRemoval`) takes the
+   * same block, so the write either commits before the removal's mark or meets the mark here.
+   * Outside the block it narrows the window and no more.
    *
    * `409` rather than `404`: the caller's request was well-formed and authorized when it arrived,
    * and the state changed underneath it. That is what makes a retry the sensible next move and a

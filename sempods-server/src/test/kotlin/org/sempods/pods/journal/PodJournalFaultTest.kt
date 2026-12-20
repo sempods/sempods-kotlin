@@ -238,7 +238,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     add(store, named(pod, "a", "A"))
 
     assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
-    // The crash: `PodFacade.removeContext` would delete the registry row next (#541).
+    // The crash: `ContextRemoval` would delete the registry row next (#541).
 
     val restarted = start().store(pod)
     assertTrue(restarted.statementsNow().isEmpty())

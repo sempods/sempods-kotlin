@@ -1,5 +1,6 @@
 package org.sempods.api.system.admin.pods
 
+import org.sempods.pods.ContextRemoval
 import com.google.inject.Inject
 import org.sempods.pods.oauth.flows.PodServiceClientProvisioning
 import org.sempods.SempodsIntegrationTest
@@ -40,6 +41,9 @@ import kotlin.test.assertTrue
  * its side.
  */
 class AdminServiceClientProvisionHttpTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var http: TestHttpClient
@@ -294,7 +298,7 @@ class AdminServiceClientProvisionHttpTest : SempodsIntegrationTest() {
       assertTrue(podAccess.publicContextsOf(pod.name).contains(root), "expectedRegistrationId=$expected")
     }
 
-    podFacade.removeContext(pod.name, root)
+    contextRemoval.remove(pod.name, root)
     for (expected in listOf(registrationId, null)) {
       val again = provisioned(pod.name, expectedRegistrationId = expected)
       assertEquals(root, again.contextRoot, "the root is still named")

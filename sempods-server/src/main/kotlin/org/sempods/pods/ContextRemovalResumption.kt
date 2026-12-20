@@ -6,7 +6,7 @@ import org.sempods.commons.lifecycle.AsyncWork
 import java.time.Duration
 
 /**
- * Resumes, at boot, the context removals a stop left marked ([PodFacade.resumeContextRemovals]).
+ * Resumes, at boot, the context removals a stop left marked ([ContextRemoval.resumeStopped]).
  * As a task of the [AsyncWork], so the server takes requests meanwhile: a marked context
  * already reads as gone, and a request that meets it is refused until its removal ends.
  *
@@ -14,10 +14,10 @@ import java.time.Duration
  * [RETRIES]. What still fails after the last waits for the next start or for a `DELETE` of the
  * context.
  */
-internal class ContextRemovalResumption @Inject constructor(podFacade: PodFacade, work: AsyncWork) {
+internal class ContextRemovalResumption @Inject constructor(removal: ContextRemoval, work: AsyncWork) {
 
   init {
-    resume(work, podFacade::resumeContextRemovals, RETRIES)
+    resume(work, removal::resumeStopped, RETRIES)
   }
 
   internal companion object {

@@ -1,5 +1,6 @@
 package org.sempods.pods.grants
 
+import org.sempods.pods.ContextRemoval
 import com.google.inject.Inject
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.SempodsIntegrationTest
@@ -37,6 +38,9 @@ import kotlin.test.assertTrue
  * own semantics.
  */
 class PodGrantsFacadeTest : SempodsIntegrationTest() {
+
+  @Inject
+  private lateinit var contextRemoval: ContextRemoval
 
   @Inject
   private lateinit var http: TestHttpClient
@@ -116,7 +120,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     assertEquals(303, consent(pod, webId, listOf("$child#write")).statusCode)
     assertEquals(setOf("$child#write"), appGrants(pod, webId))
 
-    podFacade.removeContext(pod.name, URI(root))
+    contextRemoval.remove(pod.name, URI(root))
 
     // The descendant context itself is untouched — that is what makes the stale grant dangerous.
     assertTrue(
@@ -172,7 +176,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     )
     assertEquals(303, consent(pod, webId, listOf("$child#write", "$unrelated#read")).statusCode)
 
-    podFacade.removeContext(pod.name, URI(root))
+    contextRemoval.remove(pod.name, URI(root))
 
     assertEquals(setOf("$unrelated#read"), appGrants(pod, webId))
   }
@@ -191,7 +195,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
 
     assertEquals(303, consent(pod, ownerWebId, listOf("$root#write", "$child#write")).statusCode)
 
-    podFacade.removeContext(pod.name, URI(root))
+    contextRemoval.remove(pod.name, URI(root))
 
     // The grant on the deleted context goes (exact-string sweep), the descendant's stays.
     assertEquals(setOf("$child#write"), appGrants(pod, ownerWebId))
@@ -316,7 +320,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
       lifetime = PodRefreshTokenStore.Lifetime.DURABLE,
     )
 
-    podFacade.removeContext(pod.name, URI(ctx))
+    contextRemoval.remove(pod.name, URI(ctx))
 
     assertEquals(setOf("public-read"), appGrants(pod, webId))
     assertNull(
@@ -348,7 +352,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
       lifetime = PodRefreshTokenStore.Lifetime.DURABLE,
     )
 
-    podFacade.removeContext(pod.name, URI(ctx))
+    contextRemoval.remove(pod.name, URI(ctx))
 
     assertEquals(emptySet(), appGrants(pod, webId))
     assertNotNull(
@@ -384,7 +388,7 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
       lifetime = PodRefreshTokenStore.Lifetime.DURABLE,
     )
 
-    podFacade.removeContext(pod.name, URI(ctx))
+    contextRemoval.remove(pod.name, URI(ctx))
 
     assertNull(
       refreshTokenStore.findByFamily(untouched.token.familyId).single().revokedAt,
