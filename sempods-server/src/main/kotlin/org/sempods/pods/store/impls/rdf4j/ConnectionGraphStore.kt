@@ -77,8 +77,10 @@ import java.net.SocketTimeoutException
  * repository that holds many pods clears that graph with the pod's contexts when it drops the pod.
  *
  * The contract holds where the store hides a request from its readers until it is applied whole,
- * and reads what was last written to it. A store that applies a
- * write later, or answers reads from a replica that lags, does not meet it. A store that holds a
+ * reads what was last written to it, and has a commit on disk when it returns, while other
+ * connections read. A store that applies a write later, or answers reads from a replica that lags,
+ * does not meet it, and neither does RDF4J's NativeStore: it keeps a commit in memory until no
+ * connection reads, and a crash in between loses records the journal deleted. LmdbStore meets it. A store that holds a
  * literal in another form than it was written, as TDB2 holds `"01"^^xsd:integer` as `"1"`, meets
  * it where a subclass names that form in [stored]. Over SPARQL 1.1
  * Protocol the endpoint also answers with the statements written to it alone: RDF4J's client

@@ -54,7 +54,7 @@ itself, like `SempodsAuthModule`'s `Set<OidcProviderClient>`, is not this except
 **A deployment swaps a server default with `Modules.override`.** `SempodsModule` binds a default
 for the seams a deployment may replace, `PodGraphStores` (in memory) and `AsyncWork` among them. A
 composition that takes another installs its module over it:
-`Modules.override(SempodsModule()).with(NativeGraphStoreModule(config))`. Installed beside
+`Modules.override(SempodsModule()).with(LmdbGraphStoreModule(config))`. Installed beside
 `SempodsModule` instead, the module's binding collides with the default and the injector refuses to
 build.
 

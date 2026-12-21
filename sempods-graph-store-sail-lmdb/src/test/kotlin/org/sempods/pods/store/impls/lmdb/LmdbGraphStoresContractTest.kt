@@ -1,8 +1,8 @@
-package org.sempods.pods.store.impls.nativestore
+package org.sempods.pods.store.impls.lmdb
 
 import org.junit.jupiter.api.AfterEach
 import org.sempods.pods.store.PodGraphStoresContractTest
-import org.sempods.pods.store.impls.nativestore.NativeGraphStoreConfig.Partition
+import org.sempods.pods.store.impls.lmdb.LmdbGraphStoreConfig.Partition
 import org.sempods.spec.PodRef
 import java.net.URI
 import java.nio.file.Files
@@ -10,14 +10,14 @@ import java.util.UUID
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
-/** The graph store contract against [NativeGraphStores] in [partition], in a data directory of its own. */
-abstract class NativeGraphStoresContractTest(partition: Partition) : PodGraphStoresContractTest() {
+/** The graph store contract against [LmdbGraphStores] in [partition], in a data directory of its own. */
+abstract class LmdbGraphStoresContractTest(partition: Partition) : PodGraphStoresContractTest() {
 
-  private val data = Files.createTempDirectory("native-graph-stores")
+  private val data = Files.createTempDirectory("lmdb-graph-stores")
 
-  private val native = NativeGraphStores(NativeGraphStoreConfig(data, partition))
+  private val lmdb = LmdbGraphStores(LmdbGraphStoreConfig(data, partition))
 
-  override val stores = native
+  override val stores = lmdb
 
   override fun mintPod(): PodRef = newPodRef()
 
@@ -26,14 +26,14 @@ abstract class NativeGraphStoresContractTest(partition: Partition) : PodGraphSto
   @OptIn(ExperimentalPathApi::class)
   @AfterEach
   fun close() {
-    native.close()
+    lmdb.close()
     data.deleteRecursively()
   }
 }
 
-class PerPodNativeGraphStoresContractTest : NativeGraphStoresContractTest(Partition.PER_POD)
+class PerPodLmdbGraphStoresContractTest : LmdbGraphStoresContractTest(Partition.PER_POD)
 
-class SharedNativeGraphStoresContractTest : NativeGraphStoresContractTest(Partition.SHARED)
+class SharedLmdbGraphStoresContractTest : LmdbGraphStoresContractTest(Partition.SHARED)
 
 /** A pod with a name the pod server accepts. */
 internal fun newPodRef(): PodRef {

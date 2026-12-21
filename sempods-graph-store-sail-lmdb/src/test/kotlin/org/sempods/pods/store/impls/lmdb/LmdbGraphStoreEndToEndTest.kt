@@ -1,4 +1,4 @@
-package org.sempods.pods.store.impls.nativestore
+package org.sempods.pods.store.impls.lmdb
 
 import com.google.inject.Guice
 import com.google.inject.Injector
@@ -34,7 +34,7 @@ import org.sempods.commons.lifecycle.StopStage
 import org.sempods.contexts.ContextManagementModule
 import org.sempods.controlplane.CreatePodResult
 import org.sempods.controlplane.SempodsControlPlaneClient
-import org.sempods.pods.store.impls.nativestore.NativeGraphStoreConfig.Partition
+import org.sempods.pods.store.impls.lmdb.LmdbGraphStoreConfig.Partition
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
@@ -53,17 +53,17 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * A pod server composed as a deployment composes it, with [NativeGraphStoreModule] as its graph
+ * A pod server composed as a deployment composes it, with [LmdbGraphStoreModule] as its graph
  * store, driven over HTTP: the host creates and deletes pods with its admin credential, and an
  * application provisioned for the pod reads and writes it with its own. Each test stops the server
  * and starts a new one on the same data directory and database, as a restart does.
  */
 // Every server listens on the module's one test port, so the methods take turns.
-@ResourceLock("sempods-graph-store-sail-native:port")
-class NativeGraphStoreEndToEndTest {
+@ResourceLock("sempods-graph-store-sail-lmdb:port")
+class LmdbGraphStoreEndToEndTest {
 
-  private val data = Files.createTempDirectory("native-graph-store-e2e")
-  private val config = NativeGraphStoreConfig(data)
+  private val data = Files.createTempDirectory("lmdb-graph-store-e2e")
+  private val config = LmdbGraphStoreConfig(data)
   private val http: OkHttpClient = SempodsOkHttp.install(OkHttpClient.Builder()).build()
   private val root = SempodsModule.config.apiBaseUrl
   private val admin = SempodsControlPlaneClient(SempodsSession(SempodsPodBase.of(root), SempodsRequestAuth.bearer(ADMIN_SECRET)), http)
@@ -173,7 +173,7 @@ class NativeGraphStoreEndToEndTest {
   }
 
   /** The sequence [pod]'s store applied, read from its directory while no server holds it. */
-  private fun appliedOf(pod: PodRef): Long? = NativeGraphStores(config).use { it.forPod(pod)?.applied() }
+  private fun appliedOf(pod: PodRef): Long? = LmdbGraphStores(config).use { it.forPod(pod)?.applied() }
 
   private fun start() {
     check(running == null) { "a server is running" }
@@ -188,8 +188,8 @@ class NativeGraphStoreEndToEndTest {
   /** What a deployment composes: the pod server, context management, and this module as its graph store. */
   private fun composition(): Module {
     // doc-example:start install
-    val config = NativeGraphStoreConfig(dataDirectory = data, partition = Partition.PER_POD)
-    val composition = Modules.override(SempodsModule(), ContextManagementModule).with(NativeGraphStoreModule(config))
+    val config = LmdbGraphStoreConfig(dataDirectory = data, partition = Partition.PER_POD)
+    val composition = Modules.override(SempodsModule(), ContextManagementModule).with(LmdbGraphStoreModule(config))
     // doc-example:end install
     return composition
   }
@@ -230,8 +230,8 @@ class NativeGraphStoreEndToEndTest {
 
     @Provides
     @Singleton
-    fun stores(native: NativeGraphStores): PodGraphStores = object : PodGraphStores by native {
-      override fun forPod(pod: PodRef): PodGraphStore? = native.forPod(pod)?.let { store ->
+    fun stores(lmdb: LmdbGraphStores): PodGraphStores = object : PodGraphStores by lmdb {
+      override fun forPod(pod: PodRef): PodGraphStore? = lmdb.forPod(pod)?.let { store ->
         object : PodGraphStore by store {
           override fun apply(sequence: Long, change: GraphChange?): CommitReceipt? {
             check(!failNextApply.compareAndSet(true, false)) { "the store stopped before it committed record $sequence" }

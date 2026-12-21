@@ -5,12 +5,12 @@ plugins {
 dependencies {
 
   // dependent projects — the graph store seam. This module depends on `:sempods-server`, so only a
-  // composition that has both on its classpath installs `NativeGraphStoreModule`.
-  // `api`: `NativeGraphStores` implements `PodGraphStores`, which lives there.
+  // composition that has both on its classpath installs `LmdbGraphStoreModule`.
+  // `api`: `LmdbGraphStores` implements `PodGraphStores`, which lives there.
   api(project(":sempods-server"))
   // `api`: `PodGraphStores` names a pod by `PodRef`.
   api(project(":sempods-model"))
-  // `api`: `NativeGraphStoreModule` extends `BaseModule`.
+  // `api`: `LmdbGraphStoreModule` extends `BaseModule`.
   api(project(":sempods-commons"))
 
   // implementation libs
@@ -19,7 +19,7 @@ dependencies {
   implementation(libs.rdf4jModelApi)
   implementation(libs.rdf4jRepositoryApi)
   implementation(libs.rdf4jSailApi)
-  implementation(libs.rdf4jSailNativerdf)
+  implementation(libs.rdf4jSailLmdb)
   implementation(libs.rdf4jRepoSail)
 
   // The graph store contract, a test fixture of `:sempods-server`: the same assertions the

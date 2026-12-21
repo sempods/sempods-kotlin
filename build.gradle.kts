@@ -39,7 +39,7 @@ val publishedModules = listOf(
   "sempods-client-rdf4j",
   "sempods-context-management",
   "sempods-control-plane-client",
-  "sempods-graph-store-sail-native",
+  "sempods-graph-store-sail-lmdb",
   "sempods-mcp",
   "sempods-mcp-core",
   "sempods-media",
@@ -394,7 +394,7 @@ subprojects {
     "sempods-server" to "its seams take a Kotlin lambda — the graph store's SPARQL reads, the " +
       "media store's `iterate` — and every caller of them is Kotlin",
     "sempods-media-s3" to "it implements one of those seams",
-    "sempods-graph-store-sail-native" to "it implements one of those seams",
+    "sempods-graph-store-sail-lmdb" to "it implements one of those seams",
     "sempods-commons" to "the helpers that scope work take a Kotlin lambda, `TraceContextHolder.with` " +
       "and `LoggingCtx.withLabels` among them",
     "sempods-auth-core" to "`OneTimeStore`, `RefreshTokenStore` and `BrowserSignIn` take a Kotlin lambda",
@@ -655,8 +655,8 @@ subprojects {
         // written into the template. 30 is not whole days, which the dialog then has to say in hours.
         environment("SEMPODS_SESSION_CONNECTION_IDLE_HOURS", 30)
       }
-      // The end-to-end suite starts a pod server composed with the NativeStore backend.
-      ":sempods-graph-store-sail-native" -> environment("SEMPODS_HTTP_PORT", testPortBase + 30)
+      // The end-to-end suite starts a pod server composed with the LMDB backend.
+      ":sempods-graph-store-sail-lmdb" -> environment("SEMPODS_HTTP_PORT", testPortBase + 30)
     }
   }
 

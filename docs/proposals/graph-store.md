@@ -3,17 +3,17 @@
 > **Disposition: proposed — the seam and the write block are implemented, and every write is
 > decided in the pod layer's journal: the in-memory backend recovers from the restart base, a store
 > that keeps its statements applies each record with its marker and replays from it; split records
-> and records deleted behind the store are implemented, and so is the NativeStore backend
-> (`sempods-graph-store-sail-native`); other consumers are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
+> and records deleted behind the store are implemented, and so is the LMDB backend
+> (`sempods-graph-store-sail-lmdb`); other consumers are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
 > owns the decisions, the iterations and the adoption links; [#532](https://github.com/sempods/sempods-kotlin/issues/532)
 > adopted the reads, [#540](https://github.com/sempods/sempods-kotlin/issues/540) the writes,
 > [#143](https://github.com/sempods/sempods-kotlin/issues/143) the journal, and
 > [#535](https://github.com/sempods/sempods-kotlin/issues/535) moved it to the pod layer and added the
-> NativeStore backend. Current behaviour is in
+> LMDB backend. Current behaviour is in
 > [`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md) and the
 > [seam table](../concepts/modularity.md#seams-that-exist).
 
-The design targets persistent stores such as RDF4J NativeStore or a remote SPARQL store.
+The design targets persistent stores such as RDF4J's LmdbStore or a remote SPARQL store.
 The in-memory Sail exercises the same write path and also needs a way to reconstruct its
 data on restart.
 
