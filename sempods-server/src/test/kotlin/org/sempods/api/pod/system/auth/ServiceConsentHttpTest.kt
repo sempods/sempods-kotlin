@@ -109,6 +109,7 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val page = services.page(services.open(owned.pod, service.clientId, owned.cookie, authority = "manage-areas"))
     assertEquals(setOf(everyContext), page.offered)
     assertTrue(page.ticked.isEmpty())
+    assertFalse(page.has("connection") || page.has("durableToggle"))
     assertEquals(200, flow.submit(page, owned.cookie, scopes = setOf(everyContext)).statusCode)
     val token = services.accessToken(owned.pod, service)
 
@@ -132,6 +133,7 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     assertEquals(409, flow.submit(stale, owned.cookie, setOf(all)).statusCode)
     assertEquals(400, flow.submit(page(), owned.cookie, extra = listOf("scope" to all)).statusCode)
     assertEquals(400, flow.submit(management(), owned.cookie).statusCode)
+    assertEquals(400, flow.submit(management(), owned.cookie, setOf(all), extra = listOf("durable" to "1")).statusCode)
     assertEquals(400, flow.submit(management(), owned.cookie, setOf(all), extra = listOf("scope" to read.single())).statusCode)
     assertEquals(read, stored(owned, service).scopes)
     val confirmed = flow.submit(management(), owned.cookie, setOf(all))

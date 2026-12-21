@@ -6,7 +6,8 @@
     const text = key => byId("labels").querySelector('[data-key="' + key + '"]').textContent;
     const search = byId("search");
     const create = byId("newContextInput");
-    const toggle = byId("durableToggle");
+    const connection = byId("connection");
+    const needsArea = byId("needsArea");
     const manage = byId("manager");
     const only = byId("only");
     const sub = byId("subChoice");
@@ -93,13 +94,6 @@
       return button;
     }
 
-    function duration() {
-      if (!toggle) return;
-      byId("duration").textContent = text(toggle.checked ? "durable" : "session");
-      byId("sessionNote").hidden = toggle.checked;
-      byId("durableNote").hidden = !toggle.checked;
-      if (byId("suggested")) byId("suggested").hidden = !toggle.checked;
-    }
     function warning(names, target) {
       if (!notice) return;
       notice.hidden = !names.length;
@@ -122,15 +116,15 @@
       byId("last").hidden = !last;
       if (locked) byId("dataRemoved").hidden = any || !shared.length;
       if (disconnect) disconnect.hidden = last;
-      if (toggle) byId("connection").hidden = last;
+      if (connection) connection.hidden = last;
+      if (needsArea) needsArea.hidden = !any || areas.some(row => row.active && !row.public);
       warning(areas.filter(row => row.managing).map(row => row.name));
-      duration();
       if (last) submit.textContent = text(service ? "withdraw" : "disconnect");
       else if (service) submit.textContent = text("save");
       else if (added.length) submit.textContent = text("shareSelection");
       else if (shared.some(changed)) submit.textContent = text("saveChanges");
       else submit.textContent = text(none && !locked ? "share" : "reconnect");
-      submit.disabled = none && !locked;
+      submit.disabled = (none && !locked) || (needsArea && !needsArea.hidden);
       // An untouched select would send an empty scope for every unshared area.
       for (const row of areas) {
         if (row.select) row.select.disabled = row.choice === "none";
@@ -319,10 +313,6 @@
       else if (page === "creation") showError(nameError);
       else overview();
     });
-    if (toggle) {
-      byId("connection").querySelector("details").open = false;
-      byId("connection").addEventListener("change", duration);
-    }
     byId("areas").hidden = true;
     overview();
   })();

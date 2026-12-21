@@ -10,7 +10,6 @@ import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.auth.core.OAuthErrors
 import org.sempods.auth.core.Redirectable
 import org.sempods.pods.HostedPod
-import org.sempods.pods.PodFacade
 import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
@@ -42,7 +41,6 @@ import org.sempods.pods.oauth.SessionPrincipal
 class PodConsentFlow @Inject internal constructor(
   private val codes: PodAuthorizationCodes,
   private val dynamicClientStore: DynamicClientStore,
-  private val podFacade: PodFacade,
   private val podGrantsFacade: PodGrantsFacade,
   private val consentDecisionStore: PodConsentDecisionStore,
   private val consentTransactionStore: ConsentTransactionStore,
@@ -208,7 +206,7 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
-    fun issue(persistedScopes: Set<String>, durable: Boolean, publicRead: Boolean): PodConsentResult {
+    fun issue(persistedScopes: Set<String>): PodConsentResult {
       // **The answer is written after the grants, and a run dying between them leaves the safe
       // half.** What survives is the selection the person just made, under the answer that stood
       // before it — so a narrowing takes effect, and the durability question keeps its previous
@@ -219,12 +217,13 @@ class PodConsentFlow @Inject internal constructor(
       // The pair this order can leave — grants with no answer beside them, on a first consent — is
       // harmless since a code carrying no generation is refused at the exchange: nothing redeems,
       // auto-grant needs a decision it does not have, and the next visit renders this dialog again.
-      val decision = recordDecision(pod, normalizedClientId, identity, durable)
+      val decision = recordDecision(pod, normalizedClientId, identity, form.durable)
+      val publicRead = PUBLIC_READ_SCOPE in persistedScopes
 
       logger.info {
         "[oauth/consent] Grants saved: pod='${pod.name}', clientId='$normalizedClientId', " +
             "webId='${identity.webId}', scopes=${persistedScopes.size}, public_read=$publicRead, " +
-            "durable=$durable, generation=${decision.generation}"
+            "durable=${form.durable}, generation=${decision.generation}"
       }
 
       // Slim access token: context permissions are resolved server-side from the grant just
@@ -252,7 +251,7 @@ class PodConsentFlow @Inject internal constructor(
       part = if (manageAreas) GrantRecipient.Part.MANAGEMENT else GrantRecipient.Part.DATA,
     )
     if (manageAreas) {
-      if (rawSubmitted != setOf(namespaceGrant) || form.durable || !form.newContexts.isNullOrEmpty() ||
+      if (rawSubmitted != setOf(namespaceGrant) || !form.newContexts.isNullOrEmpty() ||
         !form.newContextScopes.isNullOrEmpty() || !form.action.isNullOrBlank() ||
         namespaceGrant !in podGrantsFacade.resolveUserGrants(pod, identity.allUris)
       ) {
@@ -262,9 +261,7 @@ class PodConsentFlow @Inject internal constructor(
       if (namespaceGrant !in saved.granted) {
         return failed(redirectTarget, OAuthErrorCode.CONSENT_REQUIRED, "granted access changed while consenting; please re-authorize", clientState)
       }
-      // A regular code needs a lifetime answer. Keep the person's choice, defaulting to the shorter connection.
-      val durable = consentDecisionStore.find(pod.id, normalizedClientId, identity.allUris)?.durable ?: false
-      return issue(saved.granted, durable, publicRead = false)
+      return issue(saved.granted)
     }
     // Even a ticket from before the split cannot introduce a namespace grant here.
     if (namespaceGrant in rawSubmitted) {
@@ -289,11 +286,12 @@ class PodConsentFlow @Inject internal constructor(
         contextCreation = isOwner,
         manage = manageExplained,
       )
+    fun managesAll() = namespaceGrant in podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))
     val submission = ConsentSelection.Submission(rawSubmitted, form.newContexts, form.newContextScopes)
     val selection = when (val parsed = consentSelection.parse(pod, submission, offer)) {
       ConsentSelection.Parsed.Empty -> {
         // Clearing the last data row keeps an independent namespace grant. Only disconnect ends both.
-        if (namespaceGrant !in podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))) {
+        if (!managesAll()) {
           return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
         }
         ConsentSelection.Parsed.Selection(emptySet(), emptyList())
@@ -302,10 +300,9 @@ class PodConsentFlow @Inject internal constructor(
       is ConsentSelection.Parsed.Selection -> parsed
     }
 
-    // A bound screen offers public-read for future publications too.
-    // An unbound legacy form could only offer it on a pod with a public context.
-    if (transaction.binding == null && selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.isEmpty() &&
-      podFacade.getPublicContexts(podName = pod.name).isEmpty()
+    // Refuse an unusable selection before replacing the app's previous grants.
+    if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.all { it.permissions.isEmpty() } &&
+      !consentSelection.hasAccess(pod, selection.scopes) && !managesAll()
     ) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -325,7 +322,7 @@ class PodConsentFlow @Inject internal constructor(
     // No replacement: nothing ticked is still the person's to delegate, and nothing was written.
     val persistedScopes = applied.replacement?.granted.orEmpty()
 
-    if (persistedScopes.isEmpty()) {
+    if (!consentSelection.hasAccess(pod, persistedScopes)) {
       // Recoverable: the person's authority changed while they were deciding, before the write or
       // during it. `consent_required`: nobody refused anything, the basis moved.
       logger.warn {
@@ -341,7 +338,7 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
-    return issue(persistedScopes, form.durable, selection.publicRead)
+    return issue(persistedScopes)
   }
 
   /**

@@ -45,6 +45,8 @@
       </section>
       <section id="existing" class="group" hidden><h2><span th:replace="~{consent-ui :: t('already')}"></span></h2><div class="box"></div></section>
       <section id="selected" class="group" hidden><h2><span th:replace="~{consent-ui :: t('selected')}"></span></h2><div class="box"></div></section>
+      <p class="sub" id="needsArea" role="status" th:if="${publicReadAvailable and beforePublication and !managesAll}"
+         th:insert="~{consent-ui :: t('needsArea')}"></p>
       <button id="pick" type="button" class="link add inline" hidden>
         <svg aria-hidden="true"><use href="#add"/></svg> <span th:replace="~{consent-ui :: t(${contexts.isEmpty() and !publicReadAvailable ? 'create' : 'add'})}"></span>
       </button>
@@ -54,27 +56,7 @@
         <p th:if="${othersAccess}" th:insert="~{consent-ui :: t(${service ? 'areaService' : 'areaApp'})}"></p>
         <p><span th:replace="~{consent-ui :: t('noRead')}"></span></p>
       </div>
-      <div class="connection pad" th:unless="${service}" id="connection">
-        <details open>
-          <summary class="row"><span class="inline"><svg aria-hidden="true"><use href="#clock"/></svg> <span th:replace="~{consent-ui :: t('connection')}"></span></span>
-            <span class="value"><span id="duration"></span><svg aria-hidden="true"><use href="#down"/></svg></span>
-          </summary>
-          <div class="panel">
-            <label class="choice">
-              <input type="radio" name="durable" value="0" th:checked="${!durablePreselected}"/> <span th:replace="~{consent-ui :: t('session')}"></span>
-            </label>
-            <label class="choice">
-              <input type="radio" id="durableToggle" name="durable" value="1" th:checked="${durablePreselected}"/> <span th:replace="~{consent-ui :: t('durable')}"></span>
-            </label>
-            <p class="sub"><span th:replace="~{consent-ui :: t('onlyHere')}"></span></p>
-          </div>
-        </details>
-        <p class="sub">
-          <span th:if="${durableSuggested}" id="suggested"><span th:replace="~{consent-ui :: t('suggested')}"></span></span>
-          <span id="sessionNote" th:hidden="${durablePreselected}"><span th:replace="~{consent-ui :: t('sessionIdle')}"></span></span>
-          <span id="durableNote" th:hidden="${!durablePreselected}"><span th:replace="~{consent-ui :: t('durableIdle')}"></span></span>
-        </p>
-      </div>
+      <th:block th:unless="${service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
       <p class="sub pad" th:if="${managesAll or held}" id="dataRemoved" hidden>
         <span th:replace="~{consent-ui :: t('onlyManagement')}"></span>
       </p>
@@ -218,8 +200,6 @@
     <span th:replace="~{consent-ui :: t('publicAreas')}"></span>
     <span th:replace="~{consent-ui :: t('READ')}"></span>
     <span th:replace="~{consent-ui :: t('WRITE')}"></span>
-    <th:block th:unless="${service}"><span th:replace="~{consent-ui :: t('session')}"></span>
-    <span th:replace="~{consent-ui :: t('durable')}"></span></th:block>
   </div>
   <span class="sr" id="announcement" role="status"></span>
   <template id="item">

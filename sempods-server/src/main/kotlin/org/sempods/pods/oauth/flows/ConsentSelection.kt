@@ -144,10 +144,12 @@ internal class ConsentSelection @Inject constructor(
      * @param scopes the ticked existing rows, `public-read` among them where ticked.
      * @param pending the contexts to create.
      */
-    data class Selection(val scopes: Set<String>, val pending: List<PendingContext>) : Parsed {
-      val publicRead: Boolean get() = PUBLIC_READ_SCOPE in scopes
-    }
+    data class Selection(val scopes: Set<String>, val pending: List<PendingContext>) : Parsed
   }
+
+  /** A public-only authorization needs a public context at the time of the decision (SPS-GRANT-014). */
+  fun hasAccess(pod: HostedPod, grants: Set<String>): Boolean =
+    grants.isNotEmpty() && (grants != setOf(PUBLIC_READ_SCOPE) || podFacade.getPublicContexts(pod.name).isNotEmpty())
 
   /**
    * @param replacement what [PodGrantsFacade.replaceGrants] answered; `null` where no ticked row

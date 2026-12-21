@@ -27,8 +27,9 @@ values must be positive, and the idle window cannot exceed the ceiling.
 
 `offline_access` is omitted from the returned `scope`. The response exposes no connection-class
 or refresh-expiry field. On refresh, `offline_access` is ignored before feature-scope downscoping.
-Anonymous public-read, Client Credentials and privileged management flows have no refresh token.
-Authenticated public-read follows the ordinary consent lifetime.
+Anonymous public-read, Client Credentials and one-hour privileged scopes have no refresh token.
+Authenticated public-read and [management of all areas](oauth.md#managing-all-areas) by an app
+follow the ordinary consent lifetime.
 
 The [JVM guide](user-access.md#stay-connected) explains the client's current refresh API limits.
 

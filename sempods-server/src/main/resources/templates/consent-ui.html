@@ -143,6 +143,27 @@
 <span th:fragment="t(key)" th:attr="data-alt=${other[key]},data-key=${key}" th:text="${msg[key]}"></span>
 <button th:fragment="cancel" type="submit" id="cancelBtn" name="action" value="cancel" formnovalidate
         th:insert="~{consent-ui :: t(${management and held ? 'keepService' : 'cancel'})}"></button>
+<div class="connection pad" th:fragment="connection" id="connection">
+  <details open>
+    <summary class="row"><span class="inline"><svg aria-hidden="true"><use href="#clock"/></svg> <span th:replace="~{consent-ui :: t('connection')}"></span></span>
+      <span class="value"><span id="duration"></span><svg aria-hidden="true"><use href="#down"/></svg></span>
+    </summary>
+    <div class="panel">
+      <label class="choice">
+        <input type="radio" name="durable" value="0" th:checked="${!durablePreselected}"/> <span th:replace="~{consent-ui :: t('session')}"></span>
+      </label>
+      <label class="choice">
+        <input type="radio" id="durableToggle" name="durable" value="1" th:checked="${durablePreselected}"/> <span th:replace="~{consent-ui :: t('durable')}"></span>
+      </label>
+      <p class="sub"><span th:replace="~{consent-ui :: t('onlyHere')}"></span></p>
+    </div>
+  </details>
+  <p class="sub">
+    <span th:if="${durableSuggested}" id="suggested"><span th:replace="~{consent-ui :: t('suggested')}"></span></span>
+    <span id="sessionNote" th:hidden="${durablePreselected}"><span th:replace="~{consent-ui :: t('sessionIdle')}"></span></span>
+    <span id="durableNote" th:hidden="${!durablePreselected}"><span th:replace="~{consent-ui :: t('durableIdle')}"></span></span>
+  </p>
+</div>
 <svg th:fragment="icons" hidden aria-hidden="true" width="0" height="0"><defs>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10H21"/></symbol>
   <symbol id="angle" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
@@ -181,6 +202,20 @@
       }
       form.dispatchEvent(new Event("translated"));
     });
+    const connection = byId("connection");
+    if (connection) {
+      const duration = () => {
+        const longer = byId("durableToggle").checked;
+        byId("duration").textContent = connection.querySelector("input:checked").closest("label").textContent.trim();
+        byId("sessionNote").hidden = longer;
+        byId("durableNote").hidden = !longer;
+        if (byId("suggested")) byId("suggested").hidden = !longer;
+      };
+      connection.querySelector("details").open = false;
+      connection.addEventListener("change", duration);
+      form.addEventListener("translated", duration);
+      duration();
+    }
     const agreement = form.querySelector(".agreement input");
     if (agreement) {
       const update = () => { form.querySelector(".primary").disabled = !agreement.checked; };

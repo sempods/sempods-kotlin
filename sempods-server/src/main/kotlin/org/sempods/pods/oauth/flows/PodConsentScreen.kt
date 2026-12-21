@@ -22,8 +22,6 @@ import org.sempods.pods.oauth.ConnectionTerms
  *   dialog shows them — empty on an ordinary authorization. Each is offered unticked: a person
  *   approves a capability like managing the pod's service clients by choosing it, never by leaving a box
  *   as it was found.
- * @param lifetimeAvailable whether the person chooses a duration here. The namespace consent uses
- *   the saved choice. A privileged feature lasts an hour and never renews.
  * @param managesAll whether this app already holds the namespace grant for the signed-in WebID.
  * @param contextLifecycle whether this pod serves context creation, changes and deletion.
  * @param durableSuggested whether the longer duration comes from the request and no previous choice.
@@ -48,12 +46,14 @@ internal data class PodConsentScreen(
   val durableTerms: ConnectionTerms,
   val disconnectAvailable: Boolean,
   val privilegedFeatures: List<String>,
-  val lifetimeAvailable: Boolean,
   val manageGivesAccess: Boolean,
   val contextLifecycle: Boolean,
   val managesAll: Boolean,
   val durableSuggested: Boolean,
-)
+) {
+  /** Data and namespace grants start ordinary connections. Privileged scopes last one hour. */
+  val lifetimeAvailable: Boolean get() = privilegedFeatures.isEmpty()
+}
 
 /**
  * One context in the dialog: a choice of data access on it, and a separate box for `manage`, which

@@ -248,7 +248,7 @@ internal object PodAuthorizeResponses {
           "durablePreselected" to durablePreselected,
           "durableSuggested" to durableSuggested,
           "disconnectAvailable" to disconnectAvailable,
-          "special" to !lifetimeAvailable,
+          "special" to (binding.manageAreas || !lifetimeAvailable),
           "clients" to clients,
           "management" to false,
           "held" to false,

@@ -140,16 +140,18 @@ grant no access. Feature scopes select these other capabilities:
 
 ### Managing all areas
 
-Add `authority=manage-areas` to an interactive authorization request and omit `scope`. The pod
-asks separately for `{pod}/_system/contexts#manage`. The person must hold that reach, and must
-explicitly approve it. The screen offers no individual contexts. An ordinary data consent shows
-this grant if held and leaves it in place. Disconnecting the app removes it.
+Add `authority=manage-areas` to an interactive authorization request. Omit `scope` or send
+`scope=offline_access` to suggest the longer [connection lifetime](connections.md#offline_access).
+The person chooses the duration and explicitly approves `{pod}/_system/contexts#manage`. They
+must hold that reach. The screen offers no individual contexts. A data consent shows an existing
+management grant and leaves it in place. Disconnecting the app removes it.
 
 The grant takes effect on the next request, including requests from other devices using the
-same app and WebID. Existing context grants remain in place. The code starts an ordinary
-connection with the previously chosen lifetime, or the shorter one on first use. For one hour
+same app and WebID. Existing context grants remain in place. If the person already approved
+`public-read`, the new connection retains it through token exchange and refresh. For one hour
 of context administration with a separate token, use [`contexts:manage`](#managing-contexts).
-[Service consent](service-clients.md#consent) also accepts `authority=manage-areas`.
+[Service consent](service-clients.md#consent) also accepts `authority=manage-areas` and offers
+no connection lifetime.
 
 ## Token exchange
 
@@ -204,10 +206,9 @@ An interactive request for `public-read` signs the person in if needed, even on 
 no public contexts. The person can delegate private access or reuse an existing grant.
 `prompt=consent` always asks for the dialog. The person selects "All public areas" explicitly on
 first use. The dialog offers it when the pod has public contexts, the client asks for it or the app
-already holds it. Approval covers future publications even if no context is public yet.
-This differs from [`SPS-GRANT-014`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-014)
-when the person approves only `public-read` on a pod with no public context.
-The token's subject is the person's WebID.
+already holds it. When no context is public, `public-read` alone yields `consent_required`
+(`SPS-GRANT-014`). A person can approve it alongside a context grant for access to future
+publications. The token's subject is the person's WebID.
 
 Anonymous authorization requires `prompt=none`, only `public-read`, and no valid pod session.
 It also works for a `dyn:*` client, and its token has a new synthetic subject. A failed provider

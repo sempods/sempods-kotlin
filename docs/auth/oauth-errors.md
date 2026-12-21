@@ -48,7 +48,7 @@ offer. A privileged scope such as `service-clients:manage` produces most of thes
 |---|---|
 | `'<scope>' is the pod owner's to grant` | the signed-in person is not the pod owner |
 | `'<scope>' cannot be combined with public-read or a context scope` | the request also asked for data access |
-| `area management must be requested alone` | `authority=manage-areas` was combined with a scope |
+| `area management must be requested alone` | `authority=manage-areas` was combined with a scope other than `offline_access` |
 | `cannot delegate management of all areas` | the person lacks management rights over the entire pod |
 | `area management requires separate approval` | the separate confirmation was missing, mixed with other choices or no longer permitted |
 | `'<scopes>' are granted one at a time` | the request asked for more than one privileged scope |
@@ -86,7 +86,7 @@ below; a submitted form is single-use, so restart authorization rather than subm
 | `user has not granted access to this app` | `prompt=none`, and the person holds grants but none this app may reuse silently ([which apps may](../../sempods-server/docs/auth/oauth.md#dyn--dynamically-registered-apps)) | re-run without `prompt=none`; the consent page renders |
 | `'<scope>' is granted at the dialog` | `prompt=none` asked for a privileged scope | re-run without `prompt=none` |
 | `granted access changed while consenting; please re-authorize` | the user's grants moved between the consent page being rendered and submitted | start a fresh `/authorize`; the page is rebuilt from what they now hold |
-| `pod has no public-read contexts and no per-context scopes were selected` | an unbound legacy form submitted only `public-read` on a pod with no public context | restart `/authorize` for the current dialog |
+| `pod has no public-read contexts and no per-context scopes were selected` | only `public-read` would remain and the pod has no public context | restart `/authorize` and select a context or wait for publication |
 | `no app-specific scopes available for this user` | the person has no grants on a pod with no public contexts | the owner needs to grant access or publish a context |
 
 ## `access_denied`

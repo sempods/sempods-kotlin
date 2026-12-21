@@ -10,7 +10,6 @@
       <div th:if="${manageAreas}">
         <h2 th:insert="~{consent-ui :: t(${service ? 'ongoing' : 'beyond'})}"></h2>
         <p th:insert="~{consent-ui :: t(${service ? 'serviceBeyond' : 'beyondNote'})}"></p>
-        <p th:unless="${service}"><span th:replace="~{consent-ui :: t('connection')}"></span> · <span th:replace="~{consent-ui :: t(${durablePreselected ? 'durable' : 'session'})}"></span></p>
       </div>
       <div th:if="${!management and !manageAreas}">
         <h2><span th:replace="~{consent-ui :: t('oneHour')}"></span></h2>
@@ -36,6 +35,7 @@
       </th:block>
     </ul>
     <p class="sub pad" th:unless="${clients}" th:insert="~{consent-ui :: t(${management ? 'serviceLimited' : 'noRead'})}"></p>
+    <th:block th:if="${manageAreas and !service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
     <div class="agreement" th:if="${!management or !held or renewable}">
       <label class="choice">
         <th:block th:if="${management}">

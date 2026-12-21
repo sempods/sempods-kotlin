@@ -200,7 +200,7 @@ class PodAuthorizeFlow @Inject internal constructor(
     if (request.authority != null && !manageAreas) {
       return failed(redirectTarget, OAuthErrorCode.INVALID_REQUEST, "unknown authority", clientState)
     }
-    if (manageAreas && requestedScopes.isNotEmpty()) {
+    if (manageAreas && requestedScopes.any { it != OFFLINE_ACCESS_SCOPE }) {
       return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "area management must be requested alone", clientState)
     }
 
@@ -375,7 +375,8 @@ class PodAuthorizeFlow @Inject internal constructor(
       }
       return consentScreen(
         pod, identity, normalizedClientId, normalizedRedirectUri, clientState, codeChallenge, codeChallengeMethod,
-        publicContexts = emptyList(), durableRequested = false, userGrants = emptySet(), existingGrants = existingGrants,
+        publicContexts = emptyList(), durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
+        userGrants = emptySet(), existingGrants = existingGrants,
         isOwner = isOwner, manageAreas = true,
       )
     }
@@ -460,8 +461,7 @@ class PodAuthorizeFlow @Inject internal constructor(
       val effectiveContextGrants = podGrantsFacade.narrow(pod, backing, contextGrants).result
       // The feature scopes a row may still hand back without asking anyone. Privileged ones never
       // can: a privileged authority is granted at a dialog, every time, and a stored grant that
-      // named one would let an ordinary reconnect hand it back in silence. The person's
-      // public-read choice stands between publications too (SPS-AUTH-042).
+      // named one would let an ordinary reconnect hand it back in silence.
       val effectiveFeatureScopes = existingGrants
         .intersect(PodScopeValidator.featureScopes)
         .minus(PodScopeValidator.privilegedFeatureScopes)
@@ -494,7 +494,7 @@ class PodAuthorizeFlow @Inject internal constructor(
       // than handing out a token that authorizes nothing — and when nothing has been answered,
       // which is the dialog this authorization needs. The repair above happens either way: it is
       // what a failed cascade is owed, and it has nothing to do with which of the two follows.
-      if (persisted.isNotEmpty() && mayAutoGrant) {
+      if (mayAutoGrant && consentSelection.hasAccess(pod, persisted)) {
         return codes.issue(
           pod = pod,
           clientId = normalizedClientId,
@@ -536,12 +536,10 @@ class PodAuthorizeFlow @Inject internal constructor(
       )
     }
 
-    // A person may opt into public-read before the first publication (SPS-AUTH-042).
-    // An empty pod without that request still starts with creating a private area.
     val publicContextsForUi = podFacade.getPublicContexts(podName = pod.name).map { it.toString() }.sorted()
     val publicReadOffered = publicContextsForUi.isNotEmpty() || PUBLIC_READ_SCOPE in requestedScopes ||
         PUBLIC_READ_SCOPE in existingGrants
-    if (!isOwner && userGrants.isEmpty() && !publicReadOffered) {
+    if (!isOwner && userGrants.isEmpty() && publicContextsForUi.isEmpty()) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
         "no app-specific scopes available for this user", clientState,
@@ -674,7 +672,6 @@ class PodAuthorizeFlow @Inject internal constructor(
         disconnectAvailable = dataScreen &&
             appHoldings.holdsAnything(pod.id, normalizedClientId, holders.personUris(pod, identity.allUris)),
         privilegedFeatures = privilegedFeatures,
-        lifetimeAvailable = dataScreen,
         durableSuggested = durableRequested && recordedDurable == null,
         managesAll = GrantReach(pod.baseUrl).manageAll in existingGrants,
         contextLifecycle = served.contextLifecycle,
