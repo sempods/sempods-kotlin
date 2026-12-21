@@ -31,8 +31,9 @@ The request could not be processed as written. These cases produce it:
   `consent`, `select_account` and `create`.
 - `prompt=none` combined with another `prompt` value. `none` is exclusive per OIDC
   Core 1.0 §3.1.2.1.
-- `a privileged screen does not end an app's access`: a consent form for a privileged scope
-  was submitted with the "Remove access" action.
+- `unknown authority` means the app sent an unsupported `authority` value to `/authorize`.
+- `a privileged screen does not end an app's access` means the "Disconnect app" action was
+  submitted from a management screen.
 - `a context to create was refused`: the consent form asked for a new context the pod refused,
   for example an invalid path or one that exists. The pod log names the reason.
 
@@ -47,6 +48,9 @@ offer. A privileged scope such as `service-clients:manage` produces most of thes
 |---|---|
 | `'<scope>' is the pod owner's to grant` | the signed-in person is not the pod owner |
 | `'<scope>' cannot be combined with public-read or a context scope` | the request also asked for data access |
+| `area management must be requested alone` | `authority=manage-areas` was combined with a scope other than `offline_access` |
+| `cannot delegate management of all areas` | the person lacks management rights over the entire pod |
+| `area management requires separate approval` | the separate confirmation was missing, mixed with other choices or no longer permitted |
 | `'<scopes>' are granted one at a time` | the request asked for more than one privileged scope |
 | `'<scope>' is granted only as a service's authority to manage this pod` | the request asked for `grants:manage`, which no dialog offers |
 | `'<scope>' cannot be combined with access to data`, `'<scope>' is granted once and does not renew`, `'<scope>' was not offered on this screen`, `a grant this dialog did not offer` | the submitted consent form differs from the dialog the pod rendered |
@@ -76,12 +80,13 @@ below; a submitted form is single-use, so restart authorization rather than subm
 
 | `error_description` | Case | What recovers it |
 |---|---|---|
+| `area management requires consent` | `prompt=none` asked for `authority=manage-areas` | Start an interactive request |
 | `pod has no public-read contexts` | `scope=public-read&prompt=none` without a session on a pod with no public contexts | retry without `prompt=none` so the person can sign in and delegate private access. Keep `scope=public-read` |
 | `no app-specific scopes; re-authorize with scope=public-read for read-only access` | `prompt=none`, no grants for this user, but the pod has public contexts | re-run without `prompt=none`; the consent page renders |
 | `user has not granted access to this app` | `prompt=none`, and the person holds grants but none this app may reuse silently ([which apps may](../../sempods-server/docs/auth/oauth.md#dyn--dynamically-registered-apps)) | re-run without `prompt=none`; the consent page renders |
 | `'<scope>' is granted at the dialog` | `prompt=none` asked for a privileged scope | re-run without `prompt=none` |
 | `granted access changed while consenting; please re-authorize` | the user's grants moved between the consent page being rendered and submitted | start a fresh `/authorize`; the page is rebuilt from what they now hold |
-| `pod has no public-read contexts and no per-context scopes were selected` | only `public-read` was selected and the last public context is no longer public at submission | restart `/authorize` and select a context the person may delegate |
+| `pod has no public-read contexts and no per-context scopes were selected` | only `public-read` would remain and the pod has no public context | restart `/authorize` and select a context or wait for publication |
 | `no app-specific scopes available for this user` | the person has no grants on a pod with no public contexts | the owner needs to grant access or publish a context |
 
 ## `access_denied`
@@ -93,7 +98,7 @@ same error. Do not retry automatically; let the person choose whether to try aga
 |---|---|
 | Cancel on an ordinary consent page | `cancelled` — leave existing access unchanged |
 | Consent page submitted with nothing selected, by an app that holds nothing | `no scopes selected` |
-| Consent page submitted with nothing selected, or through its "Remove access" button, by an app that holds something | `app disconnected` — the grants are deleted, the refresh families revoked and a management authority withdrawn. The denial is real; it also has an effect |
+| Disconnecting a connected app, or clearing its last grant when it lacks [management of all areas](../../sempods-server/docs/auth/oauth.md#managing-all-areas) | `app disconnected` — the grants are deleted, the refresh families revoked and a management authority withdrawn. The denial is real; it also has an effect |
 | Consent page's "Sign out everywhere", or a sign-out landing while the authorization was answered | `signed out` — every sign-in, connection, code and access token the person holds on the pod has ended ([User connections](../../sempods-server/docs/auth/connections.md#signing-out)) |
 | Identity provider reported `access_denied`, or Apple's `user_cancelled_authorize` | the upstream code, and its description where it sent one |
 

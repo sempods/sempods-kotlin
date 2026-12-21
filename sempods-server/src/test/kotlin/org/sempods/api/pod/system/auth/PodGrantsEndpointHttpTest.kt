@@ -703,7 +703,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     val earlier = didWeb.accessToken(owned.pod, service)
     assertEquals(200, read(note, earlier).statusCode, "reachable before")
 
-    val confirmed = delegated.submit(services.page(openManagement(owned, service.did)), owned.cookie, scopes = emptySet())
+    val confirmed = delegated.submit(services.page(openManagement(owned, service.did)), owned.cookie, scopes = emptySet(), approveManagement = true)
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
 
     assertRefused(read(note, earlier))
@@ -836,7 +836,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
 
     val page = openManagement(owned, service.did)
     assertTrue("Allow again" in page.responseBody && "share your data with others" in page.responseBody, page.responseBody)
-    val renewed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet())
+    val renewed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet(), approveManagement = true)
     assertEquals(200, renewed.statusCode, renewed.responseBody)
 
     val set = put("${grantsOf(owned, notes)}/people/${b64(bob)}", didWeb.accessToken(owned.pod, service), """{"permissions":["read"]}""")
@@ -1018,7 +1018,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     val page = openManagement(owned, service.did)
     assertTrue("withdraw them" in page.responseBody, "the page names the grants it may withdraw")
     assertTrue("share your data with others" in page.responseBody, "and that it may share the owner's data")
-    val confirmed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet())
+    val confirmed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet(), approveManagement = true)
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
     return service
   }

@@ -79,10 +79,10 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
 
     val page = openManagement(owned, service.did)
     assertEquals(200, page.statusCode, page.responseBody)
-    assertTrue("Let a service manage your pod?" in page.responseBody, page.responseBody)
-    assertTrue("make a context public, so that anyone can read everything in it" in page.responseBody, "the page says it can publish a context")
+    assertTrue("Can this service manage your pod?" in page.responseBody, page.responseBody)
+    assertTrue("Make areas public so anyone can read their contents" in page.responseBody, "the page says it can publish a context")
     assertTrue(services.page(page).offered.isEmpty(), "no contexts to tick")
-    val confirmed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet())
+    val confirmed = delegated.submit(services.page(page), owned.cookie, scopes = emptySet(), approveManagement = true)
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
 
     val minted = didWeb.token(owned.pod, service.assertion(owned.pod))
@@ -90,6 +90,20 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     assertEquals("contexts:manage grants:manage", didWeb.json(minted)["scope"])
     assertEquals("contexts:manage grants:manage", SignedJWT.parse(didWeb.json(minted)["access_token"] as String).jwtClaimsSet.getStringClaim("scope"))
     assertEquals(setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE), storedManagementScopes(owned.pod, service.did), "what the page listed")
+  }
+
+  @Test
+  fun `service management requires its own confirmation and refuses any accompanying data selection`() {
+    val owned = ownedPod()
+    val service = didWeb.registered(owned.pod, DidWebServiceFixture.newService())
+    fun page() = services.page(openManagement(owned, service.did))
+    val offered = page()
+    assertTrue(offered.has("approvalToggle") && !offered.has("areas"))
+    assertEquals(400, delegated.submit(offered, owned.cookie).statusCode)
+    assertEquals(400, delegated.submit(page(), owned.cookie, extra = listOf("action" to "remove")).statusCode)
+    val mixed = delegated.submit(page(), owned.cookie, approveManagement = true, extra = listOf("scope" to "public-read"))
+    assertEquals(400, mixed.statusCode)
+    assertEquals(null, storedManagementScopes(owned.pod, service.did))
   }
 
   @Test
@@ -229,7 +243,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     val page = openManagement(owned, "backend")
 
     assertEquals(403, page.statusCode, page.responseBody)
-    assertFalse("removeBtn" in page.responseBody || "confirmBtn" in page.responseBody, "no form for it")
+    assertFalse("id=\"removeBtn\"" in page.responseBody || "id=\"confirmBtn\"" in page.responseBody, "no form for it")
     assertNotNull(serviceClientStore.find(checkNotNull(owned.pod.id).toPodId(), "backend"), "the operator's registration stays")
   }
 
@@ -247,7 +261,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
       .addQueryParam("client_id", service.did).addQueryParam("authority", "manage")
       .executeSignedInAs(owned.webId)
     assertEquals(200, resumed.statusCode, resumed.responseBody)
-    assertTrue("Let a service manage your pod?" in resumed.responseBody, "the sign-in resumes the management variant")
+    assertTrue("Can this service manage your pod?" in resumed.responseBody, "the sign-in resumes the management variant")
   }
 
   // ── Ending it ───────────────────────────────────────────────────────────────
@@ -332,6 +346,8 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
     assertEquals(200, openManagement(owned, service.did).statusCode)
 
     val stored = db.getCollection(SempodsCollections.OAUTH_CONSENT_TRANSACTIONS).find(Filters.eq("clientId", service.did)).toList()
+    assertEquals(listOf(owned.pod.name), stored.map { it.getString("consentPod") })
+    assertTrue(stored.none { it.containsKey("pod") }, "an older node must refuse a new consent form")
     assertEquals(listOf(registration.id.value), stored.map { it.getString("serviceManagementRegistrationId") })
     assertTrue(stored.none { it.containsKey("serviceRegistrationId") }, "a context consent's field would make an older node replace the grants")
   }
@@ -372,9 +388,9 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
 
     val page = openManagement(now, service.did)
 
-    assertTrue("Let a service manage your pod?" in page.responseBody, "an authority a former owner granted is not shown as held")
-    assertFalse("removeBtn" in page.responseBody)
-    val confirmed = delegated.submit(services.page(page), now.cookie, scopes = emptySet())
+    assertTrue("Can this service manage your pod?" in page.responseBody, "an authority a former owner granted is not shown as held")
+    assertFalse("id=\"removeBtn\"" in page.responseBody)
+    val confirmed = delegated.submit(services.page(page), now.cookie, scopes = emptySet(), approveManagement = true)
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
     assertEquals(201, putContext(now, "restored", didWeb.accessToken(owned.pod, service)).statusCode)
   }
@@ -412,7 +428,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
   /** A did:web service registered on [owned]'s pod, holding the authority its owner approved. */
   private fun managing(owned: Owned, service: DidWebService = DidWebServiceFixture.newService()): DidWebService {
     didWeb.registered(owned.pod, service)
-    val confirmed = delegated.submit(services.page(openManagement(owned, service.did)), owned.cookie, scopes = emptySet())
+    val confirmed = delegated.submit(services.page(openManagement(owned, service.did)), owned.cookie, scopes = emptySet(), approveManagement = true)
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
     return service
   }

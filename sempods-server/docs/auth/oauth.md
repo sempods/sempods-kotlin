@@ -14,13 +14,13 @@ discovery where available.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /_system/auth/authorize` | Start Authorization Code authorization |
+| `GET /_system/auth/authorize` | Start Authorization Code authorization, including [management of all areas](#managing-all-areas) |
 | `POST /_system/auth/authorize/consent` | Submit the pod's consent form |
 | `POST /_system/auth/token` | Exchange a code, refresh token or service credential |
 | `GET /_system/auth/jwks.json` | Read the pod's public signing keys |
 | `POST /_system/auth/register` | Register a public client or service |
 | `DELETE /_system/auth/register/{client_id}` | [Remove the calling service's own registration](service-clients.md#managing-a-pod-as-a-service) |
-| `GET /_system/auth/service-consent` | Let the owner decide a service's context grants, or with `authority=manage` its [management authority](service-clients.md#managing-a-pod-as-a-service) |
+| `GET /_system/auth/service-consent` | Decide a service's [context grants](service-clients.md#consent) or, with `authority=manage` its [management authority](service-clients.md#managing-a-pod-as-a-service) |
 | `POST /_system/auth/service-consent` | Submit the service consent form |
 | `GET /_system/auth/oidc/callback` | Receive the identity provider's login response |
 | `/_system/auth/service-clients` | [List and manage service registrations](service-clients.md#managing-service-clients) |
@@ -92,13 +92,19 @@ On approval, the callback carries `code` and the supplied `state`. On refusal, i
 pod URL (RFC 9207), as the metadata's `authorization_response_iss_parameter_supported` announces.
 Check `state` and `iss` before redeeming the code. An omitted or empty `state` is not returned.
 
+The app and service dialogs use the browser's preferred supported language from `Accept-Language`
+and fall back to English. A switch between English and German keeps the current selection on the
+page. The initial comes from the displayed name. The pod loads no remote logo. The app dialog
+shows where the browser will return. The pod name opens the account and client details.
+
 The consent form requires the pod session cookie and a single-use token bound to that screen's
 client, callback, PKCE parameters and the grants its rows offered. For ordinary delegated access:
 
 | Submission | Result |
 |---|---|
-| Selected contexts | Replace the app's explicit grants for the signed-in WebID with that selection; redirect with `code`. |
-| Nothing selected, or "Remove access" | Disconnect the app and remove its grants and refresh tokens, under every WebID that names the person as [Managing grants](service-clients.md#managing-grants) groups them; `access_denied`. |
+| Selected contexts | Replace the app's individual context grants and `public-read` for the signed-in WebID. Return a code. |
+| Empty selection with [management of all areas](#managing-all-areas) | Clear the individual grants and `public-read`. The app keeps management and receives a code. |
+| Empty selection without management of all areas, or "Disconnect app" | Disconnect the app and remove its grants and refresh tokens under [every WebID that names the person](service-clients.md#managing-grants). Return `access_denied`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
 | A row, a permission on a row or a privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
 | A context to create that is refused | `invalid_request`; nothing is written. |
@@ -107,20 +113,17 @@ client, callback, PKCE parameters and the grants its rows offered. For ordinary 
 
 [OAuth errors](../../../docs/auth/oauth-errors.md) lists each `error_description` and its recovery.
 
-Each context offers one choice of data access — none, read, or read and write, on the context alone
-or on its sub-contexts too — and a separate box for `manage`, which administers the context and its
-sub-contexts without reading them. A person whose `manage` reaches every context, the owner among
-them, is offered it for the whole pod in a row of its own. Above the rows, the dialog says that with
-`manage` the app [gives others access](service-clients.md#managing-grants) within that reach
-without asking each time, and that what it gives stays until someone withdraws it, also after the
-app is disconnected. The service consent says instead that a service's `manage` sees and withdraws
-others' access. A pod that serves no grant routes (`:sempods-pod-management`) says neither. Existing
-grants are preselected. What the app receives is the selection intersected with what the person
-holds, per permission and reach
-(`SPS-GRANT-013`, `SPS-GRANT-028`). Grants under linked identities survive replacement under the
-current WebID; removing the app's access clears those too. Context creation is available to the owner and
-creates private contexts. [Operational limits](operations.md#consent-and-grant-updates) cover
-concurrent changes and rollout.
+The dialog shows existing grants first. "Add area" searches the remaining contexts. The owner
+can also name a new private context, which the pod creates on confirmation. Each choice starts
+with read access and can include writes. "Advanced" covers sub-contexts and the separate
+`#manage` permission. A person can grant management alone. It includes present and future
+sub-contexts and confers no read access of its own.
+
+Where the pod serves [grant management](service-clients.md#managing-grants), the dialog explains
+that an app with `#manage` can give others access that outlasts the app's own connection. A service
+with the same grant can see and withdraw others' access. The pod intersects the selection with
+what the person can delegate per permission and reach (`SPS-GRANT-013`, `SPS-GRANT-028`).
+[Operational limits](operations.md#consent-and-grant-updates) cover concurrent changes and rollout.
 
 Ordinary context access is selected in the consent UI. Context IRIs in this request's `scope`
 grant no access. Feature scopes select these other capabilities:
@@ -128,12 +131,27 @@ grant no access. Feature scopes select these other capabilities:
 | Scope | Effect |
 |---|---|
 | `public-read` | [Public-context access](#public-read-flow) |
-| `offline_access` | Preselect the [durable connection option](connections.md#offline_access) |
+| `offline_access` | Suggest the [durable connection option](connections.md#offline_access) |
 | `service-clients:manage` | Register services and decide their context access. Only where the pod [serves that](service-clients.md#managing-a-pod-as-a-service) |
 | `contexts:manage` | Create, replace and delete contexts as the owner, with no data-read permission; a replacement can make a context public. Only where the pod [serves that](#managing-contexts) |
 
 `grants:manage` is refused here with `invalid_scope`: only a service's
 [management authority](service-clients.md#managing-a-pod-as-a-service) carries it.
+
+### Managing all areas
+
+Add `authority=manage-areas` to an interactive authorization request. Omit `scope` or send
+`scope=offline_access` to suggest the longer [connection lifetime](connections.md#offline_access).
+The person chooses the duration and explicitly approves `{pod}/_system/contexts#manage`. They
+must hold that reach. The screen offers no individual contexts. A data consent shows an existing
+management grant and leaves it in place. Disconnecting the app removes it.
+
+The grant takes effect on the next request, including requests from other devices using the
+same app and WebID. Existing context grants remain in place. If the person already approved
+`public-read`, the new connection retains it through token exchange and refresh. For one hour
+of context administration with a separate token, use [`contexts:manage`](#managing-contexts).
+[Service consent](service-clients.md#consent) also accepts `authority=manage-areas` and offers
+no connection lifetime.
 
 ## Token exchange
 
@@ -186,8 +204,11 @@ adds the public contexts to those grants (`SPS-GRANT-020`).
 
 An interactive request for `public-read` signs the person in if needed, even on a pod with
 no public contexts. The person can delegate private access or reuse an existing grant.
-`prompt=consent` always asks for the dialog. It offers `public-read` only when the pod has
-public contexts. The token's subject is the person's WebID.
+`prompt=consent` always asks for the dialog. The person selects "All public areas" explicitly on
+first use. The dialog offers it when the pod has public contexts, the client asks for it or the app
+already holds it. When no context is public, `public-read` alone yields `consent_required`
+(`SPS-GRANT-014`). A person can approve it alongside a context grant for access to future
+publications. The token's subject is the person's WebID.
 
 Anonymous authorization requires `prompt=none`, only `public-read`, and no valid pod session.
 It also works for a `dyn:*` client, and its token has a new synthetic subject. A failed provider

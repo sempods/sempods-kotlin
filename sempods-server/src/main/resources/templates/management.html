@@ -1,0 +1,68 @@
+<th:block th:fragment="authority" xmlns:th="http://www.thymeleaf.org">
+  <section class="body" id="authority">
+    <p class="panel" th:if="${renewable}" id="renewal"><span th:replace="~{consent-ui :: t('renewNote')}"></span></p>
+    <div class="term">
+      <svg aria-hidden="true"><use href="#clock"/></svg>
+      <div th:if="${management}">
+        <h2><span th:replace="~{consent-ui :: t('ongoing')}"></span></h2>
+        <p><span th:replace="~{consent-ui :: t('ongoingNote')}"></span></p>
+      </div>
+      <div th:if="${manageAreas}">
+        <h2 th:insert="~{consent-ui :: t(${service ? 'ongoing' : 'beyond'})}"></h2>
+        <p th:insert="~{consent-ui :: t(${service ? 'serviceBeyond' : 'beyondNote'})}"></p>
+      </div>
+      <div th:if="${!management and !manageAreas}">
+        <h2><span th:replace="~{consent-ui :: t('oneHour')}"></span></h2>
+        <p><span th:replace="~{consent-ui :: t('oneHourNote')}"></span></p>
+      </div>
+    </div>
+    <h2 th:insert="~{consent-ui :: t(${service ? 'canService' : 'canApp'})}"></h2>
+    <ul class="abilities" role="list">
+      <th:block th:if="${clients}">
+        <li><svg aria-hidden="true"><use href="#list"/></svg> <span th:replace="~{consent-ui :: t('serviceList')}"></span></li>
+        <li><svg aria-hidden="true"><use href="#sliders"/></svg> <span th:replace="~{consent-ui :: t('serviceChange')}"></span></li>
+        <li><svg aria-hidden="true"><use href="#key"/></svg> <span th:replace="~{consent-ui :: t('serviceKeys')}"></span></li>
+      </th:block>
+      <th:block th:unless="${clients}">
+        <li th:unless="${contextLifecycle}"><svg aria-hidden="true"><use href="#folder"/></svg> <span th:replace="~{consent-ui :: t('names')}"></span></li>
+        <th:block th:if="${contextLifecycle}">
+          <li><svg aria-hidden="true"><use href="#folder"/></svg> <span th:replace="~{consent-ui :: t('lifecycle')}"></span></li>
+          <li><svg aria-hidden="true"><use href="#globe"/></svg> <span th:replace="~{consent-ui :: t('publish')}"></span></li>
+          <li><svg aria-hidden="true"><use href="#trash"/></svg> <span th:replace="~{consent-ui :: t('delete')}"></span></li>
+        </th:block>
+        <li id="sharing" th:if="${management or (manageAreas and othersAccess and !service)}"><svg aria-hidden="true"><use href="#people"/></svg> <span th:replace="~{consent-ui :: t('sharing')}"></span></li>
+        <li th:if="${manageAreas and othersAccess and service}"><svg aria-hidden="true"><use href="#people"/></svg> <span th:replace="~{consent-ui :: t('areaService')}"></span></li>
+      </th:block>
+    </ul>
+    <p class="sub pad" th:unless="${clients}" th:insert="~{consent-ui :: t(${management ? 'serviceLimited' : 'noRead'})}"></p>
+    <th:block th:if="${manageAreas and !service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
+    <div class="agreement" th:if="${!management or !held or renewable}">
+      <label class="choice">
+        <th:block th:if="${management}">
+          <input type="checkbox" required name="approval" value="manage" id="approvalToggle"/>
+          <span th:replace="~{consent-ui :: t('ackService')}"></span>
+        </th:block>
+        <th:block th:if="${manageAreas}">
+          <input type="checkbox" required name="scope" th:value="${namespaceGrant}" id="areasToggle"/>
+          <span th:replace="~{consent-ui :: t(${service ? 'ackServiceAll' : 'ackAll'})}"></span>
+        </th:block>
+        <th:block th:if="${!management and !manageAreas}">
+          <input type="checkbox" required name="scope" th:value="${feature}"
+                 th:id="${clients ? 'managementToggle' : 'contextsManagementToggle'}"/>
+          <span th:replace="~{consent-ui :: t('ackHour')}"></span>
+        </th:block>
+      </label>
+    </div>
+  </section>
+  <footer>
+    <button th:replace="~{consent-ui :: cancel}"></button>
+    <button type="submit" id="removeBtn" name="action" value="remove" class="danger" formnovalidate th:if="${management and held}">
+      <span th:replace="~{consent-ui :: t('removeService')}"></span>
+    </button>
+    <span th:if="${management and held}" hidden id="removeNote"><span th:replace="~{consent-ui :: t('removeServiceNote')}"></span></span>
+    <button type="submit" class="primary" th:if="${!management or !held or renewable}"
+            th:id="${renewable ? 'renewBtn' : (service ? 'confirmBtn' : 'authorizeBtn')}">
+      <span th:replace="~{consent-ui :: t(${renewable ? 'renew' : (management or manageAreas ? 'allow' : 'allowHour')})}"></span>
+    </button>
+  </footer>
+</th:block>

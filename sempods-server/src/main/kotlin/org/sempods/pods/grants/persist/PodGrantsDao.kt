@@ -229,9 +229,9 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
   }
 
   /**
-   * Replaces the full set of grants for `(podId, appId, webId)` with [grants].
-   * Used by the OAuth consent flow where the user's checkbox submission is the
-   * authoritative new state — grants not in the submitted set must be revoked.
+   * Replaces the grants for `(podId, appId, webId)` with [grants], leaving [preserve] untouched.
+   * The data dialog revokes individual grants omitted from the selection while preserving
+   * the separately approved namespace grant.
    *
    * **Not atomic:** it deletes, then inserts. Of two calls one after the other the later stands, but
    * two interleaved can leave the union of both sets, and a read in between sees part of either.
@@ -244,13 +244,11 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
     grants: Collection<String>,
     subjectUris: Collection<String>? = null,
     grantedBy: String?,
+    preserve: String? = null,
   ) {
+    val subject = appFilter(podId, appId, listOf(webId))
     grantRows.deleteMany(
-      Filters.and(
-        Filters.eq(PodGrantDboFields.podId, podId),
-        Filters.eq(PodGrantDboFields.appId, appId),
-        Filters.eq(PodGrantDboFields.webId, webId),
-      ),
+      if (preserve == null) subject else Filters.and(subject, Filters.ne(PodGrantDboFields.scope, preserve)),
     )
     addGrants(podId, appId, webId, grants, subjectUris, grantedBy)
   }

@@ -16,7 +16,11 @@ internal sealed interface GrantRecipient<out R : GrantReplacement> {
     val clientId: String,
     val webId: String,
     val aliases: Collection<String>,
+    val part: Part = Part.ALL,
   ) : GrantRecipient<GrantReplacement.Replaced>
+
+  /** A data consent leaves the namespace grant alone. Its own consent only adds that grant. */
+  enum class Part { ALL, DATA, MANAGEMENT }
 
   /**
    * A service client acting as itself. **Optimistic:** writes only at [expectedVersion]

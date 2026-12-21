@@ -38,11 +38,7 @@ internal class ConsentSelection @Inject constructor(
 ) {
 
   /**
-   * The rows a dialog lists: every registered context a grant of [userGrants] reaches, with one
-   * choice of data access and a separate box for `manage`; and first a row for the context namespace
-   * where [userGrants] manage every context of the pod, as the owner does. A context that is not
-   * registered gets no row: a delegation anchored there is dropped when it is stored
-   * ([PodGrantsFacade.unanchored]).
+   * One row per registered context the person reaches. The namespace grant has its own screen.
    *
    * A row offers what the person can delegate on it whole ([GrantReach.backs]), and what the
    * recipient holds anchored there now, which is what it is preset to. Never from a request: the
@@ -55,49 +51,37 @@ internal class ConsentSelection @Inject constructor(
   fun rows(pod: HostedPod, userGrants: Set<String>, existingGrants: Set<String>): List<PodConsentContext> {
     val reach = GrantReach(pod.baseUrl)
     val held = permissionResolver.parse(userGrants, pod.baseUrl)
-    val existing = permissionResolver.parse(existingGrants, pod.baseUrl)
+    val existing = permissionResolver.parse(existingGrants - reach.manageAll, pod.baseUrl)
 
     fun delegatable(wanted: List<ScopeValidationResult.Context>): Boolean = wanted.all { reach.backs(held, it) }
-
-    val wholePod = GrantReach.grant(reach.namespace, ScopePermission.manage)
-      .takeIf { delegatable(listOf(it)) }
-      ?.let {
-        PodConsentContext(
-          uri = reach.namespace,
-          relativePath = PodConsentContext.relativePathOf(reach.namespace),
-          label = "Every context",
-          options = emptyList(),
-          manageOffered = true,
-          manageGranted = existing.any { grant -> grant.contextUri == reach.namespace },
-          wholePod = true,
-        )
-      }
 
     val contextUris = podFacade.getContexts(pod.name).map { it.toString() }
       .distinct()
       .filter { uri -> held.any { reach.reaches(it, uri) } }
       .sorted()
 
-    val rows = contextUris.map { uri ->
-      val relativePath = PodConsentContext.relativePathOf(uri)
+    fun path(uri: String): String = if (uri.startsWith(reach.namespace + "/")) {
+      uri.removePrefix(reach.namespace + "/")
+    } else {
+      uri.removePrefix(reach.podBase)
+    }
+
+    return contextUris.map { uri ->
       val anchoredHere = existing.filter { it.contextUri == uri }.mapTo(mutableSetOf()) { it.permission }
       val selected = DataChoice.of(anchoredHere)
       val manage = GrantReach.grant(uri, ScopePermission.manage)
       PodConsentContext(
         uri = uri,
-        relativePath = relativePath,
-        label = relativePath.trimEnd('/').substringAfterLast('/'),
+        relativePath = path(uri),
         options = DataChoice.entries
           .filter { choice -> choice == selected || delegatable(choice.grants(uri)) }
-          .map { choice -> GrantOption(value = choice.value(uri), label = choice.label, selected = choice == selected) },
+          .map { choice -> GrantOption(value = choice.value(uri), choice = choice, selected = choice == selected) },
         manageOffered = ScopePermission.manage in anchoredHere || delegatable(listOf(manage)),
         manageGranted = ScopePermission.manage in anchoredHere,
         // The nearest anchor, where several nest: it is the row a person changes to take this one.
-        reachedVia = reach.subtreeAnchorAbove(existing, uri)
-          ?.let { anchor -> if (anchor == reach.namespace) EVERY_CONTEXT else PodConsentContext.relativePathOf(anchor) },
+        reachedVia = reach.subtreeAnchorAbove(existing, uri)?.let(::path),
       )
     }
-    return listOfNotNull(wholePod) + rows
   }
 
   /**
@@ -160,10 +144,12 @@ internal class ConsentSelection @Inject constructor(
      * @param scopes the ticked existing rows, `public-read` among them where ticked.
      * @param pending the contexts to create.
      */
-    data class Selection(val scopes: Set<String>, val pending: List<PendingContext>) : Parsed {
-      val publicRead: Boolean get() = PUBLIC_READ_SCOPE in scopes
-    }
+    data class Selection(val scopes: Set<String>, val pending: List<PendingContext>) : Parsed
   }
+
+  /** A public-only authorization needs a public context at the time of the decision (SPS-GRANT-014). */
+  fun hasAccess(pod: HostedPod, grants: Set<String>): Boolean =
+    grants.isNotEmpty() && (grants != setOf(PUBLIC_READ_SCOPE) || podFacade.getPublicContexts(pod.name).isNotEmpty())
 
   /**
    * @param replacement what [PodGrantsFacade.replaceGrants] answered; `null` where no ticked row
@@ -282,7 +268,8 @@ internal class ConsentSelection @Inject constructor(
     val held = podGrantsFacade.resolveUserGrants(pod, approverUris)
     val chosen = podGrantsFacade.delegatable(pod, held, rows + pendingScopes) +
         rows.filter { it == PUBLIC_READ_SCOPE }
-    if (chosen.isEmpty()) return Applied(null, created)
+    // Clearing the data selection can still leave the separate namespace grant in place.
+    if (chosen.isEmpty() && (selection.scopes.isNotEmpty() || selection.pending.isNotEmpty())) return Applied(null, created)
     val replacement = podGrantsFacade.replaceGrants(pod, recipient, chosen, grantedBy = approver)
     return Applied(replacement, created)
   }
@@ -299,8 +286,8 @@ internal class ConsentSelection @Inject constructor(
   companion object {
     private val logger = KotlinLogging.logger {}
 
-    /** What a row names that a subtree grant on the context namespace reaches it from. */
-    private const val EVERY_CONTEXT = "every context"
+    /** Selects a separate consent for the namespace grant on both browser routes. */
+    const val MANAGE_AREAS = "manage-areas"
 
     /**
      * The grants a form posted under one field name, one each: a choice of data access posts two in
@@ -317,13 +304,15 @@ internal class ConsentSelection @Inject constructor(
  * or read and write, on the context alone or on its sub-contexts too, and write on the context with
  * read on what is below it, which is what narrowing `write**` can leave (`SPS-GRANT-015`).
  */
-internal enum class DataChoice(val permissions: List<ScopePermission>, val label: String) {
-  READ(listOf(ScopePermission.read), "Read"),
-  READ_SUBTREE(listOf(ScopePermission.readSubtree), "Read, sub-contexts too"),
-  WRITE(listOf(ScopePermission.write), "Read and write"),
-  WRITE_READ_SUBTREE(listOf(ScopePermission.write, ScopePermission.readSubtree), "Read and write, sub-contexts read only"),
-  WRITE_SUBTREE(listOf(ScopePermission.writeSubtree), "Read and write, sub-contexts too"),
+internal enum class DataChoice(val permissions: List<ScopePermission>) {
+  READ(listOf(ScopePermission.read)),
+  READ_SUBTREE(listOf(ScopePermission.readSubtree)),
+  WRITE(listOf(ScopePermission.write)),
+  WRITE_READ_SUBTREE(listOf(ScopePermission.write, ScopePermission.readSubtree)),
+  WRITE_SUBTREE(listOf(ScopePermission.writeSubtree)),
   ;
+
+  val suffixes: String get() = permissions.joinToString(" ") { it.value }
 
   /** The grants on [contextUri]. */
   fun grants(contextUri: String): List<ScopeValidationResult.Context> = permissions.map { GrantReach.grant(contextUri, it) }

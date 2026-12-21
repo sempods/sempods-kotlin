@@ -16,7 +16,7 @@ import java.time.Duration
  * from the session cannot:
  *
  * - **It is single-use.** A consent submission changes durable state — `PodGrantsFacade.replaceGrants`
- *   writes the ticked selection as *the* grant set for that app. A form that could be posted twice can
+ *   updates the grants covered by that screen. A form that could be posted twice can
  *   therefore restore a selection the person has since narrowed: consent to A and B, later
  *   re-consent to A alone, then resubmit the old page and B is back, with a fresh authorization
  *   code to go with it.
@@ -52,10 +52,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
    * @param webId whose consent screen this is. Compared against the session presenting it, so a
    *   token that travelled to another browser cannot be spent there.
    * @param offeredFeatureScopes the privileged feature scopes this screen put to the person, empty
-   *   on an ordinary dialog. Held here rather than in a form field because it is the same question
-   *   this transaction already answers — *which screen is this* — and the answer decides how an
-   *   empty submission is read: ticking nothing on an ordinary dialog ends the app's access, and
-   *   ticking nothing on a privileged dialog declines the authority and touches nothing.
+   *   on a data or namespace dialog. Declining a privileged scope leaves existing grants intact.
    * @param disconnects how many times this app's access had been ended when the screen was
    *   rendered. The submission compares it with the count standing now: a page from before an
    *   ending would hand back what the person removed, and a page that is merely older than some
@@ -88,7 +85,9 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
     // stops being actionable. Matches the window the parked `/authorize` request already has.
     ttl = Duration.ofMinutes(15),
     write = {
-      put("pod", it.pod)
+      // A node with the old form contract would interpret durable=0 as true and replace
+      // the namespace grant along with the data rows. Make it reject a new screen as expired.
+      put(if (it.binding == null) "pod" else "consentPod", it.pod)
       put("webId", it.webId)
       putNotNull("consentGeneration", it.consentGeneration)
       putStrings("offeredFeatureScopes", it.offeredFeatureScopes)
@@ -101,6 +100,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
         putNotNull("state", binding.state)
         putNotNull("codeChallenge", binding.codeChallenge)
         putNotNull("codeChallengeMethod", binding.codeChallengeMethod)
+        if (binding.manageAreas) put("manageAreas", true)
         putStrings("offeredGrants", binding.offeredGrants)
         put("publicReadOffered", binding.publicReadOffered)
         put("contextCreationOffered", binding.contextCreationOffered)
@@ -115,7 +115,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
     },
     read = {
       Transaction(
-        pod = getString("pod") ?: return@OneTimeStore null,
+        pod = getString("consentPod") ?: getString("pod") ?: return@OneTimeStore null,
         webId = getString("webId") ?: return@OneTimeStore null,
         consentGeneration = get("consentGeneration", Number::class.java)?.toLong(),
         // Absent on a screen rendered before this field existed, and on every ordinary one since:
@@ -155,6 +155,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
             publicReadOffered = getBoolean("publicReadOffered") ?: false,
             contextCreationOffered = getBoolean("contextCreationOffered") ?: false,
             service = service,
+            manageAreas = getBoolean("manageAreas") ?: false,
           )
         },
       )

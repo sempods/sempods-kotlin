@@ -374,7 +374,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
   }
 
   @Test
-  fun `public-read alone on a pod with no public context is refused`() {
+  fun `an unbound legacy form cannot grant public-read alone on a pod with no public context`() {
     val bare = sempodsTestFactory.newPod(createPublicContext = false)
     val pod = bare.toHostedPod(sempodsUriBuilder)
     val ticket = consentTransactionStore.issue(pod.name, bare.owner, null)

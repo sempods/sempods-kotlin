@@ -12,7 +12,7 @@ import org.sempods.pods.oauth.PodRefreshTokenStore
  * and management authorities, and the count of endings refuses a consent page rendered before. The
  * app asks for consent again to come back.
  *
- * The consent page's "Remove access" ([PodConsentFlow]) and a manager's revocation
+ * The consent page's "Disconnect app" ([PodConsentFlow]) and a manager's revocation
  * ([PodGrantManagement.revokeOwnerApp], [PodGrantManagement.revokeDelegatedApp]) are this one
  * operation, so what the two end cannot drift apart.
  */

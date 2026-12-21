@@ -127,7 +127,7 @@ data class SempodsConfig(
   val tokenRateLimitAddressBurst: Int = 0,
 
   /**
-   * How long a connection the person left unticked in the consent dialog survives unused, in hours.
+   * How long the shorter connection survives unused, in hours.
    * Every refresh renews it.
    *
    * This and the next three are the terms of the two refresh-token families
@@ -137,13 +137,13 @@ data class SempodsConfig(
    */
   val sessionConnectionIdleHours: Int = SempodsModule.DEFAULT_SESSION_CONNECTION_IDLE_HOURS,
 
-  /** The unticked connection's outer bound, in days, fixed when it is minted. */
+  /** The shorter connection's outer bound, in days, fixed when it is minted. */
   val sessionConnectionAbsoluteDays: Int = SempodsModule.DEFAULT_SESSION_CONNECTION_ABSOLUTE_DAYS,
 
-  /** How long a connection the person ticked survives unused, in days. */
+  /** How long the longer connection survives unused, in days. */
   val durableConnectionIdleDays: Int = SempodsModule.DEFAULT_DURABLE_CONNECTION_IDLE_DAYS,
 
-  /** The ticked connection's outer bound, in days. */
+  /** The longer connection's outer bound, in days. */
   val durableConnectionAbsoluteDays: Int = SempodsModule.DEFAULT_DURABLE_CONNECTION_ABSOLUTE_DAYS,
 
   /**

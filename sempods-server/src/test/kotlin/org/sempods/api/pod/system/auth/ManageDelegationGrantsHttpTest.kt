@@ -622,16 +622,13 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     val appDialog = words(flow.authorize(owned.pod, app, owned.cookie).responseBody)
     val serviceDialog = words(services.open(owned.pod, sync.clientId, owned.cookie).responseBody)
 
-    assertTrue("Manage: delete this context or make it public, create and delete its sub-contexts, and give others access" in appDialog, appDialog)
-    assertTrue("Manage: delete this context or make it public" in serviceDialog, serviceDialog)
-    assertTrue(
-      "this app can give others access to that context and everything below it. It does not ask you each time, " +
-        "and access it gives stays until someone withdraws it, also after this app is disconnected." in appDialog,
-      appDialog,
-    )
-    assertTrue("see and withdraw others" in serviceDialog, serviceDialog)
-    assertFalse("give others access" in serviceDialog, serviceDialog)
-    assertFalse("does not ask you each time" in serviceDialog, serviceDialog)
+    for (dialog in listOf(appDialog, serviceDialog)) {
+      assertTrue("deleting it with all its contents" in dialog && "all current and future subareas" in dialog)
+    }
+    assertTrue("give others access without asking you each time" in appDialog)
+    assertTrue("until withdrawn, even after you disconnect the app" in appDialog)
+    assertTrue("see and withdraw others" in serviceDialog)
+    assertFalse("give others access" in serviceDialog)
   }
 
   @Test
@@ -720,7 +717,8 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     scope: String? = null,
     cookie: String = owned.cookie,
   ): String {
-    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope))
+    val authority = if (owned.everyContext in scopes) "manage-areas" else null
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope, authority = authority))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)
     return flow.codeFrom(submitted)
@@ -800,7 +798,7 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     /** `{pod}/_system/contexts`, the anchor of a `manage` reaching every context. */
     val namespace: String get() = "${podBase(this)}/_system/contexts"
 
-    /** The grant the owner's dialog offers as "every context". */
+    /** The grant on the separate area management screen. */
     val everyContext: String get() = "$namespace#manage"
 
     /** The pod as it is stored now, its current owner included. */

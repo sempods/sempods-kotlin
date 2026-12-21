@@ -375,7 +375,7 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
       flow.authorize(owned.pod, request(scope = PUBLIC_READ_SCOPE, prompt = "consent"), owned.session),
     ).screen
     assertTrue(owned.readScope in screen.binding.offeredGrants)
-    assertTrue(!screen.binding.publicReadOffered && !screen.publicReadPreselected)
+    assertTrue(screen.binding.publicReadOffered && !screen.publicReadPreselected)
 
     owned.grant(owned.readScope)
     owned.answered()
@@ -388,13 +388,29 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
   }
 
   @Test
-  fun `a signed-in person with no grants on a private pod gets consent_required`() {
+  fun `a signed-in person without grants on a private pod has no access to offer`() {
     val pod = sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
     val stranger = SessionPrincipal("https://id.test/${randomId()}", emptyList(), Instant.now().minusSeconds(60))
 
-    val delivery = redirectedError(flow.authorize(pod, request(scope = PUBLIC_READ_SCOPE), stranger))
-    assertEquals(OAuthErrorCode.CONSENT_REQUIRED, delivery.code)
-    assertEquals("no app-specific scopes available for this user", delivery.description)
+    for (scope in listOf(null, PUBLIC_READ_SCOPE)) {
+      val delivery = redirectedError(flow.authorize(pod, request(scope = scope), stranger))
+      assertEquals(OAuthErrorCode.CONSENT_REQUIRED, delivery.code)
+      assertEquals("no app-specific scopes available for this user", delivery.description)
+    }
+  }
+
+  @Test
+  fun `public reading alone cannot silently reconnect while all contexts are private`() {
+    val owned = Owned()
+    owned.grant(PUBLIC_READ_SCOPE)
+    owned.answered()
+    val silent = request(scope = PUBLIC_READ_SCOPE, prompt = "none")
+    assertTrue(podFacade.setContextPublic(owned.pod.name, URI(owned.contextUri), public = false))
+    val refused = redirectedError(flow.authorize(owned.pod, silent, owned.session))
+    assertEquals(OAuthErrorCode.CONSENT_REQUIRED, refused.code)
+    assertEquals(setOf(PUBLIC_READ_SCOPE), owned.held())
+    assertTrue(podFacade.setContextPublic(owned.pod.name, URI(owned.contextUri), public = true))
+    assertIs<PodAuthorizeResult.Code>(flow.authorize(owned.pod, silent, owned.session))
   }
 
   @Test

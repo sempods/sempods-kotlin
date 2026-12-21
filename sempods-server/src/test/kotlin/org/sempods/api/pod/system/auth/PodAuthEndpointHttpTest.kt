@@ -1307,10 +1307,10 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
         "test cannot tell a configured number from a written one",
     )
     for (expected in listOf(
-      "Keep this app connected for up to ${PodAuthorizeResponses.durationInWords(durable.absolute)}.",
-      "until it goes ${PodAuthorizeResponses.durationInWords(durable.idle)} unused",
-      "Unticked, for up to ${PodAuthorizeResponses.durationInWords(session.absolute)}",
-      "until it goes ${PodAuthorizeResponses.durationInWords(session.idle)} unused",
+      "Up to ${ConsentLanguage.EN.duration(durable.absolute)}",
+      "after ${ConsentLanguage.EN.duration(durable.idle)} of inactivity",
+      "Up to ${ConsentLanguage.EN.duration(session.absolute)}",
+      "after ${ConsentLanguage.EN.duration(session.idle)} of inactivity",
       "This choice applies to this sign-in only",
     )) {
       assertTrue(expected in page, "the dialog has to say '$expected' — it is what the server enforces")
@@ -1319,12 +1319,12 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `the dialog says a term in days where it is whole days, and in hours otherwise`() {
-    assertEquals("4 days", PodAuthorizeResponses.durationInWords(Duration.ofHours(96)))
-    assertEquals("180 days", PodAuthorizeResponses.durationInWords(Duration.ofDays(180)))
-    assertEquals("1 day", PodAuthorizeResponses.durationInWords(Duration.ofHours(24)))
-    assertEquals("30 hours", PodAuthorizeResponses.durationInWords(Duration.ofHours(30)))
-    assertEquals("12 hours", PodAuthorizeResponses.durationInWords(Duration.ofHours(12)))
-    assertEquals("1 hour", PodAuthorizeResponses.durationInWords(Duration.ofHours(1)))
+    assertEquals("4 days", ConsentLanguage.EN.duration(Duration.ofHours(96)))
+    assertEquals("180 days", ConsentLanguage.EN.duration(Duration.ofDays(180)))
+    assertEquals("1 day", ConsentLanguage.EN.duration(Duration.ofHours(24)))
+    assertEquals("30 hours", ConsentLanguage.EN.duration(Duration.ofHours(30)))
+    assertEquals("12 hours", ConsentLanguage.EN.duration(Duration.ofHours(12)))
+    assertEquals("1 hour", ConsentLanguage.EN.duration(Duration.ofHours(1)))
   }
 
   @Test
@@ -1423,13 +1423,13 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .addHeader("Cookie", signIn(pod.name, ownerWebId).cookie)
       .setFollowRedirect(false).execute().responseBody
 
-    assertFalse("disconnectBtn" in renderedPage(), "a first authorization has nothing to disconnect")
+    assertFalse("id=\"disconnectBtn\"" in renderedPage(), "a first authorization has nothing to disconnect")
 
     podGrantsDao.addGrants(
       podId = checkNotNull(pod.id), appId = testClientId, webId = ownerWebId,
       grants = listOf("${contextUri(pod.name, "public/tasks")}#read"), grantedBy = ownerWebId,
     )
-    assertTrue("disconnectBtn" in renderedPage(), "an app that holds something can be removed")
+    assertTrue("id=\"disconnectBtn\"" in renderedPage(), "an app that holds something can be removed")
   }
 
   @Test
@@ -1939,7 +1939,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .addHeader("Cookie", signIn(pod.name, canonical, alsoKnownAs = listOf(alias)).cookie)
       .setFollowRedirect(false).execute().responseBody
 
-    assertTrue("disconnectBtn" in page, "an alias-held authorization is one this person can end")
+    assertTrue("id=\"disconnectBtn\"" in page, "an alias-held authorization is one this person can end")
   }
 
   @Test
@@ -2772,11 +2772,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
   // ─── R2.1 scope-param plumbing (PR1) ──────────────────────────────────────
 
   @Test
-  fun `authorize with scope=public-read and prompt=consent renders the consent UI with public-read preselected`() {
-    // R7: an explicit prompt=consent request renders the consent UI with the
-    // public-read toggle pre-checked. The silent-issuance path is bypassed,
-    // so the user can confirm the active identity (or change it) before the
-    // token is issued.
+  fun `authorize with scope=public-read and prompt=consent renders the consent UI with public-read available for opt-in`() {
     val pod = sempodsTestFactory.newPod()
     val anyUser = sempodsTestFactory.newOwner()
     val webId = webIdUriDeriver.deriveFromEmail(checkNotNull(anyUser.email))
@@ -2796,14 +2792,13 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       "Should render consent HTML, was: ${response.contentType}",
     )
     val body = response.responseBody
-    assertTrue(body.contains("Public-read access"), "Body must show public-read section: $body")
+    assertTrue(body.contains("All public areas"), "Body must show public-read section: $body")
     assertTrue(
       body.contains("id=\"publicReadToggle\""),
       "Body must contain the public-read toggle: $body",
     )
-    // Toggle must be pre-checked when the request scope said public-read.
     val toggleBlock = body.substringAfter("id=\"publicReadToggle\"").substringBefore("/>")
-    assertTrue(toggleBlock.contains("checked"), "publicReadToggle must be checked: $toggleBlock")
+    assertFalse(toggleBlock.contains("checked"), "publicReadToggle must start clear: $toggleBlock")
   }
 
   @Test
@@ -2826,9 +2821,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, response.statusCode)
     assertTrue(response.contentType?.startsWith("text/html") == true)
     val body = response.responseBody
-    assertTrue(body.contains("Public-read access"), "Body must show public-read section: $body")
+    assertTrue(body.contains("All public areas"), "Body must show public-read section: $body")
     val toggleBlock = body.substringAfter("id=\"publicReadToggle\"").substringBefore("/>")
-    assertTrue(toggleBlock.contains("checked"), "publicReadToggle must be checked: $toggleBlock")
+    assertFalse(toggleBlock.contains("checked"), "publicReadToggle must start clear: $toggleBlock")
   }
 
   @Test
@@ -2908,9 +2903,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, response.statusCode)
     assertTrue(response.contentType?.startsWith("text/html") == true)
     val body = response.responseBody
-    assertTrue(body.contains("Public-read access"), "Body must show public-read section: $body")
+    assertTrue(body.contains("All public areas"), "Body must show public-read section: $body")
     val toggleBlock = body.substringAfter("id=\"publicReadToggle\"").substringBefore("/>")
-    assertTrue(toggleBlock.contains("checked"), "publicReadToggle must be checked: $toggleBlock")
+    assertFalse(toggleBlock.contains("checked"), "publicReadToggle must start clear: $toggleBlock")
     assertTrue(
       body.contains("${contextUri(pod.name, "public/tasks")}#read"),
       "Per-context scope must remain selectable alongside public-read: $body",
@@ -2920,11 +2915,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
   // ─── R2.0 soft-fail (PR1) ─────────────────────────────────────────────────
 
   @Test
-  fun `non-owner without grants on pod with public contexts gets consent UI with public-read preselected`() {
-    // R7 hardening: a stranger reaching a pod with public-read content (but no
-    // per-context grants of their own) must land in the interactive consent UI
-    // with the public-read toggle pre-selected — NOT in the consent_required
-    // error redirect that previous releases used.
+  fun `non-owner without grants on pod with public contexts gets consent UI with public-read available for opt-in`() {
     val pod = sempodsTestFactory.newPod()
     val nonOwnerUser = sempodsTestFactory.newOwner()
     val webId = webIdUriDeriver.deriveFromEmail(checkNotNull(nonOwnerUser.email))
@@ -2939,9 +2930,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, response.statusCode)
     assertTrue(response.contentType?.startsWith("text/html") == true)
     val body = response.responseBody
-    assertTrue(body.contains("Public-read access"), "Public-read section must be visible: $body")
+    assertTrue(body.contains("All public areas"), "Public-read section must be visible: $body")
     val toggleBlock = body.substringAfter("id=\"publicReadToggle\"").substringBefore("/>")
-    assertTrue(toggleBlock.contains("checked"), "Public-read toggle must be pre-checked: $toggleBlock")
+    assertFalse(toggleBlock.contains("checked"), "Public-read toggle must start clear: $toggleBlock")
   }
 
   @Test
@@ -3287,9 +3278,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
 
     // The permission controls of a pending context carry the relative path, so the pod URL must
     // not appear in the value the template ships — nor in the JS that fills it in.
-    val scriptBody = html.substringAfter("window.addContext").substringBefore("</script>")
+    val scriptBody = html.substringAfter("function newArea").substringBefore("</script>")
     assertTrue(
-      scriptBody.contains("""return value + '#' + perm"""),
+      scriptBody.contains("""path + "#" + p"""),
       "the form must post `<relative-path>#<permission>`; the server is the only IRI builder:\n$scriptBody",
     )
     assertTrue(
@@ -3387,10 +3378,10 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, page.statusCode)
     val html = page.responseBody
 
-    val existingRow = html.substringAfter("""value="${contextUri(pod.name, "public/tasks")}#manage"""").substringBefore("</label>")
-    assertTrue(existingRow.contains("delete this context"), "the existing context's box:\n$existingRow")
-    val newContextRow = html.substringAfter("""data-perms="manage"""").substringBefore("</label>")
-    assertTrue(newContextRow.contains("delete this context"), "a new context's box:\n$newContextRow")
+    assertTrue("""value="${contextUri(pod.name, "public/tasks")}#manage"""" in html)
+    assertTrue("""data-perms="manage"""" in html)
+    val warning = html.substringAfter("""id="manageNotice"""").substringBefore("</div>")
+    assertTrue("making this area public or deleting it with all its contents" in warning, warning)
   }
 
   @Test
