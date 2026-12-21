@@ -36,7 +36,7 @@ import org.sempods.spec.PodRef
  * context IRIs. Queries are evaluated over that view, so nothing of the query text is rewritten —
  * a `FROM NAMED` naming another pod's context, or an internal graph, names nothing here.
  *
- * It serves reads only: a commit, a create and a drop fail.
+ * It serves reads only: a write, a create and a drop fail.
  *
  * @param graphs per pod name: each context IRI and the internal graphs that hold it.
  */
@@ -50,7 +50,7 @@ class SharedStorePodGraphStores(
     val view = SailRepository(PodView(base, contexts)).apply { init() }
     return object : ConnectionGraphStore(WholeConnection) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = view.connection.use(block)
-      override fun commit(change: GraphChange): CommitReceipt = throw UnsupportedOperationException("the shared store serves reads only")
+      override fun net(change: GraphChange): CommitReceipt = throw UnsupportedOperationException("the shared store serves reads only")
     }
   }
 

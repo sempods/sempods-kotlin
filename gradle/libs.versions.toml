@@ -141,6 +141,7 @@ rdf4jSparqlJson = { module = "org.eclipse.rdf4j:rdf4j-queryresultio-sparqljson",
 # Apache Jena Fuseki over a TDB2 dataset, embedded in a test as the SPARQL 1.1 Protocol store the
 # graph store contract runs against.
 jenaArq = { module = "org.apache.jena:jena-arq", version.ref = "jena" }
+jenaCore = { module = "org.apache.jena:jena-core", version.ref = "jena" }
 jenaFusekiMain = { module = "org.apache.jena:jena-fuseki-main", version.ref = "jena" }
 jenaTdb2 = { module = "org.apache.jena:jena-tdb2", version.ref = "jena" }
 

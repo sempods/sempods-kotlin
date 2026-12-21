@@ -7,6 +7,7 @@ import org.sempods.SempodsModule
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
+import org.sempods.pods.write
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.mongo.persist.PodDbo
@@ -173,7 +174,7 @@ class LanguageTagWriteHttpTest : SempodsIntegrationTest() {
     // As 0.3 stored it from an N-Quads body, past what the server now checks.
     val values = SimpleValueFactory.getInstance()
     val legacy = values.createStatement(values.createIRI(subject), values.createIRI(schemaName), values.createLiteral("old", "abcdefghi"))
-    checkNotNull(graphStores.real.forPod(sempodsTestFactory.ref(pod))).commit(GraphChange.Delta(values.createIRI(tasks.toString()), listOf(legacy), emptyList()))
+    checkNotNull(graphStores.real.forPod(sempodsTestFactory.ref(pod))).write(GraphChange.Delta(values.createIRI(tasks.toString()), listOf(legacy), emptyList()))
 
     val patched = send("PATCH", resourceUrl(pod, subject, tasks), token, """{"$schemaDescription":"changed"}""", "application/merge-patch+json")
     assertEquals(400, patched.statusCode, patched.responseBody)

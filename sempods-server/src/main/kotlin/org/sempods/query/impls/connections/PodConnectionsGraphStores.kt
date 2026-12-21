@@ -38,7 +38,8 @@ class PodConnectionsGraphStores @Inject constructor(
   override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore(WholeConnection) {
     override fun <T> withConnection(block: (RepositoryConnection) -> T): T = podConnections.withConnection(pod, block)
 
-    override fun commit(change: GraphChange): CommitReceipt = when (change) {
+    /** A context's removal leaves the deployment's statements alone; a delta fails. */
+    override fun net(change: GraphChange): CommitReceipt = when (change) {
       is GraphChange.DropContext -> CommitReceipt.unchanged()
       is GraphChange.Delta -> throw UnsupportedOperationException(
         "PodConnections serves reads only; bind a PodGraphStores of your own to write pod resources (docs/migration/0.4.md)",

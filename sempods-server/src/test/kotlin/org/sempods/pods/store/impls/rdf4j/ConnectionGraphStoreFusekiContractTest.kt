@@ -2,7 +2,11 @@ package org.sempods.pods.store.impls.rdf4j
 
 import org.apache.jena.fuseki.main.FusekiServer
 import org.apache.jena.tdb2.TDB2Factory
+import org.apache.jena.datatypes.TypeMapper
+import org.apache.jena.graph.NodeFactory
+import org.apache.jena.tdb2.store.NodeIdInline
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.XSD
@@ -27,6 +31,7 @@ import java.lang.reflect.Proxy
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -43,7 +48,7 @@ import kotlin.test.assertTrue
 class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fusekiRepository()) {
 
   @Test
-  fun `a commit asks the store once per 500 statements it checks, and once to write`() {
+  fun `an apply asks the store once per 500 statements it checks, and once to write`() {
     val pod = mintPod()
     val asked = AtomicInteger()
     val store = storeOf(pod) { counting(it, asked) }
@@ -51,59 +56,20 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     fun statements(text: String) = (0 until 1000).map { i ->
       values.createStatement(iri("${pod.uri}/r$i"), name, literal("$text $i"), context)
     }
-    store.commit(GraphChange.Delta(context, added = statements("first"), removed = emptyList()))
+    store.applyNext(GraphChange.Delta(context, added = statements("first"), removed = emptyList()))
+    val next = store.next()
     asked.set(0)
 
-    val receipt = store.commit(GraphChange.Delta(context, added = statements("second"), removed = statements("first")))
+    val receipt = assertNotNull(store.apply(next, GraphChange.Delta(context, added = statements("second"), removed = statements("first"))))
 
     assertEquals(1000, receipt.added.size)
     assertEquals(1000, receipt.removed.size)
-    // 2000 statements checked in four queries, then the commit's one request.
-    assertTrue(asked.get() <= 5, "the store was asked ${asked.get()} times")
+    // 2000 statements checked in four queries, the sequence read once, then the apply's one request.
+    assertTrue(asked.get() <= 6, "the store was asked ${asked.get()} times")
   }
 
   @Test
-  fun `a commit finds a literal the store holds in another lexical form of the same value`() {
-    val pod = mintPod()
-    val store = storeOf(pod)
-    val context = mainContext(pod)
-    val subject = iri("${pod.uri}/event")
-    // TDB2 keeps `"01"^^xsd:integer` as `"1"^^xsd:integer`.
-    val count = values.createStatement(subject, name, values.createLiteral("01", XSD.INTEGER), context)
-    store.commit(GraphChange.Delta(context, added = listOf(count), removed = emptyList()))
-    assertEquals(
-      listOf(values.createLiteral("1", XSD.INTEGER)),
-      store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` },
-    )
-
-    assertFalse(store.commit(GraphChange.Delta(context, added = listOf(count), removed = emptyList())).changed)
-    assertEquals(1, store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(count))).removed.size)
-    assertTrue(store.resource(subject, GraphScope.Contexts(listOf(context))).isEmpty())
-  }
-
-  @Test
-  fun `a commit that rewrites a literal in another lexical form of its value keeps the value`() {
-    val pod = mintPod()
-    val store = storeOf(pod)
-    val context = mainContext(pod)
-    val scope = GraphScope.Contexts(listOf(context))
-    // TDB2 matches each to the `1` it holds; RDF4J cannot read the second as an integer at all.
-    listOf("01", " 1 ").forEachIndexed { i, lexical ->
-      val subject = iri("${pod.uri}/event$i")
-      fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
-      store.commit(GraphChange.Delta(context, added = listOf(count("1")), removed = emptyList()))
-
-      // What a resource write sends when the client spells the value it read back differently.
-      val receipt = store.commit(GraphChange.Delta(context, added = listOf(count(lexical)), removed = listOf(count("1"))))
-
-      assertEquals(setOf(count(lexical)), receipt.added.toSet(), "'$lexical'")
-      assertEquals(setOf(count("1")), receipt.removed.toSet(), "'$lexical'")
-      assertEquals(listOf(values.createLiteral("1", XSD.INTEGER)), store.resource(subject, scope).map { it.`object` }, "'$lexical'")
-    }
-  }
-
-  @Test
-  fun `a commit that removes a literal beside one the store holds apart keeps the one it holds`() {
+  fun `an apply removes a literal beside one of equal value that the store holds apart`() {
     val pod = mintPod()
     val store = storeOf(pod)
     val context = mainContext(pod)
@@ -112,32 +78,31 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     // Equal in value, and two statements in TDB2.
     val integer = values.createStatement(subject, name, values.createLiteral("1", XSD.INTEGER), context)
     val decimal = values.createStatement(subject, name, values.createLiteral("1.0", XSD.DECIMAL), context)
-    store.commit(GraphChange.Delta(context, added = listOf(integer, decimal), removed = emptyList()))
+    store.applyNext(GraphChange.Delta(context, added = listOf(integer, decimal), removed = emptyList()))
     assertEquals(2, store.resource(subject, scope).size)
 
-    val receipt = store.commit(GraphChange.Delta(context, added = listOf(integer), removed = listOf(decimal)))
+    val receipt = store.applyNext(GraphChange.Delta(context, added = listOf(integer), removed = listOf(decimal)))
 
     assertEquals(setOf(decimal), receipt.removed.toSet())
-    // The exception CommitReceipt names: the store cannot say the integer was not what it matched.
-    assertEquals(setOf(integer), receipt.added.toSet())
+    assertTrue(receipt.added.isEmpty(), "the integer was held already")
     assertEquals(setOf(integer), store.resource(subject, scope).toSet())
   }
 
   @Test
-  fun `a commit refuses a language tag that SPARQL text cannot write`() {
+  fun `an apply refuses a language tag that SPARQL text cannot write`() {
     val pod = mintPod()
     val store = storeOf(pod)
     val context = mainContext(pod)
     val scope = GraphScope.Contexts(listOf(context))
     val subject = iri("${pod.uri}/event")
     val held = values.createStatement(subject, name, iri("${pod.uri}/held"), context)
-    store.commit(GraphChange.Delta(context, added = listOf(held), removed = emptyList()))
-    // A tag that ends its row in the commit's check, and adds a row the store holds.
+    store.applyNext(GraphChange.Delta(context, added = listOf(held), removed = emptyList()))
+    // A tag that ends its row in the apply's check, and adds a row the store holds.
     val tag = "en) (0 <$subject> <$name> <${pod.uri}/held>"
     val title = values.createStatement(subject, name, values.createLiteral("Summer party", tag), context)
 
     assertFailsWith<IllegalArgumentException> {
-      store.commit(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
+      store.applyNext(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
     }
     assertEquals(setOf(held), store.resource(subject, scope).toSet())
   }
@@ -154,12 +119,12 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     repository.connection.use { it.add(legacy) }
 
     assertEquals(setOf(legacy), store.resource(subject, scope).toSet())
-    assertEquals(setOf(legacy), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
+    assertEquals(setOf(legacy), store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
     assertTrue(store.resource(subject, scope).isEmpty())
   }
 
   @Test
-  fun `a store reads and commits through a wrapper that reads within other contexts`() {
+  fun `a store reads and writes through a wrapper that reads within other contexts`() {
     val pod = mintPod()
     // RDF4J's wrapper makes its read contexts the default graph of a query it prepares.
     val store = storeOf(pod) { ContextAwareConnection(repository, it).apply { setReadContexts(iri("urn:store:metadata")) } }
@@ -167,13 +132,13 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     val scope = GraphScope.Contexts(listOf(context))
     val subject = iri("${pod.uri}/event")
     val title = values.createStatement(subject, name, literal("Summer party"), context)
-    store.commit(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
+    store.applyNext(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
 
     assertEquals(setOf(title), store.resource(subject, scope).toSet())
     assertTrue(store.exists(subject, types = null, scope))
-    assertEquals(setOf(title), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(title))).removed.toSet())
-    store.commit(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
-    assertEquals(setOf(title), store.commit(GraphChange.DropContext(context)).removed.toSet())
+    assertEquals(setOf(title), store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = listOf(title))).removed.toSet())
+    store.applyNext(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
+    assertEquals(setOf(title), store.applyNext(GraphChange.DropContext(context)).removed.toSet())
     assertTrue(storeOf(pod).resource(subject, scope).isEmpty())
   }
 
@@ -184,7 +149,7 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     val subject = iri("${pod.uri}/event")
     val title = values.createStatement(subject, name, literal("Summer party"), context)
     val type = values.createStatement(subject, RDF.TYPE, iri("https://schema.org/Event"), context)
-    storeOf(pod).commit(GraphChange.Delta(context, added = listOf(title, type), removed = emptyList()))
+    storeOf(pod).applyNext(GraphChange.Delta(context, added = listOf(title, type), removed = emptyList()))
     @Suppress("DEPRECATION")
     val adapter = PodConnectionsGraphStores(
       object : PodConnections {
@@ -206,26 +171,19 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
 
   private fun mainContext(pod: PodRef): IRI = iri("${pod.uri}/${SempodsUriBuilder.CONTEXT_PATH_PREFIX}main")
 
+  /** The form TDB2 holds [literal] in: a value it stores inline comes back in Jena's canonical form. */
+  override fun heldForm(literal: Literal): Literal {
+    if (literal.language.isPresent) return literal
+    val node = NodeFactory.createLiteralDT(literal.label, TypeMapper.getInstance().getSafeTypeByName(literal.datatype.stringValue()))
+    val held = NodeIdInline.inline(node)?.let(NodeIdInline::extract) ?: return literal
+    return values.createLiteral(held.literalLexicalForm, values.createIRI(held.literalDatatypeURI))
+  }
+
   /**
    * [conn] behind a wrapper that names it as its delegate, counting in [asked] each call that RDF4J's
    * SPARQL client sends to the store. A query goes when it is evaluated, which the graph store does
    * once per query it prepares.
    */
-  @Test
-  fun `a commit that adds two spellings of one value names both, and the store holds one`() {
-    val pod = mintPod()
-    val store = storeOf(pod)
-    val context = mainContext(pod)
-    val subject = iri("${pod.uri}/event")
-    fun count(lexical: String) = values.createStatement(subject, name, values.createLiteral(lexical, XSD.INTEGER), context)
-
-    val receipt = store.commit(GraphChange.Delta(context, added = listOf(count("1"), count("01")), removed = emptyList()))
-
-    // The count CommitReceipt allows a store that matches literals by value.
-    assertEquals(setOf(count("1"), count("01")), receipt.added.toSet())
-    assertEquals(listOf(values.createLiteral("1", XSD.INTEGER)), store.resource(subject, GraphScope.Contexts(listOf(context))).map { it.`object` })
-  }
-
   @Test
   fun `exists asks the store for one statement of the subject, or of one of its types`() {
     val pod = mintPod()
@@ -234,7 +192,7 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     val types = (0 until 50).map { values.createStatement(subject, RDF.TYPE, iri("https://schema.org/T$it"), context) } +
       values.createStatement(subject, RDF.TYPE, iri("https://schema.org/Event"), context)
     val names = (0 until 50).map { values.createStatement(subject, name, literal("name $it"), context) }
-    storeOf(pod).commit(GraphChange.Delta(context, added = types + names, removed = emptyList()))
+    storeOf(pod).applyNext(GraphChange.Delta(context, added = types + names, removed = emptyList()))
     val queries = mutableListOf<String>()
     val store = storeOf(pod) { conn ->
       Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RepositoryConnection::class.java, DelegatingRepositoryConnection::class.java)) { _, method, args ->

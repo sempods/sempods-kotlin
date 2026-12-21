@@ -1,0 +1,143 @@
+package org.sempods.pods
+
+import com.google.inject.Inject
+import io.github.oshai.kotlinlogging.KotlinLogging
+import org.sempods.SempodsFacade
+import org.sempods.pods.journal.JournalWriter
+import org.sempods.pods.journal.KeptStore
+import org.sempods.pods.journal.PodJournal
+import org.sempods.pods.journal.RecoveryFinding
+import org.sempods.pods.journal.replay
+import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
+import org.sempods.pods.store.spi.CommitReceipt
+import org.sempods.pods.store.spi.GraphChange
+import org.sempods.pods.store.spi.PodGraphStore
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.spec.PodRef
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The pod layer's way to a pod's store ([PodGraphStores.forPod]): brought to the head of the pod's
+ * journal before it is read or written, and written through the journal ([JournalWriter]).
+ *
+ * The in-memory store comes to the head as it loads ([PodRepositoryCache]). A store that keeps its
+ * statements ([KeptStore]) comes to the head once per process, on the pod's first request, in the
+ * pod's write block: it applies the records after the sequence it applied, up to the head
+ * (`write-through.md` §"A kept store"). What that finds wrong is logged at ERROR. A finding of a kind
+ * that refuses writes stops the pod's writes until a later process finds none, and the store serves
+ * the state it reached.
+ *
+ * A store over a whole connection other than the in-memory one keeps no sequence, so the journal
+ * cannot write it: the 0.3 adapter's, which serves reads (`PodConnectionsGraphStores`). It is read as
+ * it is, and a change to it that changes something fails.
+ */
+internal class JournaledStores @Inject constructor(
+  private val stores: PodGraphStores,
+  private val sempodsFacade: SempodsFacade,
+  private val journal: PodJournal,
+  private val writer: JournalWriter,
+  private val writeBlocks: PodWriteBlocks,
+) {
+
+  /** What this process knows of each pod's kept store. */
+  private val kept = ConcurrentHashMap<PodId, KeptStore.State>()
+
+  /** [pod]'s store at the head of its journal, or `null` where this deployment holds none. */
+  fun forPod(pod: PodRef): PodGraphStore? {
+    val store = stores.forPod(pod) ?: return null
+    kept(pod, store)
+    return store
+  }
+
+  /**
+   * Decides [change] in [pod]'s journal and has the pod's store apply it ([JournalWriter.commit]),
+   * in the pod's write block. Answers what it changed, or `null` where this deployment holds no
+   * store for the pod or no pod has its name.
+   */
+  fun commit(pod: PodRef, change: GraphChange): CommitReceipt? = writeBlocks.run(pod.name) {
+    when (val store = stores.forPod(pod)) {
+      null -> null
+      is InMemoryPodRepository -> store.write(change)
+      else -> if (store.keepsNoSequence()) {
+        store.net(change).also { check(!it.changed) { "the store of pod ${pod.name} keeps no sequence, and takes no write" } }
+      } else {
+        kept(pod, store)?.let { writer.commit(it, change) }
+      }
+    }
+  }
+
+  /**
+   * Drops [pod]'s store ([PodGraphStores.drop]) and what this process knows of it. Part of deleting
+   * the pod stored under [podId].
+   */
+  fun drop(pod: PodRef, podId: PodId) {
+    try {
+      stores.drop(pod)
+    } finally {
+      kept.remove(podId)
+    }
+  }
+
+  /**
+   * [store] as the journal writes it, brought to the head; `null` for the in-memory store, a store
+   * that keeps no sequence, and a pod that is gone.
+   */
+  private fun kept(pod: PodRef, store: PodGraphStore): KeptStore? {
+    if (store is InMemoryPodRepository || store.keepsNoSequence()) return null
+    val podId = sempodsFacade.getPodId(pod.name)?.toPodId() ?: return null
+    val state = kept.computeIfAbsent(podId) { KeptStore.State() }
+    val journaled = KeptStore(podId, store, state)
+    if (!state.atHead) {
+      writeBlocks.run(pod.name) {
+        if (!state.atHead) bringToHead(pod, journaled, state)
+      }
+    }
+    return journaled
+  }
+
+  /**
+   * Applies the records after the sequence [store] applied up to the head, and checks the state it
+   * reached against the head's hash. A head that is missing while the store applied records or the
+   * journal holds some, or a store ahead of the head, is [RecoveryFinding.Kind.INCONSISTENT_HEAD].
+   */
+  private fun bringToHead(pod: PodRef, store: KeptStore, state: KeptStore.State) {
+    val podId = store.podId
+    val head = journal.head(podId)
+    val from = store.sequence
+    val inconsistent = when {
+      head == null && from >= 0 -> "the store applied record $from, and the journal has no head"
+      head == null && journal.hasRecordsAfterStart(podId) -> "the head is missing from an existing journal"
+      head != null && from > head.sequence -> "the store applied record $from, ahead of the head at ${head.sequence}"
+      else -> null
+    }
+    val findings = when {
+      inconsistent != null -> listOf(RecoveryFinding(RecoveryFinding.Kind.INCONSISTENT_HEAD, podId, from, inconsistent))
+      head == null -> emptyList()
+      else -> {
+        val replay = journal.replay(podId, head, from, apply = store::applyRecord, state = store::state)
+        if (!replay.refusesWrites) deleteBelow(podId, store.sequence)
+        replay.findings
+      }
+    }
+    findings.forEach { logger.error { "Pod ${pod.name}: $it" } }
+    state.findings = findings
+    state.atHead = true
+  }
+
+  /** Deletes the records below [sequence], which the store holds; a failure leaves them to a later write. */
+  private fun deleteBelow(podId: PodId, sequence: Long) {
+    if (sequence <= 0) return
+    try {
+      journal.deleteBelow(podId, sequence)
+    } catch (e: Exception) {
+      logger.warn(e) { "The records of $podId below $sequence stay until a later write deletes them" }
+    }
+  }
+
+  private fun PodGraphStore.keepsNoSequence(): Boolean = this is ConnectionGraphStore && overWholeConnection
+
+  private companion object {
+    val logger = KotlinLogging.logger {}
+  }
+}

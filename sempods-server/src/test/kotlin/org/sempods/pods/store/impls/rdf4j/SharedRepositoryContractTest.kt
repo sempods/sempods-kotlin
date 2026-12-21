@@ -1,6 +1,7 @@
 package org.sempods.pods.store.impls.rdf4j
 
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
 import org.eclipse.rdf4j.repository.Repository
@@ -17,8 +18,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The graph store contract against [ConnectionGraphStore] over one [repository] that holds every
- * pod, each context a graph under `{pod}/_system/contexts/`. Statements of no pod sit beside them,
- * in the default graph and in a graph of their own, as on a store that tenants share.
+ * pod, each context a graph under `{pod}/_system/contexts/` and its sequence in
+ * [ConnectionGraphStore.journalGraph]. Statements of no pod sit beside them, in the default graph
+ * and in a graph of their own, as on a store that tenants share.
  */
 abstract class SharedRepositoryContractTest(protected val repository: Repository) : PodGraphStoresContractTest() {
 
@@ -41,8 +43,9 @@ abstract class SharedRepositoryContractTest(protected val repository: Repository
 
     override fun drop(pod: PodRef) {
       repository.connection.use { conn ->
+        val journal = ConnectionGraphStore.journalGraph(pod)
         val graphs = conn.contextIDs.use { ids ->
-          ids.filterIsInstance<IRI>().filter { ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
+          ids.filterIsInstance<IRI>().filter { it == journal || ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
         }
         // `clear()` without a context clears every graph of the store.
         if (graphs.isNotEmpty()) conn.clear(*graphs.toTypedArray())
@@ -55,7 +58,12 @@ abstract class SharedRepositoryContractTest(protected val repository: Repository
   protected fun storeOf(pod: PodRef, wrap: (RepositoryConnection) -> RepositoryConnection = { it }): PodGraphStore =
     object : ConnectionGraphStore(pod) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use { block(wrap(it)) }
+
+      override fun stored(literal: Literal): Literal = heldForm(literal)
     }
+
+  /** The form [repository] holds [literal] in ([ConnectionGraphStore.stored]). */
+  protected open fun heldForm(literal: Literal): Literal = literal
 
   override fun mintPod(): PodRef {
     val name = "kit-${UUID.randomUUID()}"

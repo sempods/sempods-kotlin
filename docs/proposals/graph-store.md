@@ -1,11 +1,14 @@
 # Graph store seam
 
-> **Disposition: proposed — the seam and the write block are implemented, and the in-memory
-> backend's commits are decided in the journal and recovered from the restart base, with split
-> records and records deleted behind the base; other consumers and the other backends are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
+> **Disposition: proposed — the seam and the write block are implemented, and every write is
+> decided in the pod layer's journal: the in-memory backend recovers from the restart base, a store
+> that keeps its statements applies each record with its marker and replays from it; split records
+> and records deleted behind the store are implemented, other consumers and the NativeStore backend
+> are not.** [Issue #531](https://github.com/sempods/sempods-kotlin/issues/531)
 > owns the decisions, the iterations and the adoption links; [#532](https://github.com/sempods/sempods-kotlin/issues/532)
 > adopted the reads, [#540](https://github.com/sempods/sempods-kotlin/issues/540) the writes,
-> [#143](https://github.com/sempods/sempods-kotlin/issues/143) the journal. Current behaviour is in
+> [#143](https://github.com/sempods/sempods-kotlin/issues/143) the journal, and
+> [#535](https://github.com/sempods/sempods-kotlin/issues/535) moves it to the pod layer. Current behaviour is in
 > [`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md) and the
 > [seam table](../concepts/modularity.md#seams-that-exist).
 

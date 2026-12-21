@@ -20,12 +20,14 @@ import org.sempods.commons.json.JsonMappers
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.commons.tests.TestUtil
+import org.sempods.pods.JournaledStores
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.store.spi.SparqlRead
 import org.sempods.query.SparqlExecutionBoundException
 import org.sempods.spec.PodRef
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -46,6 +48,9 @@ class SparqlExecutionBoundHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var http: TestHttpClient
+
+  @Inject
+  private lateinit var journaledStores: JournaledStores
 
   @Test
   fun `a SELECT that reaches the bound before its first row answers 500 and names the bound`() = withSetup {
@@ -115,7 +120,8 @@ class SparqlExecutionBoundHttpTest : SempodsIntegrationTest() {
 
   /**
    * A pod with a public statement, whose store from now on answers [afterRows] rows or statements to
-   * every SPARQL read and then fails as a store does when the bound is reached.
+   * every SPARQL read and then fails as a store does when the bound is reached. The bound holds once
+   * the pod layer has brought the store to the head of the pod's journal, which reads the store whole.
    */
   private fun SempodsTestSetup.podWithBound(afterRows: Int): String {
     val pod = sempodsTestFactory.newPod()
@@ -126,22 +132,31 @@ class SparqlExecutionBoundHttpTest : SempodsIntegrationTest() {
       name = "Bound - ${TestUtil.randomId()}",
     )
     val real = graphStores.real
+    val bound = AtomicBoolean(false)
     graphStores.answerWith(object : PodGraphStores {
-      override fun forPod(pod: PodRef): PodGraphStore = object : PodGraphStore by checkNotNull(real.forPod(pod)) {
-        override fun <T> select(query: SparqlRead, scope: GraphScope, result: (TupleQueryResult) -> T): T =
-          IteratingTupleQueryResult(listOf("s"), rowsThenBound(afterRows) { i -> QueryBindingSet().apply { addBinding("s", row(i)) } })
-            .use(result)
+      override fun forPod(pod: PodRef): PodGraphStore = checkNotNull(real.forPod(pod)).let { store ->
+        object : PodGraphStore by store {
+          override fun <T> select(query: SparqlRead, scope: GraphScope, result: (TupleQueryResult) -> T): T =
+            if (!bound.get()) {
+              store.select(query, scope, result)
+            } else {
+              IteratingTupleQueryResult(listOf("s"), rowsThenBound(afterRows) { i -> QueryBindingSet().apply { addBinding("s", row(i)) } })
+                .use(result)
+            }
 
-        override fun <T> construct(query: SparqlRead, scope: GraphScope, result: (GraphQueryResult) -> T): T =
-          IteratingGraphQueryResult(emptyMap(), rowsThenBound(afterRows) { i -> Values.getValueFactory().createStatement(row(i), NAME, Values.literal("row $i")) })
-            .use(result)
+          override fun <T> construct(query: SparqlRead, scope: GraphScope, result: (GraphQueryResult) -> T): T =
+            IteratingGraphQueryResult(emptyMap(), rowsThenBound(afterRows) { i -> Values.getValueFactory().createStatement(row(i), NAME, Values.literal("row $i")) })
+              .use(result)
 
-        override fun ask(query: SparqlRead, scope: GraphScope): Boolean = throw boundReached()
+          override fun ask(query: SparqlRead, scope: GraphScope): Boolean = throw boundReached()
+        }
       }
 
       override fun create(pod: PodRef) = real.create(pod)
       override fun drop(pod: PodRef) = real.drop(pod)
     })
+    journaledStores.forPod(sempodsTestFactory.ref(pod))
+    bound.set(true)
     return pod.name
   }
 

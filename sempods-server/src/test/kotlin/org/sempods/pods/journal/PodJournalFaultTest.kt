@@ -119,7 +119,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   private fun add(store: InMemoryPodRepository, statements: List<Statement>) =
-    store.commit(GraphChange.Delta(statements.first().context as IRI, added = statements, removed = emptyList()))
+    store.write(GraphChange.Delta(statements.first().context as IRI, added = statements, removed = emptyList()))
 
   private fun recordsOf(pod: PodDbo): List<ChangeRecord> = journal.records(pod.pid, after = 0, upTo = Long.MAX_VALUE).complete
 
@@ -141,7 +141,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     noFaults()
 
     val restarted = start().store(pod)
-    assertEquals(2, restarted.applied)
+    assertEquals(2, restarted.sequence)
     assertTrue(restarted.statementsNow().containsAll(named(pod, "b", "B")), "the decided write is there after the restart")
     assertEquals(2L, journal.head(pod.pid)?.sequence, "one record per write")
     assertEquals(listOf(2L), recordsOf(pod).map { it.sequence }, "record 1 is below the checkpoint and gone")
@@ -179,11 +179,11 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val before = store.statementsNow()
     val rowsBefore = rows.fetchAllByPod(pod.id!!).map { it.nquads }
 
-    store.apply(record)
+    store.applyRecord(record)
     base.apply(record)
 
     assertEquals(before, store.statementsNow())
-    assertEquals(1, store.applied)
+    assertEquals(1, store.sequence)
     assertEquals(rowsBefore, rows.fetchAllByPod(pod.id!!).map { it.nquads })
   }
 
@@ -237,7 +237,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val store = start().store(pod)
     add(store, named(pod, "a", "A"))
 
-    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+    assertTrue(store.write(GraphChange.DropContext(context(pod))).changed)
     // The crash: `ContextRemoval` would delete the registry row next (#541).
 
     val restarted = start().store(pod)
@@ -251,7 +251,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val pod = newPod()
     val store = start().store(pod)
 
-    assertFalse(store.commit(GraphChange.DropContext(context(pod))).changed)
+    assertFalse(store.write(GraphChange.DropContext(context(pod))).changed)
 
     val record = recordsOf(pod).single()
     assertTrue(record.change is ChangeRecord.Change.ContextRemoved)
@@ -308,7 +308,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
 
     val restarted = start().store(pod)
     assertEquals(emptyList(), restarted.recoveryFindings)
-    assertEquals(2, restarted.applied)
+    assertEquals(2, restarted.sequence)
     assertTrue(restarted.statementsNow().containsAll(named(pod, "a", "A") + named(pod, "b", "B")))
   }
 
@@ -324,7 +324,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
 
     val restarted = start().store(pod)
 
-    assertEquals(3, restarted.applied, "the store replays every record")
+    assertEquals(3, restarted.sequence, "the store replays every record")
     assertEquals(1L, base.checkpoint(pod.pid), "the checkpoint stays below the record the base missed")
     noFaults()
     add(restarted, named(pod, "d", "D"))
@@ -364,10 +364,10 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     faults.afterStage = { throw IllegalStateException("the database is unreachable") }
     val removeA = GraphChange.Delta(context(pod), added = emptyList(), removed = named(pod, "a", "A"))
 
-    assertFailsWith<IllegalStateException> { held.commit(removeA) }
+    assertFailsWith<IllegalStateException> { held.write(removeA) }
     noFaults()
 
-    assertEquals(2, held.commit(removeA).removed.size, "the retry on the held store removes A")
+    assertEquals(2, held.write(removeA).removed.size, "the retry on the held store removes A")
     assertEquals(emptyList(), cache.store(pod).statementsNow().toList())
 
     faults.beforeApply = { throw IllegalStateException("the apply fails") }
@@ -623,7 +623,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertTrue(partsOf(pod, 1) > 1, "the data record has several parts")
     assertEquals(before, splitJournal.records(pod.pid, after = 0, upTo = 1).complete.single().added, "the parts make up the record")
 
-    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+    assertTrue(store.write(GraphChange.DropContext(context(pod))).changed)
 
     assertTrue(partsOf(pod, 2) > 1, "the removal has several parts")
     assertEquals(0L, partsOf(pod, 1), "every part of record 1, below the checkpoint, is gone")
@@ -643,7 +643,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     add(store, statements)
     val before = store.statementsNow()
 
-    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+    assertTrue(store.write(GraphChange.DropContext(context(pod))).changed)
 
     val parts = db.getCollection(SempodsCollections.JOURNAL)
       .find(Filters.and(Filters.eq("podId", pod.id), Filters.eq("sequence", 2L)))
@@ -676,7 +676,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val finding = restarted.recoveryFindings.single()
     assertEquals(RecoveryFinding.Kind.INCOMPLETE_RECORD, finding.kind)
     assertEquals(1L, finding.sequence)
-    assertEquals(0L, restarted.applied, "the replay does not apply the record")
+    assertEquals(0L, restarted.sequence, "the replay does not apply the record")
     assertEquals(0L, splitBase.checkpoint(pod.pid), "the restart base does not pass it either")
     assertFailsWith<IllegalStateException> { add(restarted, named(pod, "a", "A")) }
   }
@@ -819,7 +819,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     noFaults()
     assertEquals(1L, base.checkpoint(pod.pid))
 
-    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+    assertTrue(store.write(GraphChange.DropContext(context(pod))).changed)
 
     assertEquals(3L, base.checkpoint(pod.pid), "the base applied the lagging record and the one the writer holds")
     assertEquals(emptyList(), rows.fetchAllByPod(pod.id!!), "the removal reached the rows")
@@ -845,7 +845,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     }
     faults.beforeCheckpoint = { applied = it }
 
-    assertTrue(store.commit(GraphChange.DropContext(context(pod))).changed)
+    assertTrue(store.write(GraphChange.DropContext(context(pod))).changed)
 
     val record = assertNotNull(applied)
     assertEquals(context(pod), (record.change as ChangeRecord.Change.ContextRemoved).context)

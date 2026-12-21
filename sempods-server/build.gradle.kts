@@ -137,9 +137,10 @@ dependencies {
   testImplementation(libs.rdf4jCommonIterator)
   testImplementation(libs.rdf4jCommonOrder)
   // The graph store contract over a SPARQL 1.1 Protocol store: RDF4J's client against Fuseki and
-  // TDB2, both in the test JVM.
+  // TDB2, both in the test JVM, and the form in which TDB2 holds a literal.
   testImplementation(libs.rdf4jRepoSparql)
   testImplementation(libs.jenaArq)
+  testImplementation(libs.jenaCore)
   testImplementation(libs.jenaFusekiMain)
   testImplementation(libs.jenaTdb2)
   // RDF4J's RDFS inferencer, for the graph store over a Sail that infers statements.

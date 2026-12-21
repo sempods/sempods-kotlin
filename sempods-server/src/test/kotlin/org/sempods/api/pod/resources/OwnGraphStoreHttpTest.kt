@@ -13,12 +13,13 @@ import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.SempodsTestSetup
+import org.sempods.SempodsUriBuilder
 import org.sempods.client.SempodsContextSelection
 import org.sempods.client.SempodsReadOptions
 import org.sempods.client.SempodsWriteOptions
-import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.mongo.persist.PodDbo
+import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.store.PodGraphStoresTestImpl
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
@@ -41,7 +42,7 @@ class OwnGraphStoreHttpTest : SempodsIntegrationTest() {
   private lateinit var podContextsDao: PodContextsDao
 
   @Inject
-  private lateinit var podRepositoryCache: PodRepositoryCache
+  private lateinit var rdfResourceBackupDao: RdfResourceBackupDao
 
   private val own = SailRepository(MemoryStore()).apply { init() }
 
@@ -73,8 +74,8 @@ class OwnGraphStoreHttpTest : SempodsIntegrationTest() {
 
     own.connection.use { assertTrue(it.hasStatement(Values.iri(subject), name, Values.literal("Second"), false)) }
     assertTrue(
-      podRepositoryCache.get(pod.name)!!.resource(Values.iri(subject), GraphScope.AllContexts).isEmpty(),
-      "the deployment's own store took the writes",
+      rdfResourceBackupDao.fetchAllByPod(checkNotNull(pod.id)).isEmpty(),
+      "the deployment's own store took the writes, and the in-memory store's restart base none",
     )
   }
 
@@ -82,8 +83,10 @@ class OwnGraphStoreHttpTest : SempodsIntegrationTest() {
   fun `a read asks the store for the contexts it may see, and a read that may see none does not ask`() = withSetup {
     val scopes = CopyOnWriteArrayList<GraphScope>()
     graphStores.answerWith(object : PodGraphStores {
-      override fun forPod(pod: PodRef): PodGraphStore = object : PodGraphStore by ownStore {
-        override fun resource(subject: IRI, scope: GraphScope): Model = ownStore.resource(subject, scope).also { scopes += scope }
+      override fun forPod(pod: PodRef): PodGraphStore = PodGraphStoresTestImpl.storeOver(pod, own).let { store ->
+        object : PodGraphStore by store {
+          override fun resource(subject: IRI, scope: GraphScope): Model = store.resource(subject, scope).also { scopes += scope }
+        }
       }
       override fun create(pod: PodRef) = Unit
       override fun drop(pod: PodRef) = Unit
@@ -105,11 +108,8 @@ class OwnGraphStoreHttpTest : SempodsIntegrationTest() {
     assertTrue(scopes.isEmpty(), "the store was asked for ${scopes.toList()}")
   }
 
-  /** A store over [own], which holds one pod at a time here. */
-  private val ownStore: PodGraphStore = PodGraphStoresTestImpl.storeOver(own)
-
   private fun writableContext(pod: PodDbo): Pair<URI, String> {
-    val context = URI("${SempodsModule.config.apiBaseUrl}${pod.name}/notes")
+    val context = URI("${SempodsModule.config.apiBaseUrl}${pod.name}/${SempodsUriBuilder.CONTEXT_PATH_PREFIX}notes")
     podContextsDao.create(
       podId = checkNotNull(pod.id),
       contextUri = context.toString(),

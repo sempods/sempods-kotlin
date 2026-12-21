@@ -5,12 +5,11 @@ import org.sempods.SempodsFacade
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
-import org.sempods.pods.journal.ChangeRecord
 import org.sempods.pods.journal.JournalWriter
 import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.journal.RecoveryFinding
 import org.sempods.pods.journal.RestartBase
-import org.sempods.pods.journal.StateHash
+import org.sempods.pods.journal.replay
 import org.sempods.pods.journal.readStoredNQuads
 import org.sempods.pods.store.spi.PodGraphStore
 import org.bson.types.ObjectId
@@ -184,73 +183,24 @@ class PodRepositoryCache @Inject internal constructor(
           "$missing resource row(s) are missing against the recorded count; what is missing did not go through a delete",
         )
       }
-      val started = podJournal.start(
-        pid, StateHash.of(store.statementsNow()), journalWriter.writer, journalWriter.newWriteId(), missing,
-      )
+      val started = podJournal.start(pid, store.state(), journalWriter.writer, journalWriter.newWriteId(), missing)
       podJournal.moveCheckpoint(pid, RestartBase.CONSUMER, 0)
       started
     }
 
     store.loadedAt(checkpoint ?: 0)
-    val read = podJournal.records(pid, after = store.applied, upTo = head.sequence)
-    val replayed = mutableListOf<ChangeRecord>()
-    for (record in read.complete) {
-      if (record.sequence != store.applied + 1) {
-        findings += RecoveryFinding(
-          RecoveryFinding.Kind.GAP, pid, store.applied + 1,
-          "records ${store.applied + 1} to ${record.sequence - 1} are missing below the head at ${head.sequence}",
-        )
-        break
-      }
-      store.apply(record, live = false)
-      replayed += record
-    }
-    // A record with a part missing ends the replay where the records before it are all there.
-    read.incomplete?.takeIf { it.sequence == store.applied + 1 }?.let {
-      findings += RecoveryFinding(
-        RecoveryFinding.Kind.INCOMPLETE_RECORD, pid, it.sequence,
-        "record ${it.sequence} below the head at ${head.sequence} is not replayed: ${it.detail}",
-      )
-    }
-    if (store.applied < head.sequence && findings.none { it.kind == RecoveryFinding.Kind.GAP || it.kind == RecoveryFinding.Kind.INCOMPLETE_RECORD }) {
-      findings += RecoveryFinding(
-        RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
-        "the journal ends at ${store.applied} below the head at ${head.sequence}",
-      )
-    }
-    // With the checkpoint at the head there is nothing to replay, and the record the head names
-    // must still be there: a consumer behind it needs it.
-    if (store.applied == head.sequence) {
-      val atHead = podJournal.records(pid, after = head.sequence - 1, upTo = head.sequence)
-      atHead.incomplete?.let {
-        findings += RecoveryFinding(
-          RecoveryFinding.Kind.INCOMPLETE_RECORD, pid, head.sequence,
-          "the record at the head, ${head.sequence}, is incomplete: ${it.detail}",
-        )
-      } ?: run {
-        if (atHead.complete.isEmpty()) {
-          findings += RecoveryFinding(
-            RecoveryFinding.Kind.LOST_TAIL, pid, head.sequence,
-            "the record at the head, ${head.sequence}, is missing",
-          )
-        }
-      }
-    }
-    if (store.applied == head.sequence) {
-      val reached = StateHash.of(store.statementsNow())
-      if (reached != head.state) {
-        findings += RecoveryFinding(
-          RecoveryFinding.Kind.STATE_MISMATCH, pid, head.sequence,
-          "the state reached hashes to $reached where the head says ${head.state}: rows are lost or changed",
-        )
-      }
-    }
+    val replay = podJournal.replay(
+      pid, head, from = store.sequence,
+      apply = { store.applyRecord(it, live = false) },
+      state = store::state,
+    )
+    findings += replay.findings
     findings.forEach { logger.error { "Pod $pod: $it" } }
     store.recoveryFindings = findings
     // The base deletes the records it passes, so it follows only a load the head's checks accept:
     // after a finding the records are the only copy of what the rows lack.
     if (findings.none { it.kind.refusesWrites }) {
-      for (record in replayed) {
+      for (record in replay.replayed) {
         try {
           restartBase.apply(record)
         } catch (e: Exception) {

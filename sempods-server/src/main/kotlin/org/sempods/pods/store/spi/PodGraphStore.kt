@@ -20,10 +20,11 @@ import org.eclipse.rdf4j.query.TupleQueryResult
  * The SPARQL reads hand their result to a block and close it when the block returns; the block must
  * not keep it.
  *
- * Writes are [commit]s, and the pod layer runs one at a time per pod: it reads, decides and stages
- * a [GraphChange] in its write block, which no other write to the pod enters (`write-through.md`
- * §"The write block"). The store keeps its state between the block's read and its commit only in
- * that sense; it holds no transaction across them.
+ * The pod's journal decides every write, and the store applies the decided records in their order
+ * (`write-through.md` §"The commit"): the pod layer reads, decides and stages a [GraphChange] in its
+ * write block, which no other write to the pod enters, asks the store what it changes ([net]),
+ * decides it as record *n*, and has the store [apply] it. The store keeps its state between the
+ * block's read and its apply only in that sense; it holds no transaction across them.
  */
 interface PodGraphStore {
 
@@ -52,14 +53,33 @@ interface PodGraphStore {
   fun <T> construct(query: SparqlRead, scope: GraphScope, result: (GraphQueryResult) -> T): T
 
   /**
-   * Applies [change] and answers what it changed. A reader sees the state before the commit or the
-   * state after it, never one in between
-   * ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)), and every read that starts
-   * after the commit returns sees its change.
-   *
-   * A store that finds a statement of a [GraphChange.Delta] already there or already gone answers
-   * with what it actually changed: the receipt is net against the store, whatever the delta said.
-   * A store that matches literals by value counts only as far as [CommitReceipt] says.
+   * The sequence of the last record of the pod's journal this store applied, or `null` where it
+   * applied none: a new store, or one whose statements no journal wrote. The store keeps it with its
+   * statements: once [apply] returns, the change and this sequence survive a crash of the machine
+   * together, so the journal may delete the records up to it.
    */
-  fun commit(change: GraphChange): CommitReceipt
+  fun applied(): Long?
+
+  /**
+   * What [change] would change in this store now, without changing it: the statements of a
+   * [GraphChange.Delta]'s `added` it does not hold and those of its `removed` it holds, or every
+   * statement of a [GraphChange.DropContext]'s context, each in the form the store holds it
+   * ([CommitReceipt]). Net against the store, as [apply] counts.
+   */
+  fun net(change: GraphChange): CommitReceipt
+
+  /**
+   * Applies record [sequence] of the pod's journal, [change] or none for a record that changes no
+   * statement, and moves [applied] to it, both in one atomic step (invariants R3 and R4): a reader
+   * sees the state before or after it, never one in between
+   * ([RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789#section-2)), and every read that starts
+   * after it returns sees its change.
+   *
+   * The store applies a record only on top of the one before it, record 0 on a store that applied
+   * none. A record at or below [applied] is a late apply: it changes nothing and answers `null`. A
+   * record further on fails, since the ones between are missing.
+   *
+   * Answers what it changed, as [net] counts.
+   */
+  fun apply(sequence: Long, change: GraphChange?): CommitReceipt?
 }

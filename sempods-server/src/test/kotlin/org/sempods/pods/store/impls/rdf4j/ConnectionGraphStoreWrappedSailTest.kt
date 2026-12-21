@@ -16,10 +16,13 @@ import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsUriBuilder
+import org.sempods.pods.applyNext
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
+import org.sempods.pods.store.spi.SparqlRead
 import org.sempods.spec.PodRef
 import java.net.URI
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -55,7 +58,7 @@ class ConnectionGraphStoreWrappedSailTest {
 
     val held = store.resource(subject, scope)
     assertEquals(listOf<Value>(node), held.map { it.`object` })
-    val receipt = store.commit(GraphChange.Delta(context, added = emptyList(), removed = held))
+    val receipt = store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = held))
 
     assertEquals(1, receipt.removed.size)
     assertTrue(store.resource(subject, scope).isEmpty())
@@ -69,12 +72,38 @@ class ConnectionGraphStoreWrappedSailTest {
     val subClass = values.createStatement(place, RDFS.SUBCLASSOF, thing, context)
     val aPlace = values.createStatement(subject, RDF.TYPE, place, context)
     // The inferencer adds `subject a schema:Thing` to the context.
-    store.commit(GraphChange.Delta(context, added = listOf(subClass, aPlace), removed = emptyList()))
+    store.applyNext(GraphChange.Delta(context, added = listOf(subClass, aPlace), removed = emptyList()))
 
     assertEquals(setOf(aPlace), store.resource(subject, scope).toSet())
     val aThing = values.createStatement(subject, RDF.TYPE, thing, context)
-    assertEquals(setOf(aThing), store.commit(GraphChange.Delta(context, added = listOf(aThing), removed = emptyList())).added.toSet())
-    assertEquals(setOf(subClass, aPlace, aThing), store.commit(GraphChange.DropContext(context)).removed.toSet())
+    assertEquals(setOf(aThing), store.applyNext(GraphChange.Delta(context, added = listOf(aThing), removed = emptyList())).added.toSet())
+    assertEquals(setOf(subClass, aPlace, aThing), store.applyNext(GraphChange.DropContext(context)).removed.toSet())
+  }
+
+  @Test
+  fun `a SPARQL read answers the statements the store infers, unless it asks for the written ones alone`() {
+    val repository = repository(SchemaCachingRDFSInferencer(MemoryStore()))
+    val place = values.createIRI("https://schema.org/Place")
+    val thing = values.createIRI("https://schema.org/Thing")
+    storeOver(repository).applyNext(
+      GraphChange.Delta(
+        context,
+        added = listOf(values.createStatement(place, RDFS.SUBCLASSOF, thing, context), values.createStatement(subject, RDF.TYPE, place, context)),
+        removed = emptyList(),
+      ),
+    )
+    // SPARQL text goes to the Sail itself: the wrapper refuses it.
+    val reader = object : ConnectionGraphStore(pod) {
+      override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
+    }
+
+    fun types(includeInferred: Boolean): Set<Value> = reader.select(
+      SparqlRead("SELECT ?t WHERE { GRAPH ?g { ?s a ?t } }", Duration.ofSeconds(10), mapOf("s" to subject), includeInferred),
+      scope,
+    ) { rows -> rows.mapTo(HashSet()) { it.getValue("t") } }
+
+    assertTrue(thing in types(includeInferred = true), "the inferred type is read by default")
+    assertEquals(setOf<Value>(place), types(includeInferred = false))
   }
 
   @Test
@@ -86,7 +115,7 @@ class ConnectionGraphStoreWrappedSailTest {
     repository.connection.use { it.add(legacy) }
 
     assertEquals(setOf(legacy), store.resource(subject, scope).toSet())
-    assertEquals(setOf(legacy), store.commit(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
+    assertEquals(setOf(legacy), store.applyNext(GraphChange.Delta(context, added = emptyList(), removed = listOf(legacy))).removed.toSet())
     assertTrue(store.resource(subject, scope).isEmpty())
   }
 

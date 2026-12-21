@@ -6,6 +6,7 @@ import org.sempods.pods.oauth.DynamicClientRegistrationDao
 import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PodSignOutStore
+import org.sempods.pods.JournaledStores
 import org.sempods.pods.PodRepositoryCache
 import org.sempods.pods.PodWriteBlocks
 import org.sempods.pods.mongo.persist.PodDbo
@@ -42,10 +43,10 @@ class SempodsFacade @Inject internal constructor(
   private val dynamicClientRegistrationDao: DynamicClientRegistrationDao,
   private val podServiceClientStore: PodServiceClientStore,
   private val podServiceAuditLogDao: PodServiceAuditLogDao,
-  // Providers break the SempodsFacade ↔ PodRepositoryCache injection cycle (the cache depends on
-  // this facade, and the in-memory PodGraphStores on the cache).
+  // Providers break the injection cycles through this facade: the cache depends on it, the in-memory
+  // PodGraphStores on the cache, and JournaledStores on it as well.
   private val podRepositoryCacheProvider: Provider<PodRepositoryCache>,
-  private val podGraphStoresProvider: Provider<PodGraphStores>,
+  private val journaledStoresProvider: Provider<JournaledStores>,
   private val sempodsUriBuilder: SempodsUriBuilder,
   private val writeBlocks: PodWriteBlocks,
 ) {
@@ -141,7 +142,7 @@ class SempodsFacade @Inject internal constructor(
     dynamicClientRegistrationDao.deleteByPod(podId)
     podServiceClientStore.deleteByPod(pod)
     podServiceAuditLogDao.deleteByPod(podId)
-    row?.let { podGraphStoresProvider.get().drop(it.toRef(sempodsUriBuilder)) }
+    row?.let { journaledStoresProvider.get().drop(it.toRef(sempodsUriBuilder), pod) }
     backupDao.deleteByPod(podId)
     podJournal.deleteByPod(pod)
     podContextsDao.deleteByPod(podId)

@@ -6,8 +6,9 @@ This package contains the per-pod data abstraction and business logic orchestrat
 
 | Class | Role |
 |---|---|
-| `store.spi.PodGraphStores` | The graph store seam: a pod's `PodGraphStore` by `PodRef`, and the pod's store set up (`create`) and removed (`drop`). `PodFacade` reads and commits through it, `SparqlQueryService` reads through it. The KDoc in `store.spi` is the contract, `PodGraphStoresContractTest` (test fixtures) checks it, and the [seam table](../../../../../../../docs/concepts/modularity.md#seams-that-exist) says what binds it. |
-| `InMemoryPodRepository` | The in-memory backend's `PodGraphStore` of one pod. **Commits** are decided in the pod's journal (`journal.JournalWriter`), then applied to the MemoryStore — see `write-through.md`. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
+| `store.spi.PodGraphStores` | The graph store seam: a pod's `PodGraphStore` by `PodRef`, and the pod's store set up (`create`) and removed (`drop`). `PodFacade` reads and writes through `JournaledStores`, and `SparqlQueryService` reads through it. The KDoc in `store.spi` is the contract, `PodGraphStoresContractTest` (test fixtures) checks it, and the [seam table](../../../../../../../docs/concepts/modularity.md#seams-that-exist) says what binds it. |
+| `JournaledStores` | The pod layer's way to a pod's store: brings it to the head of the pod's journal before a read or a write, and has the journal decide each write (`journal.JournalWriter`) — see `write-through.md`. |
+| `InMemoryPodRepository` | The in-memory backend's `PodGraphStore` of one pod. **Writes** are decided in the pod's journal, then applied to the MemoryStore, and the restart base follows. **Reads** — resource reads and SPARQL — come from the MemoryStore. Domain listings (an event listing, say) are not here — they live in the consuming application as SPARQL-native queries. |
 | `PodRepositoryCache` | Singleton — the in-memory backend's stores: lazy init, caching, invalidation, drop. The lazy init loads a pod's volatile store from the restart base (`resources`), replays the journal up to the head, and checks the state against the head's hash. |
 | `media.PodMediaFacade` | The pod's **own** media: bytes in `PodMediaStore`, everything else in `persist.PodMediaDao`, and the rules connecting them — including `sweepUnreferenced` (the grace-period garbage collection) and `reconcile` (store↔registry drift, a report only). Bound only where a deployment configures a store; the DAO is bound always, so the lifecycle cascades in `ContextRemoval` and `SempodsFacade.deletePod` keep working without one. Concept doc: `docs/media.md`. |
 | `PodFacade` | Business logic orchestration — resource and slot manipulation, context lifecycle. Sits between endpoints/services and `PodGraphStores`; every write runs in the pod's write block (`PodWriteBlocks`, see `write-through.md` §"The write block"). |
@@ -23,12 +24,12 @@ Endpoint  (or, over HTTP, sempods-client)
     ├──▶ PodFacade  (business logic: resources, slots, context lifecycle; the write block)
     │        │
     │        ▼
-    │    PodGraphStores.forPod(pod) → PodGraphStore
+    │    JournaledStores → PodGraphStores.forPod(pod) → PodGraphStore, at the journal's head
     │        │                         (in memory: PodRepositoryCache.get → InMemoryPodRepository)
-    │        ├─ commit(GraphChange) → journal decides (MongoDB) → MemoryStore applies → restart base
-    │        └─ reads               → MemoryStore  (domain listings live in the consuming app as SPARQL)
+    │        ├─ commit(GraphChange) → journal decides (MongoDB) → the store applies → restart base (in memory)
+    │        └─ reads               → the store  (domain listings live in the consuming app as SPARQL)
     │
-    └──▶ SparqlQueryService  (SPARQL, find) → PodGraphStores.forPod(pod) → the same store
+    └──▶ SparqlQueryService  (SPARQL, find) → JournaledStores.forPod(pod) → the same store
 ```
 
 ## Method groups in PodFacade
