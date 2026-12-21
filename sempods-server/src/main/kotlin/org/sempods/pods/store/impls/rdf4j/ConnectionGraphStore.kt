@@ -98,9 +98,9 @@ abstract class ConnectionGraphStore private constructor(
    * [GraphScope.AllContexts] reads the whole connection, and a change may name any context. It keeps
    * no sequence in the connection, which a read of the whole connection would see: [applied] answers
    * `null` and [apply] fails unless a subclass keeps the sequence itself. For the server's in-memory
-   * store and the 0.3 adapter, whose tests and seeds still write contexts outside the namespace. It
-   * takes [WholeConnection] rather than nothing, so a Java subclass whose constructor calls no
-   * `super(…)` does not land here.
+   * store, whose tests and seeds still write contexts outside the namespace. It takes
+   * [WholeConnection] rather than nothing, so a Java subclass whose constructor calls no `super(…)`
+   * does not land here.
    */
   internal constructor(@Suppress("UNUSED_PARAMETER") whole: WholeConnection) : this(podBaseUrl = null)
 
@@ -150,9 +150,6 @@ abstract class ConnectionGraphStore private constructor(
 
   /** The graph that holds the sequence this store applied; `null` over a whole connection. */
   private val journal: IRI? = podBaseUrl?.let { values.createIRI("$it$JOURNAL_PATH") }
-
-  /** Whether this store reads a whole connection, and keeps no sequence there. */
-  internal val overWholeConnection: Boolean get() = podBaseUrl == null
 
   override fun applied(): Long? = journal?.let { graph -> withConnection { conn -> conn.sequenceIn(graph) } }
 

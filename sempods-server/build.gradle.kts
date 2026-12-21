@@ -59,8 +59,9 @@ dependencies {
   implementation(libs.bundles.logging)
 
   // RDF4J, split along what a consumer can see. The graph store answers with a `Model` and query
-  // results, `SparqlQueryService` hands out a parsed query, and the deprecated `PodConnections` a
-  // `RepositoryConnection`; those five artifacts carry the interfaces in its signatures. Below them
+  // results, `SparqlQueryService` hands out a parsed query, and a store built on
+  // `ConnectionGraphStore` names its `RepositoryConnection`; those five artifacts carry the
+  // interfaces in its signatures. Below them
   // is how a pod is built rather than how it is called — the implementations, the algebra the
   // SPARQL checks walk, the sail the store runs on — and the parsers and result writers,
   // which `ServiceLoader` finds at runtime.

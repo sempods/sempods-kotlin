@@ -23,8 +23,6 @@ import org.junit.jupiter.api.io.TempDir
 import org.sempods.SempodsUriBuilder
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
-import org.sempods.query.impls.connections.PodConnectionsGraphStores
-import org.sempods.query.spi.PodConnections
 import org.sempods.spec.PodRef
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -140,29 +138,6 @@ class ConnectionGraphStoreFusekiContractTest : SharedRepositoryContractTest(fuse
     store.applyNext(GraphChange.Delta(context, added = listOf(title), removed = emptyList()))
     assertEquals(setOf(title), store.applyNext(GraphChange.DropContext(context)).removed.toSet())
     assertTrue(storeOf(pod).resource(subject, scope).isEmpty())
-  }
-
-  @Test
-  fun `the PodConnections adapter reads a pod's named graphs for every context`() {
-    val pod = mintPod()
-    val context = mainContext(pod)
-    val subject = iri("${pod.uri}/event")
-    val title = values.createStatement(subject, name, literal("Summer party"), context)
-    val type = values.createStatement(subject, RDF.TYPE, iri("https://schema.org/Event"), context)
-    storeOf(pod).applyNext(GraphChange.Delta(context, added = listOf(title, type), removed = emptyList()))
-    @Suppress("DEPRECATION")
-    val adapter = PodConnectionsGraphStores(
-      object : PodConnections {
-        override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-      },
-    ).forPod(pod)
-
-    for (scope in listOf(GraphScope.AllContexts, GraphScope.Contexts(listOf(context)))) {
-      assertEquals(setOf(title, type), adapter.resource(subject, scope).toSet(), "$scope")
-      assertTrue(adapter.exists(subject, types = null, scope), "$scope")
-      assertTrue(adapter.exists(subject, types = setOf(iri("https://schema.org/Event")), scope), "$scope")
-      assertFalse(adapter.exists(subject, types = setOf(iri("https://schema.org/Place")), scope), "$scope")
-    }
   }
 
   private val values = SimpleValueFactory.getInstance()

@@ -7,8 +7,6 @@ import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.JournaledStores
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.pods.store.spi.SparqlRead
-import org.sempods.query.impls.connections.PodConnectionsGraphStores
-import org.sempods.query.spi.PodConnections
 import org.sempods.rdf.stream.RdfSource
 import org.sempods.rdf.stream.write
 import org.sempods.spec.PodRef
@@ -73,11 +71,6 @@ class SparqlQueryService private constructor(
 
   /** Reads each pod's store as [stores] brings it to the head of the pod's journal. */
   internal constructor(stores: JournaledStores) : this(stores::forPod)
-
-  /** Reads through a deployment's [PodConnections], as before [PodGraphStores] existed. */
-  @Suppress("DEPRECATION")
-  @Deprecated("Pass a PodGraphStores; see docs/migration/0.4.md.")
-  constructor(podConnections: PodConnections) : this(PodConnectionsGraphStores(podConnections))
 
   private val vf = SimpleValueFactory.getInstance()
 

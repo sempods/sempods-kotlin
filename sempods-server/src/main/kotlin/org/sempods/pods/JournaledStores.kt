@@ -9,7 +9,6 @@ import org.sempods.pods.journal.PodJournal
 import org.sempods.pods.journal.RecoveryFinding
 import org.sempods.pods.journal.replay
 import org.sempods.pods.mongo.persist.toPodId
-import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.PodGraphStore
@@ -27,10 +26,6 @@ import java.util.concurrent.ConcurrentHashMap
  * (`write-through.md` §"A kept store"). What that finds wrong is logged at ERROR. A finding of a kind
  * that refuses writes stops the pod's writes until a later process finds none, and the store serves
  * the state it reached.
- *
- * A store over a whole connection other than the in-memory one keeps no sequence, so the journal
- * cannot write it: the 0.3 adapter's, which serves reads (`PodConnectionsGraphStores`). It is read as
- * it is, and a change to it that changes something fails.
  */
 internal class JournaledStores @Inject constructor(
   private val stores: PodGraphStores,
@@ -59,11 +54,7 @@ internal class JournaledStores @Inject constructor(
     when (val store = stores.forPod(pod)) {
       null -> null
       is InMemoryPodRepository -> store.write(change)
-      else -> if (store.keepsNoSequence()) {
-        store.net(change).also { check(!it.changed) { "the store of pod ${pod.name} keeps no sequence, and takes no write" } }
-      } else {
-        kept(pod, store)?.let { writer.commit(it, change) }
-      }
+      else -> kept(pod, store)?.let { writer.commit(it, change) }
     }
   }
 
@@ -80,11 +71,11 @@ internal class JournaledStores @Inject constructor(
   }
 
   /**
-   * [store] as the journal writes it, brought to the head; `null` for the in-memory store, a store
-   * that keeps no sequence, and a pod that is gone.
+   * [store] as the journal writes it, brought to the head; `null` for the in-memory store and a pod
+   * that is gone.
    */
   private fun kept(pod: PodRef, store: PodGraphStore): KeptStore? {
-    if (store is InMemoryPodRepository || store.keepsNoSequence()) return null
+    if (store is InMemoryPodRepository) return null
     val podId = sempodsFacade.getPodId(pod.name)?.toPodId() ?: return null
     val state = kept.computeIfAbsent(podId) { KeptStore.State() }
     val journaled = KeptStore(podId, store, state)
@@ -134,8 +125,6 @@ internal class JournaledStores @Inject constructor(
       logger.warn(e) { "The records of $podId below $sequence stay until a later write deletes them" }
     }
   }
-
-  private fun PodGraphStore.keepsNoSequence(): Boolean = this is ConnectionGraphStore && overWholeConnection
 
   private companion object {
     val logger = KotlinLogging.logger {}

@@ -1,5 +1,3 @@
-@file:Suppress("DEPRECATION")
-
 package org.sempods.api.pod.system.find
 
 import com.google.inject.Inject
@@ -9,21 +7,19 @@ import org.eclipse.rdf4j.model.util.Values.iri
 import org.eclipse.rdf4j.model.util.Values.literal
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.RDFS
-import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
+import org.sempods.SempodsUriBuilder.Companion.CONTEXT_PATH_PREFIX
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.tests.TestUtil
 import org.sempods.pods.authentication.spi.PodRequestAuthentication
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
-import org.sempods.query.impls.connections.PodConnectionsGraphStores
-import org.sempods.query.spi.PodConnections
 import org.sempods.rdf.RdfWriterUtil
 import org.sempods.spec.PodRef
 import java.io.ByteArrayInputStream
@@ -34,19 +30,18 @@ import kotlin.test.fail
 /**
  * `find` served from a store and a sign-in of a deployment's own: the pod is in no registry of this
  * server, its statements are in no store of this server, and the answer is still the sandboxed one.
- *
- * The store is reached through the deprecated [PodConnections], which a deployment still binding it
- * reads through until it binds a [PodGraphStores] of its own.
+ * The deployment's store is a [PodGraphStores] over an RDF4J repository of its own, built on
+ * [org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore].
  */
-class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
+class FindOwnGraphStoreHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var http: TestHttpClient
 
   private val name = "elsewhere-${TestUtil.randomId()}"
   private val pod = PodRef(uri = URI("${SempodsModule.config.apiBaseUrl}$name"), name = name, owner = "owner")
-  private val public = iri("${pod.uri}/public")
-  private val private = iri("${pod.uri}/private")
+  private val public = iri("${pod.uri}/${CONTEXT_PATH_PREFIX}public")
+  private val private = iri("${pod.uri}/${CONTEXT_PATH_PREFIX}private")
   private val harbour = iri("${pod.uri}/harbour")
   private val office = iri("${pod.uri}/harbour-office")
   private val article = iri("https://schema.org/Article")
@@ -66,12 +61,6 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
     repository.shutDown()
   }
 
-  private val connections = PodConnectionsGraphStores(
-    object : PodConnections {
-      override fun <T> withConnection(pod: PodRef, block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-    },
-  )
-
   private fun reading(vararg contexts: IRI) = PodRequestAuthentication.Authenticated(
     SempodsCredentials(pod = pod, restrictedContexts = contexts.mapTo(mutableSetOf()) { URI(it.stringValue()) }, identified = true),
   )
@@ -89,7 +78,7 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
   @Test
   fun `a hit and its expansion come from the contexts the caller reads in the deployment's store`() = withSetup {
     requestAuthenticator.answerWith { _, _ -> reading(public) }
-    graphStores.answerWith(connections)
+    graphStores.answerWith(repository)
 
     val model = find("text" to "harbour")
 
@@ -102,9 +91,9 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
   @Test
   fun `a context downscope narrows the search in the deployment's store`() = withSetup {
     requestAuthenticator.answerWith { _, _ -> reading(public, private) }
-    graphStores.answerWith(connections)
+    graphStores.answerWith(repository)
 
-    val model = find("text" to "harbour", "context" to "private")
+    val model = find("text" to "harbour", "context" to "${CONTEXT_PATH_PREFIX}private")
 
     assertEquals(setOf(harbour, office), model.subjects().toSet())
     assertEquals(setOf(private), model.contexts().toSet())
@@ -120,6 +109,6 @@ class FindPodConnectionsHttpTest : SempodsIntegrationTest() {
     })
 
     assertEquals(0, find("text" to "harbour").size)
-    assertEquals(0, find("text" to "harbour", "context" to "public").size)
+    assertEquals(0, find("text" to "harbour", "context" to "${CONTEXT_PATH_PREFIX}public").size)
   }
 }
