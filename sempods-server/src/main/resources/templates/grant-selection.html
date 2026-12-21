@@ -1,441 +1,231 @@
-<!DOCTYPE html>
-<html lang="en" xmlns:th="http://www.thymeleaf.org">
-<!-- The grant selection every consent dialog shares: the context rows, each with a choice of data
-     access and a box for manage, and creating a context. A dialog shell includes these fragments and carries everything that is
-     about its recipient — the header, the lifetime control, public-read, the way out.
-
-     The fragments read the shell's variables: `contexts` (a list of `PodConsentContext`),
-     `manageGivesAccess`, `manageOffered`, `manageEveryContextLabel`, `manageContextLabel`,
-     `contextCreationAvailable`, `podBaseUrl`, `contextPathPrefix`, `reservedSegment`,
-     `delegationTypes` and `implementedTypes`. The field
-     names they post — `scope`, `new_context`, `new_context_scope` — are what `ConsentSelection`
-     reads, and the script finds rows by them. -->
-<head>
-  <style th:fragment="styles">
-    .contexts-list {
-      padding: 1rem 1.5rem;
-    }
-
-    .contexts-list h2 {
-      font-size: .875rem;
-      font-weight: 600;
-      color: #6e6e73;
-      text-transform: uppercase;
-      letter-spacing: .04em;
-      margin-bottom: .75rem;
-    }
-
-    .context-item {
-      border: 1px solid #e5e5e7;
-      border-radius: 8px;
-      padding: .75rem 1rem;
-      margin-bottom: .5rem;
-      transition: border-color .15s;
-    }
-
-    .context-item:hover {
-      border-color: #0071e3;
-    }
-
-    .context-name {
-      font-size: .9375rem;
-      font-weight: 500;
-      margin-bottom: .25rem;
-    }
-
-    .context-path {
-      font-size: .75rem;
-      color: #86868b;
-      font-family: "SF Mono", SFMono-Regular, Consolas, monospace;
-      word-break: break-all;
-      margin-bottom: .5rem;
-    }
-
-    .permissions {
-      display: flex;
-      gap: 1rem;
-      flex-wrap: wrap;
-    }
-
-    .permissions label {
-      display: flex;
-      align-items: center;
-      gap: .375rem;
-      font-size: .8125rem;
-      color: #424245;
-      cursor: pointer;
-      user-select: none;
-    }
-
-    .permissions select {
-      font-size: .8125rem;
-      padding: .25rem .375rem;
-      border: 1px solid #d2d2d7;
-      border-radius: 6px;
-      background: #fff;
-      color: #1d1d1f;
-    }
-
-    .permissions input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
-      accent-color: #0071e3;
-      cursor: pointer;
-    }
-
-    .new-context-section {
-      padding: 1rem 1.5rem;
-      border-top: 1px solid #e5e5e7;
-    }
-
-    .new-context-section h2 {
-      font-size: .875rem;
-      font-weight: 600;
-      color: #6e6e73;
-      text-transform: uppercase;
-      letter-spacing: .04em;
-      margin-bottom: .75rem;
-    }
-
-    .new-context-row {
-      display: flex;
-      gap: .5rem;
-      margin-bottom: .5rem;
-    }
-
-    .new-context-input {
-      flex: 1;
-      padding: .5rem .75rem;
-      border: 1px solid #d2d2d7;
-      border-radius: 8px;
-      font-size: .875rem;
-      font-family: "SF Mono", SFMono-Regular, Consolas, monospace;
-      outline: none;
-      transition: border-color .15s;
-    }
-
-    .new-context-input:focus {
-      border-color: #0071e3;
-    }
-
-    .new-context-input::placeholder {
-      color: #a1a1a6;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-
-    .new-context-input.invalid {
-      border-color: #ff3b30;
-    }
-
-    .new-context-error {
-      font-size: .8125rem;
-      color: #ff3b30;
-      margin-bottom: .5rem;
-    }
-
-    .btn-add {
-      padding: .5rem 1rem;
-      border-radius: 8px;
-      font-size: .875rem;
-      font-weight: 500;
-      cursor: pointer;
-      border: 1px solid #0071e3;
-      background: #fff;
-      color: #0071e3;
-      transition: background .15s;
-      white-space: nowrap;
-    }
-
-    .btn-add:hover {
-      background: #f0f5ff;
-    }
-
-    .context-item.pending {
-      background: #f0f5ff;
-      border-color: #c2d9f7;
-    }
-
-    .context-item.pending .context-header {
-      display: flex;
-      align-items: center;
-      gap: .5rem;
-    }
-
-    .context-item.pending .remove-btn {
-      margin-left: auto;
-      background: none;
-      border: none;
-      color: #86868b;
-      cursor: pointer;
-      font-size: 1.125rem;
-      line-height: 1;
-      padding: 0 .25rem;
-    }
-
-    .context-item.pending .remove-btn:hover {
-      color: #ff3b30;
-    }
-
-    .pending-badge {
-      font-size: .6875rem;
-      font-weight: 500;
-      color: #0071e3;
-      text-transform: uppercase;
-      letter-spacing: .04em;
-      padding: .125rem .375rem;
-      background: #fff;
-      border: 1px solid #c2d9f7;
-      border-radius: 4px;
-    }
-
-    .context-note {
-      font-size: .75rem;
-      color: #6e6e73;
-      margin-bottom: .5rem;
-    }
-
-    .manage-note {
-      font-size: .8125rem;
-      color: #424245;
-      margin-bottom: .75rem;
-    }
-  </style>
-</head>
-<body>
-
-  <div th:fragment="contexts" class="contexts-list" th:if="${!contexts.isEmpty()}">
-    <h2>Contexts</h2>
-    <!-- What `manage` lets an app do with other people's access, and that it does not ask each
-         time: this pod requires no approval of a change. Said once, above the rows that offer it.
-         A service's `manage` gives no access, and neither does an app's where this pod serves no
-         grant routes, so those dialogs have no such note. -->
-    <p class="manage-note" th:if="${manageGivesAccess and manageOffered}">
-      Where you tick Manage, this app can give others access to that context and everything below
-      it. It does not ask you each time, and access it gives stays until someone withdraws it, also
-      after this app is disconnected.
-    </p>
-    <div class="context-item" th:each="ctx : ${contexts}">
-      <div class="context-name" th:text="${ctx.wholePod} ? 'Every context of this pod' : ${ctx.relativePath}">public/tasks</div>
-      <div class="context-path" th:text="${ctx.uri}">https://pod.example.com/public/tasks</div>
-      <!-- A note without a control: the grant it describes is the ancestor's, and changing the
-           ancestor's row changes it. -->
-      <div class="context-note" th:if="${ctx.reachedVia != null}">
-        Also reached through a grant on <span th:text="${ctx.reachedVia}">apps/notes</span>.
+<th:block th:fragment="selection" xmlns:th="http://www.thymeleaf.org">
+  <div id="overview">
+    <div class="body">
+      <section class="term" th:if="${managesAll or held}" id="prior">
+        <svg aria-hidden="true"><use href="#sliders"/></svg>
+        <div>
+          <h2 th:insert="~{consent-ui :: t(${held ? 'serviceHeld' : (service ? 'serviceManages' : 'appManages')})}"></h2>
+          <p th:if="${contextLifecycle and managesAll}" th:insert="~{consent-ui :: t(${service ? 'serviceLifecycle' : 'appLifecycle'})}"></p>
+          <p th:if="${othersAccess and managesAll}" th:insert="~{consent-ui :: t(${service ? 'areaService' : 'areaApp'})}"></p>
+          <p th:if="${held}"><span th:replace="~{consent-ui :: t('serviceLimited')}"></span></p>
+          <p><span th:replace="~{consent-ui :: t('keepsManagement')}"></span></p>
+        </div>
+      </section>
+      <!-- These are the only successful grant controls. The editor commits to them on Apply. -->
+      <div id="areas">
+        <div class="area panel" th:each="ctx : ${contexts}" th:attr="data-uri=${ctx.uri}">
+          <bdi class="areaName" th:text="${ctx.relativePath}"></bdi>
+          <div class="sub" th:if="${ctx.reachedVia != null}">
+            <span th:replace="~{consent-ui :: t('via')}"></span> <bdi th:text="${ctx.reachedVia}"></bdi>
+          </div>
+          <label th:unless="${ctx.options.isEmpty()}">
+            <span th:replace="~{consent-ui :: t('contents')}"></span>
+            <select name="scope">
+              <option value="" data-choice="none" th:selected="${ctx.noAccess}" th:text="${msg.none}"></option>
+              <option th:each="opt : ${ctx.options}" th:value="${opt.value}" th:selected="${opt.selected}"
+                      th:attr="data-choice=${opt.choice.name()}" th:text="${msg[opt.choice.name()]}"></option>
+            </select>
+          </label>
+          <label class="choice" th:if="${ctx.manageOffered}">
+            <input type="checkbox" name="scope" th:value="${ctx.uri + '#manage'}" th:checked="${ctx.manageGranted}"/>
+            <span th:replace="~{consent-ui :: t('manageArea')}"></span>
+          </label>
+        </div>
+        <div class="area panel" th:if="${publicReadAvailable}" data-public="">
+          <label class="choice">
+            <input type="checkbox" id="publicReadToggle" name="scope" th:value="${publicReadScope}" th:checked="${publicReadPreselected}"/>
+            <span th:replace="~{consent-ui :: t('publicAreas')}"></span>
+          </label>
+          <p class="sub" th:insert="~{consent-ui :: t(${beforePublication ? 'beforePublication' : 'publicNote'})}"></p>
+        </div>
       </div>
-      <div class="permissions">
-        <!-- One choice of data access. A choice of two grants posts both in one value, separated by
-             a space; "No access" posts nothing. -->
-        <select th:if="${!ctx.options.isEmpty()}"
-                th:name="'scope'"
-                th:attr="aria-label=${'Data access on ' + ctx.relativePath}">
-          <option value="" th:selected="${ctx.noAccess}">No access</option>
-          <option th:each="opt : ${ctx.options}"
-                  th:value="${opt.value}"
-                  th:text="${opt.label}"
-                  th:selected="${opt.selected}">Read</option>
-        </select>
-        <label th:if="${ctx.manageOffered}">
-          <input type="checkbox"
-                 th:name="'scope'"
-                 th:value="${ctx.uri + '#manage'}"
-                 th:checked="${ctx.manageGranted}"/>
-          <span th:text="${ctx.wholePod} ? ${manageEveryContextLabel} : ${manageContextLabel}">Manage</span>
-        </label>
+      <section id="nothing" class="group" hidden>
+        <h2><span th:replace="~{consent-ui :: t('nothing')}"></span></h2>
+        <p class="sub" th:insert="~{consent-ui :: t(${contexts.isEmpty() and !publicReadAvailable and contextCreationAvailable ? 'empty' : 'choose'})}"></p>
+      </section>
+      <section id="existing" class="group" hidden><h2><span th:replace="~{consent-ui :: t('already')}"></span></h2><div class="box"></div></section>
+      <section id="selected" class="group" hidden><h2><span th:replace="~{consent-ui :: t('selected')}"></span></h2><div class="box"></div></section>
+      <button id="pick" type="button" class="link add inline" hidden>
+        <svg aria-hidden="true"><use href="#add"/></svg> <span th:replace="~{consent-ui :: t(${contexts.isEmpty() and !publicReadAvailable ? 'create' : 'add'})}"></span>
+      </button>
+      <div id="manageNotice" class="warning" th:if="${service or manageOffered}">
+        <h2 class="inline"><svg aria-hidden="true"><use href="#warn"/></svg> <span th:replace="~{consent-ui :: t('manage')}"></span> <bdi id="managedNames"></bdi></h2>
+        <p><span th:replace="~{consent-ui :: t('reach')}"></span> <span th:if="${contextLifecycle}"><span th:replace="~{consent-ui :: t('areaLifecycle')}"></span></span></p>
+        <p th:if="${othersAccess}" th:insert="~{consent-ui :: t(${service ? 'areaService' : 'areaApp'})}"></p>
+        <p><span th:replace="~{consent-ui :: t('noRead')}"></span></p>
       </div>
+      <div class="connection pad" th:unless="${service}" id="connection">
+        <details open>
+          <summary class="row"><span class="inline"><svg aria-hidden="true"><use href="#clock"/></svg> <span th:replace="~{consent-ui :: t('connection')}"></span></span>
+            <span class="value"><span id="duration"></span><svg aria-hidden="true"><use href="#down"/></svg></span>
+          </summary>
+          <div class="panel">
+            <label class="choice">
+              <input type="radio" name="durable" value="0" th:checked="${!durablePreselected}"/> <span th:replace="~{consent-ui :: t('session')}"></span>
+            </label>
+            <label class="choice">
+              <input type="radio" id="durableToggle" name="durable" value="1" th:checked="${durablePreselected}"/> <span th:replace="~{consent-ui :: t('durable')}"></span>
+            </label>
+            <p class="sub"><span th:replace="~{consent-ui :: t('onlyHere')}"></span></p>
+          </div>
+        </details>
+        <p class="sub">
+          <span th:if="${durableSuggested}" id="suggested"><span th:replace="~{consent-ui :: t('suggested')}"></span></span>
+          <span id="sessionNote" th:hidden="${durablePreselected}"><span th:replace="~{consent-ui :: t('sessionIdle')}"></span></span>
+          <span id="durableNote" th:hidden="${!durablePreselected}"><span th:replace="~{consent-ui :: t('durableIdle')}"></span></span>
+        </p>
+      </div>
+      <p class="sub pad" th:if="${managesAll or held}" id="dataRemoved" hidden>
+        <span th:replace="~{consent-ui :: t('onlyManagement')}"></span>
+      </p>
+      <p class="sub bad pad" id="last" hidden th:insert="~{consent-ui :: t(${service ? 'lastService' : 'lastApp'})}"></p>
+      <button type="submit" class="link quiet" th:if="${disconnectAvailable}" id="disconnectBtn"
+              name="action" value="disconnect" formnovalidate
+              th:insert="~{consent-ui :: t(${managesAll ? 'disconnectAll' : 'disconnect'})}"></button>
     </div>
+    <footer>
+      <button th:replace="~{consent-ui :: cancel}"></button>
+      <button type="submit" th:id="${service ? 'confirmBtn' : 'authorizeBtn'}" class="primary">
+        <span th:replace="~{consent-ui :: t(${service ? 'save' : 'share'})}"></span>
+      </button>
+    </footer>
   </div>
 
-<th:block th:fragment="creation">
-  <!-- New context creation (owner only, and only where this dialog is about contexts at all:
-       a privileged screen refuses a context it was posted, so offering to build one would be
-       inviting work that cannot land). -->
-  <div class="new-context-section" th:if="${contextCreationAvailable}">
-    <h2>Create Context</h2>
-    <div id="pendingContexts"></div>
-    <div class="new-context-row">
-      <!-- Both attributes are for *display and duplicate detection only*. The values this form
-           posts for a new context are relative paths; the server is the only place that turns
-           one into an IRI. A wrong prefix here shows the user the wrong preview — it cannot
-           produce a scope that silently fails to match. -->
-      <input type="text"
-             id="newContextInput"
-             class="new-context-input"
-             placeholder="e.g. public/tasks"
-             th:attr="data-pod-base-url=${podBaseUrl},data-context-prefix=${contextPathPrefix},
-                      data-reserved-segment=${reservedSegment},
-                      data-delegation-types=${delegationTypes},
-                      data-implemented-types=${implementedTypes}"/>
-      <button type="button" class="btn-add" onclick="addContext()">Add</button>
+  <section id="picker" hidden>
+    <div class="body pad">
+      <h1 class="heading"><span th:replace="~{consent-ui :: t('add')}"></span></h1>
+      <label class="grid"><span th:replace="~{consent-ui :: t('find')}"></span> <input type="search" autocomplete="off" id="search"/></label>
+      <div class="box" id="matches"></div>
+      <p class="sub" role="status" id="noMatches" hidden><span th:replace="~{consent-ui :: t('noMatches')}"></span></p>
     </div>
-    <div id="newContextError" class="new-context-error" role="alert" hidden></div>
-  </div>
-
-  <!-- Template for dynamically added contexts. Cloned by addContext(). -->
-  <template id="pendingContextTemplate">
-    <div class="context-item pending">
-      <input type="hidden" name="new_context" value=""/>
-      <div class="context-header">
-        <div class="context-name"></div>
-        <span class="pending-badge">New</span>
-        <button type="button" class="remove-btn" title="Remove">&times;</button>
-      </div>
-      <div class="context-path"></div>
-      <!-- `new_context_scope`, not `scope`: these name a context that does not exist yet, so
-           their value is `<relative-path>#<permission>` and the server resolves it against the
-           context it just created. Existing contexts below post their full IRI as `scope`. -->
-      <div class="permissions">
-        <!-- `data-perms` holds the permissions of a choice; `addContext()` turns each into
-             `<relative-path>#<permission>`, two of them separated by a space. -->
-        <select name="new_context_scope" aria-label="Data access on the new context">
-          <option value="" data-perms="">No access</option>
-          <option value="" data-perms="read">Read</option>
-          <option value="" data-perms="read**">Read, sub-contexts too</option>
-          <option value="" data-perms="write" selected>Read and write</option>
-          <option value="" data-perms="write read**">Read and write, sub-contexts read only</option>
-          <option value="" data-perms="write**">Read and write, sub-contexts too</option>
-        </select>
-        <label>
-          <input type="checkbox" name="new_context_scope" value="" data-perms="manage"/>
-          <span th:text="${manageContextLabel}">Manage</span>
+    <footer>
+      <button type="button" class="back"><span th:replace="~{consent-ui :: t('back')}"></span></button>
+      <button type="button" id="create" class="primary" th:if="${contextCreationAvailable}"><span th:replace="~{consent-ui :: t('create')}"></span></button>
+    </footer>
+  </section>
+  <th:block th:if="${contextCreationAvailable}">
+    <section id="creation" hidden>
+      <div class="body grid pad">
+        <h1 class="heading"><span th:replace="~{consent-ui :: t('create')}"></span></h1>
+        <label class="grid"><span th:replace="~{consent-ui :: t('areaName')}"></span>
+          <input type="text" id="newContextInput" autocomplete="off" aria-describedby="newContextError"
+                 th:attr="data-context-prefix=${contextPrefix},data-reserved-segment=${reservedSegment},
+                          data-delegation-types=${delegationTypes},data-implemented-types=${implementedTypes}"/>
+          <span class="sub"><span th:replace="~{consent-ui :: t('example')}"></span></span>
         </label>
+        <p class="sub"><span th:replace="~{consent-ui :: t('createNote')}"></span></p>
+        <p id="newContextError" class="bad" role="alert"></p>
       </div>
+      <footer>
+        <button type="button" class="back"><span th:replace="~{consent-ui :: t('back')}"></span></button>
+        <button type="button" id="next" class="primary"><span th:replace="~{consent-ui :: t('next')}"></span></button>
+      </footer>
+    </section>
+    <template id="pendingContextTemplate">
+      <div class="area" data-new="">
+        <input type="hidden" name="new_context"/>
+        <bdi class="areaName"></bdi>
+        <select name="new_context_scope">
+          <option value="" data-choice="none"></option>
+          <option th:each="choice : ${choices}" th:attr="data-choice=${choice.name()},data-perms=${choice.suffixes}"></option>
+        </select>
+        <input type="checkbox" name="new_context_scope" data-perms="manage"/>
+      </div>
+    </template>
+  </th:block>
+
+  <section id="editor" hidden>
+    <div class="body">
+      <div class="heading">
+        <span class="mark"><svg aria-hidden="true"><use href="#folder"/></svg></span>
+        <div>
+          <h1 tabindex="-1"><bdi id="editName"></bdi></h1>
+          <p class="sub" id="previous"></p>
+        </div>
+      </div>
+      <p class="sub panel" id="inherited" hidden></p>
+      <p id="publicNote" class="pad" hidden th:if="${publicReadAvailable}"
+         th:insert="~{consent-ui :: t(${beforePublication ? 'beforePublication' : 'publicNote'})}"></p>
+      <fieldset id="dataChoice" disabled>
+        <legend><span th:replace="~{consent-ui :: t('contents')}"></span></legend>
+        <label class="choice"><input type="radio" name="access" value="READ"/> <span th:replace="~{consent-ui :: t('READ')}"></span></label>
+        <label class="choice"><input type="radio" name="access" value="WRITE"/>
+          <span><span th:replace="~{consent-ui :: t('WRITE')}"></span> <span class="note"><span th:replace="~{consent-ui :: t('editNote')}"></span></span></span>
+        </label>
+      </fieldset>
+      <details id="advanced" class="pad">
+        <summary class="link inline"><span th:replace="~{consent-ui :: t('advanced')}"></span> <svg aria-hidden="true"><use href="#down"/></svg></summary>
+        <div class="panel">
+          <label class="grid" id="subareas"><span th:replace="~{consent-ui :: t('subareas')}"></span>
+            <select id="subChoice"></select>
+          </label>
+          <label class="choice"><input type="checkbox" id="manager"/> <span th:replace="~{consent-ui :: t('manageArea')}"></span></label>
+          <label class="choice"><input type="checkbox" id="only"/> <span th:replace="~{consent-ui :: t('manageOnly')}"></span></label>
+        </div>
+      </details>
+      <p class="sub pad" role="status" id="accessHint" hidden>
+        <span th:replace="~{consent-ui :: t('chooseAccess')}"></span>
+      </p>
+      <div id="editNotice" aria-live="polite"></div>
+      <button type="button" id="drop" class="bad"></button>
     </div>
+    <footer>
+      <button type="button" class="back"><span th:replace="~{consent-ui :: t('back')}"></span></button>
+      <button type="button" class="primary" id="apply"></button>
+    </footer>
+  </section>
+
+  <section class="result" id="confirmEnd" hidden>
+    <h1 tabindex="-1"><bdi th:text="${clientName}"></bdi></h1>
+    <div class="warning">
+      <h2 th:insert="~{consent-ui :: t(${service ? 'withdrawTitle' : 'disconnectTitle'})}"></h2>
+      <p th:insert="~{consent-ui :: t(${service ? 'withdrawNote' : 'disconnectNote'})}"></p>
+    </div>
+    <footer>
+      <button type="button" class="back"><span th:replace="~{consent-ui :: t('back')}"></span></button>
+      <button type="submit" class="danger" id="end" th:attr="name=${service ? null : 'action'},value=${service ? null : 'disconnect'}"
+              th:insert="~{consent-ui :: t(${service ? 'withdrawConfirm' : 'disconnectConfirm'})}"></button>
+    </footer>
+  </section>
+  <div id="labels" hidden>
+    <span th:replace="~{consent-ui :: t('saveChanges')}"></span>
+    <span th:replace="~{consent-ui :: t('removed')}"></span>
+    <span th:replace="~{consent-ui :: t('previous')}"></span>
+    <span th:replace="~{consent-ui :: t('pending')}"></span>
+    <span th:replace="~{consent-ui :: t('future')}"></span>
+    <span th:replace="~{consent-ui :: t('via')}"></span>
+    <span th:replace="~{consent-ui :: t('inherited')}"></span>
+    <span th:replace="~{consent-ui :: t('none')}"></span>
+    <span th:replace="~{consent-ui :: t('READ_SUBTREE')}"></span>
+    <span th:replace="~{consent-ui :: t('WRITE_READ_SUBTREE')}"></span>
+    <span th:replace="~{consent-ui :: t('WRITE_SUBTREE')}"></span>
+    <span th:replace="~{consent-ui :: t('keep')}"></span>
+    <span th:replace="~{consent-ui :: t('remove')}"></span>
+    <span th:replace="~{consent-ui :: t('removeNew')}"></span>
+    <span th:replace="~{consent-ui :: t('include')}"></span>
+    <span th:replace="~{consent-ui :: t('apply')}"></span>
+    <span th:replace="~{consent-ui :: t('manage')}"></span>
+    <span th:replace="~{consent-ui :: t('reconnect')}"></span>
+    <span th:replace="~{consent-ui :: t('share')}"></span>
+    <span th:replace="~{consent-ui :: t('shareSelection')}"></span>
+    <span th:replace="~{consent-ui :: t('disconnect')}"></span>
+    <span th:replace="~{consent-ui :: t('withdraw')}"></span>
+    <span th:replace="~{consent-ui :: t('save')}"></span>
+    <span th:replace="~{consent-ui :: t('requiredName')}"></span>
+    <span th:replace="~{consent-ui :: t('invalid')}"></span>
+    <span th:replace="~{consent-ui :: t('duplicate')}"></span>
+    <span th:replace="~{consent-ui :: t('reserved')}"></span>
+    <span th:replace="~{consent-ui :: t('publicAreas')}"></span>
+    <span th:replace="~{consent-ui :: t('READ')}"></span>
+    <span th:replace="~{consent-ui :: t('WRITE')}"></span>
+    <th:block th:unless="${service}"><span th:replace="~{consent-ui :: t('session')}"></span>
+    <span th:replace="~{consent-ui :: t('durable')}"></span></th:block>
+  </div>
+  <span class="sr" id="announcement" role="status"></span>
+  <template id="item">
+    <button class="row" type="button">
+      <span class="name"><svg aria-hidden="true"><use href="#folder"/></svg> <span><bdi></bdi><span class="note"></span></span></span>
+      <span class="value"><span></span><svg aria-hidden="true"><use href="#angle"/></svg></span>
+    </button>
   </template>
 </th:block>
-
-<script th:fragment="creation-script">
-  (function() {
-    var input = document.getElementById('newContextInput');
-    var container = document.getElementById('pendingContexts');
-    var template = document.getElementById('pendingContextTemplate');
-    var podBaseUrl = input.getAttribute('data-pod-base-url');
-    var contextPrefix = input.getAttribute('data-context-prefix');
-    var errorBox = document.getElementById('newContextError');
-
-    function splitList(attr) {
-      var raw = input.getAttribute(attr) || '';
-      return raw ? raw.split(',') : [];
-    }
-    var reservedSegment = input.getAttribute('data-reserved-segment');
-    var delegationTypes = splitList('data-delegation-types');
-    var implementedTypes = splitList('data-implemented-types');
-
-    /**
-     * Mirrors `ContextPathRules` closely enough to tell the user *before* they submit. The server
-     * stays the authority — this exists because a name it rejects refuses the whole submission,
-     * and the person would lose what they ticked with nothing on screen to explain why.
-     *
-     * The reserved names come from the server as data, so a change to `ContextPathRules` reaches
-     * this form without anyone remembering to edit it. What is duplicated is the shape of the
-     * check, not the values it checks against.
-     */
-    // What `java.net.URI` refuses in a path on the server — a space, a quote, brackets, braces.
-    // Anything else makes its parse throw, and the context is then dropped without explanation.
-    //
-    // A *blacklist*, deliberately. A whitelist of RFC 3986's `pchar` would be stricter than the
-    // server: `java.net.URI` accepts non-ASCII in a path, so `größe` and `日記` are valid context
-    // names and a whitelist would refuse them here. Being stricter than the server is the same
-    // class of bug as being laxer, only quieter — it turns a legal name into an unexplained error.
-    var REJECTED_PATH_CHARS = /[ "<>\[\\\]^`{|}]/;
-
-    function rejectionReason(path) {
-      if (path.indexOf('%') >= 0) {
-        return 'Percent-encoded characters are not allowed — write the name literally.';
-      }
-      if (path.indexOf('#') >= 0 || path.indexOf('?') >= 0) {
-        return '“#” and “?” are not allowed in a context name.';
-      }
-      var badChar = path.match(REJECTED_PATH_CHARS);
-      if (badChar) {
-        var shown = badChar[0] === ' ' ? 'a space' : '“' + badChar[0] + '”';
-        return shown + ' cannot be part of a context name.';
-      }
-      var segments = path.split('/');
-      for (var s = 0; s < segments.length; s++) {
-        if (segments[s] === '') return 'A context name must not contain empty path segments.';
-        if (segments[s] === '.' || segments[s] === '..') return '“.” and “..” are not allowed.';
-        if (segments[s] === reservedSegment) {
-          return '“' + reservedSegment + '” is reserved and cannot be part of a context name.';
-        }
-      }
-      var first = segments[0];
-      if (delegationTypes.indexOf(first) >= 0) {
-        if (implementedTypes.indexOf(first) < 0) {
-          return '“' + first + '” is reserved for a future kind of context and cannot be used yet.';
-        }
-        if (segments.length < 3) {
-          return '“' + first + '/…” is handed out by the server. Add a name below it, ' +
-              'e.g. “' + path + '/notes”.';
-        }
-      }
-      return null;
-    }
-
-    function showError(message) {
-      errorBox.textContent = message;
-      errorBox.hidden = false;
-      input.classList.add('invalid');
-      input.focus();
-    }
-
-    function clearError() {
-      errorBox.hidden = true;
-      input.classList.remove('invalid');
-    }
-
-    input.addEventListener('input', clearError);
-
-    window.addContext = function() {
-      var value = input.value.trim().replace(/^\/+/, '').replace(/\/+$/, '');
-      if (!value) {
-        showError('Please enter a name for the context.');
-        return;
-      }
-
-      var rejection = rejectionReason(value);
-      if (rejection) {
-        showError(rejection);
-        return;
-      }
-      clearError();
-
-      // Prevent duplicates against pending + existing contexts.
-      var existingHidden = container.querySelectorAll('input[name="new_context"]');
-      for (var i = 0; i < existingHidden.length; i++) {
-        if (existingHidden[i].value === value) {
-          showError('“' + value + '” is already in this list.');
-          return;
-        }
-      }
-      // Preview only — see the note on the input's data attributes.
-      var previewUri = podBaseUrl + contextPrefix + value;
-      var existingScopes = document.querySelectorAll('.contexts-list [name="scope"], .contexts-list [name="scope"] option');
-      for (var j = 0; j < existingScopes.length; j++) {
-        if (existingScopes[j].value.indexOf(previewUri + '#') === 0) {
-          showError('“' + value + '” already exists on this pod — grant it above instead.');
-          return;
-        }
-      }
-
-      var item = template.content.firstElementChild.cloneNode(true);
-      item.querySelector('input[name="new_context"]').value = value;
-      item.querySelector('.context-name').textContent = value;
-      item.querySelector('.context-path').textContent = previewUri;
-      item.querySelectorAll('[data-perms]').forEach(function(control) {
-        var perms = control.getAttribute('data-perms');
-        control.value = perms ? perms.split(' ').map(function(perm) { return value + '#' + perm; }).join(' ') : '';
-      });
-      item.querySelector('.remove-btn').onclick = function() { item.remove(); };
-      container.appendChild(item);
-
-      input.value = '';
-      input.focus();
-    };
-
-    input.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') { e.preventDefault(); window.addContext(); }
-    });
-  })();
-</script>
-</body>
-</html>

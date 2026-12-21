@@ -26,6 +26,9 @@ class GrantReach(podBaseUrl: String) {
   /** `{pod}/_system/contexts`: the anchor of a pod-wide `manage`, and of nothing else. */
   val namespace: String = podBase + SempodsPodRoutes.CONTEXT_PATH_PREFIX.trimEnd('/')
 
+  /** The only grant above individual contexts. */
+  internal val manageAll: String get() = "$namespace#manage"
+
   /** Whether [grant] reaches [contextUri]. */
   fun reaches(grant: ScopeValidationResult.Context, contextUri: String): Boolean =
     if (grant.permission.subtree) covers(grant.contextUri, contextUri) else grant.contextUri == contextUri

@@ -33,6 +33,7 @@ internal object PodAuthorizeMessages {
     clientId = query.getFirst("client_id"),
     redirectUri = query.getFirst("redirect_uri"),
     state = query.getFirst("state"),
+    authority = query.getFirst("authority")?.takeIf { it.isNotBlank() },
     terms = terms(query),
     repeated = AUTHORIZE_PARAMETERS.filterTo(sortedSetOf()) { (query[it]?.size ?: 0) > 1 },
   )
@@ -73,6 +74,6 @@ internal object PodAuthorizeMessages {
 
   /** The parameters `/authorize` reads; another one may repeat, since it is ignored anyway. */
   private val AUTHORIZE_PARAMETERS = setOf(
-    "response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "prompt", "scope",
+    "response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "prompt", "scope", "authority",
   )
 }

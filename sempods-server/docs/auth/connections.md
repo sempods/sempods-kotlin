@@ -12,8 +12,9 @@ or is ended by sign-out.
 ## `offline_access`
 
 Ordinary authenticated consent issues a refresh token. The owner of that consent chooses the
-connection lifetime; `scope=offline_access` only preselects the durable option. The pod issues no
-OIDC `id_token` and advertises no `openid` scope.
+connection lifetime. The dialog shows the selected duration and idle window. It starts with the
+previous choice. On first use `scope=offline_access` visibly preselects the durable option.
+The pod issues no OIDC `id_token` and advertises no `openid` scope.
 
 | Consent choice | Idle window | Absolute ceiling |
 |---|---|---|
@@ -80,8 +81,8 @@ and family-retirement rules. Deployments predating lifetime consent need the
 ## New consent and multiple devices
 
 Each code exchange starts a separate refresh family. Signing in to Notes on a phone leaves the
-same app's desktop connection usable. The lifetime choice applies to the new family: an unticked
-consent on the phone neither shortens nor revokes the desktop's durable family.
+same app's desktop connection usable. The lifetime choice applies to the new family. Choosing the
+shorter connection on the phone neither shortens nor revokes the desktop's durable family.
 
 The pod bounds live families per pod, client ID and person, including derivable WebID aliases.
 After writing a new family, cleanup protects the newest live family and retires excess families
@@ -97,7 +98,7 @@ family retired by this limit returns `invalid_grant` with
 Family revocations are logged with their cause, client ID and family ID. Explicit disconnects
 are distinguished from withdrawals of the app's last grant. Sign-out, reuse and withdrawn grants
 still end the affected families. A consent change during code exchange returns `invalid_grant`
-with `authorization code superseded by a later consent`, including a later unticked lifetime choice.
+with `authorization code superseded by a later consent`, including a later choice of the shorter lifetime.
 The specification proposal for coexistence and
 per-family lifetime choices is [sempods-spec#142](https://github.com/sempods/sempods-spec/issues/142).
 

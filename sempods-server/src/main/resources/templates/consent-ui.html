@@ -1,0 +1,198 @@
+<!doctype html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+  <style th:fragment="styles">
+    :root {
+      color-scheme: light dark;
+      --paper: light-dark(#fff, #212329);
+      --ink: light-dark(#182333, #f1f5fb);
+      --sub: light-dark(#4e6074, #becde0);
+      --line: light-dark(#dce3eb, #47505d);
+      --soft: light-dark(#f5f8fc, #292f39);
+      --cta: light-dark(#155bc3, #99c2ff);
+      --on: light-dark(#fff, #112739);
+      --wash: light-dark(#edf5ff, #253b56);
+      --warm: light-dark(#fff5e3, #392e22);
+      --caution: light-dark(#854209, #ffcf91);
+      --bad: light-dark(#ae2c26, #ffa89e);
+      --pad: clamp(16px, 5vw, 30px);
+    }
+    * { box-sizing: border-box; min-width: 0 }
+    [hidden] { display: none !important }
+    body, h1, h2, p, ul, li, fieldset, legend { margin: 0; padding: 0; border: 0 }
+    body {
+      background: radial-gradient(var(--line) .7px, transparent .9px) center / 16px 16px var(--soft);
+      color: var(--ink);
+      font: 400 1rem/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      padding: clamp(12px, 6vh, 60px) 12px;
+      overflow-wrap: anywhere;
+    }
+    main {
+      max-width: 552px;
+      margin: auto;
+      border-radius: 20px;
+      border: 1px solid var(--line);
+      box-shadow: 0 10px 32px light-dark(#1c355512,#0003), 0 1px 3px light-dark(#1c355508,#0002);
+      background: var(--paper);
+    }
+    h1 { font-size: 1.43em; line-height: 1.23; letter-spacing: -.034em; font-weight: 660; text-wrap: pretty }
+    h2, legend { font-size: 1em; line-height: 1.35; font-weight: 620; letter-spacing: -.015em }
+    b, strong { font-weight: 620 }
+    p { text-wrap: pretty }
+    button, input, select { margin: 0; font: inherit; color: inherit; letter-spacing: inherit }
+    button, summary {
+      cursor: pointer; border: 0; background: none; text-align: left; padding: 0; min-height: 44px;
+      font-weight: 530; line-height: 1.35; list-style: none;
+    }
+    summary::-webkit-details-marker { display: none }
+    :focus-visible { outline: 3px solid var(--cta); outline-offset: 3px; border-radius: 5px }
+    button:disabled { background: var(--soft); color: var(--sub); cursor: default }
+    input:is([type=checkbox],[type=radio]) { accent-color: var(--cta); height: 19px; width: 19px; flex-shrink: 0 }
+    input:is([type=text],[type=search]), select {
+      width: 100%; border: 1px solid var(--line); border-radius: 9px;
+      background: var(--paper); min-height: 44px; padding: 8px 11px;
+    }
+    svg { width: 19px; height: 19px; display: block; flex-shrink: 0; stroke: currentColor;
+      fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+    header, footer, .inline, .row, .mark, .name, .value, .choice, .abilities li {
+      display: flex; align-items: center; gap: 10px;
+    }
+    header {
+      padding: 8px var(--pad); justify-content: space-between; font-size: .88em;
+      color: var(--sub); border-bottom: 1px solid var(--line);
+    }
+    .logo { flex: none; font-size: 1.19em; font-weight: 710; letter-spacing: -.045em; color: var(--ink) }
+    #accountBtn { min-width: 0; font-weight: 450 }
+    #languageBtn { flex-shrink: 0; min-width: 44px; justify-content: center; font-size: 1em }
+    header svg, .value svg, summary.link svg { width: 16px; height: 16px }
+    [aria-expanded=true] svg, details[open] > summary svg:last-child { transform: rotate(180deg) }
+    .body { padding: 0 var(--pad) 4px }
+    .heading { display: flex; align-items: flex-start; gap: 14px; padding: 23px 0 20px }
+    .mark { background: var(--wash); width: 50px; height: 50px; border-radius: 15px;
+      justify-content: center; flex: none; color: var(--cta); font-size: 1.45em; font-weight: 620 }
+    .heading p { margin-top: 5px }
+    .sub { color: var(--sub); font-size: .91em; line-height: 1.45 }
+    .sub b { color: var(--ink); font-weight: 560 }
+    .small { font-size: .88em }
+    .grid, .panel, .result { display: grid; gap: 10px }
+    .group { margin-bottom: 13px }
+    .group h2 { margin-bottom: 9px }
+    .box { border: 1px solid var(--line); border-radius: 13px }
+    .box > button + button { border-top: 1px solid var(--line) }
+    .row { width: 100%; justify-content: space-between; padding: 11px 0; min-height: 50px; flex-wrap: wrap }
+    .box .row { padding: 13px 15px }
+    .row:hover { background: var(--soft); border-radius: 11px }
+    .name { flex: 1 1 124px }
+    .name svg, .quiet { color: var(--sub) }
+    .value { gap: 6px; color: var(--cta); font-size: .92em; justify-content: flex-end; margin-left: auto }
+    .note { display: block; font-size: .87em; color: var(--sub); font-weight: 420; margin-top: 3px }
+    .note:empty { display: none }
+    .link { color: var(--cta); font-size: .94em; gap: 6px }
+    .link:hover, button.bad:hover { text-decoration: underline; text-underline-offset: 3px }
+    .link.quiet { color: var(--sub) }
+    .bad { color: var(--bad) }
+    .point { color: var(--caution); font-weight: 590 }
+    .add { width: 100%; justify-content: center; background: var(--wash); border-radius: 11px; min-height: 48px; margin-bottom: 12px }
+    .pad, .body.pad { padding-bottom: 13px }
+    .panel, .warning, .term { border-radius: 12px; padding: 14px; margin-bottom: 12px }
+    .panel { background: var(--soft) }
+    .facts { margin-bottom: 14px; font-size: .91em; font-variant-numeric: tabular-nums }
+    .choice { min-height: 44px; line-height: 1.33; padding: 6px 0; font-weight: 490; cursor: pointer }
+    .warning { background: var(--warm); color: var(--caution); display: grid; gap: 6px; font-size: .95em }
+    .warning h2 { flex-wrap: wrap }
+    .term { display: grid; grid-template-columns: auto 1fr; gap: 11px; align-items: start;
+      background: var(--wash); padding: 14px 16px; margin-bottom: 19px }
+    .term svg { margin-top: 1px; color: var(--cta) }
+    .term p { font-size: .92em; line-height: 1.45; margin-top: 3px }
+    .abilities { list-style: none; padding: 6px 0 8px }
+    .abilities li { align-items: flex-start; gap: 12px; padding: 7px 0; font-size: .96em }
+    .abilities svg { margin-top: .12em; color: var(--sub) }
+    .agreement, .connection { border-top: 1px solid var(--line); margin-top: 2px }
+    .agreement { padding: 10px 0 9px }
+    .agreement .choice { font-weight: 550; line-height: 1.4 }
+    #matches, #noMatches, #account { margin-top: 14px }
+    footer { padding: 16px var(--pad) 19px; border-top: 1px solid var(--line); justify-content: flex-end; flex-wrap: wrap; gap: 11px }
+    footer button { padding: 11px 18px; font-size: .96em; text-align: center; border-radius: 11px;
+      min-height: 46px; font-weight: 590; border: 1px solid var(--line) }
+    .primary:enabled { background: var(--cta); color: var(--on); border-color: transparent }
+    .primary:hover:enabled { filter: brightness(.92) }
+    .danger { background: var(--bad); color: var(--paper) }
+    .result { padding: 25px var(--pad); gap: 15px }
+    .result footer { padding: 14px 0 0 }
+    .result ul { padding-left: 1.2em }
+    .sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
+    @media (max-width: 460px) {
+      body { padding: 8px }
+      .heading { gap: 10px }
+      .mark { width: 40px; height: 40px; border-radius: 12px }
+      header { gap: 8px; padding-block: 5px }
+      .row { gap: 6px }
+      .box .row { padding: 13px 12px }
+      .name { flex-basis: 100% }
+      .box .value { margin-left: 28px; justify-content: flex-start }
+      footer button { flex: 1 1 auto; padding: 10px 13px }
+      h1 { font-size: 1.27em }
+    }
+    @media (max-width: 355px) {
+      header .logo { display: none }
+      footer button { flex-basis: 100% }
+    }
+  </style>
+</head>
+<body>
+<span th:fragment="t(key)" th:attr="data-alt=${other[key]},data-key=${key}" th:text="${msg[key]}"></span>
+<button th:fragment="cancel" type="submit" id="cancelBtn" name="action" value="cancel" formnovalidate
+        th:insert="~{consent-ui :: t(${management and held ? 'keepService' : 'cancel'})}"></button>
+<svg th:fragment="icons" hidden aria-hidden="true" width="0" height="0"><defs>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10H21"/></symbol>
+  <symbol id="angle" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
+  <symbol id="people" viewBox="0 0 24 24"><path d="M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M12.5 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM17 3.5a4 4 0 0 1 0 7.5m2 4a4 4 0 0 1 3 4v2"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></symbol>
+  <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></symbol>
+  <symbol id="warn" viewBox="0 0 24 24"><path d="M10.4 4.5a1.8 1.8 0 0 1 3.2 0L22 19a1.5 1.5 0 0 1-1.3 2.2H3.3A1.5 1.5 0 0 1 2 19ZM12 9v5m0 3v.2"/></symbol>
+  <symbol id="key" viewBox="0 0 24 24"><path d="M14 13a5.6 5.6 0 1 0-3-3L3 18v3h4v-3h3v-2ZM17 7h.1"/></symbol>
+  <symbol id="globe" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2c-5.7 5-5.7 15 0 20 5.7-5 5.7-15 0-20Z"/></symbol>
+</defs></svg>
+<script th:fragment="script" th:inline="none">
+  (() => {
+    const byId = id => document.getElementById(id);
+    const form = document.querySelector("form");
+    const account = byId("accountBtn");
+    const language = byId("languageBtn");
+    byId("account").hidden = true;
+    account.hidden = language.hidden = false;
+    account.addEventListener("click", () => {
+      byId("account").hidden = !byId("account").hidden;
+      account.setAttribute("aria-expanded", String(!byId("account").hidden));
+    });
+    language.addEventListener("click", () => {
+      const de = document.documentElement.lang === "en";
+      document.documentElement.lang = form.elements.language.value = de ? "de" : "en";
+      language.setAttribute("aria-label", de ? "Switch to English" : "Zu Deutsch wechseln");
+      language.querySelector("span").textContent = de ? "EN" : "DE";
+      for (const label of document.querySelectorAll("[data-alt]")) {
+        const original = label.textContent;
+        label.textContent = label.dataset.alt;
+        label.dataset.alt = original;
+      }
+      form.dispatchEvent(new Event("translated"));
+    });
+    const agreement = form.querySelector(".agreement input");
+    if (agreement) {
+      const update = () => { form.querySelector(".primary").disabled = !agreement.checked; };
+      agreement.addEventListener("change", update);
+      update();
+    }
+    for (const [button, message] of [["signOutBtn", "signOutNote"], ["removeBtn", "removeNote"]]) {
+      byId(button)?.addEventListener("click", event => {
+        if (!confirm(byId(message).textContent)) event.preventDefault();
+      });
+    }
+  })();
+</script>
+</body>
+</html>

@@ -27,6 +27,8 @@ data class ConsentBinding @JvmOverloads constructor(
   val publicReadOffered: Boolean,
   val contextCreationOffered: Boolean,
   val service: ConsentServiceRecipient? = null,
+  /** A separate decision about the namespace grant. No data rows or lifetime choice. */
+  val manageAreas: Boolean = false,
 )
 
 /**

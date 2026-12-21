@@ -133,6 +133,7 @@ class PodAuthEndpoint @Inject constructor(
     @PathParam("pod") pod: String,
     @CookieParam(PodBrowserCookies.SESSION) sessionCookie: String?,
     @Context uriInfo: UriInfo,
+    @HeaderParam(HttpHeaders.ACCEPT_LANGUAGE) language: String?,
   ): Response {
     // Who the pod already knows, from a cookie on its own origin. Never from a parameter a browser
     // carried — that was the arrangement the OIDC cutover removed. A session saves the round trip
@@ -146,6 +147,7 @@ class PodAuthEndpoint @Inject constructor(
         request = PodAuthorizeMessages.read(uriInfo.queryParameters),
         session = session,
       ),
+      ConsentLanguage.choose(language),
     )
     return withRenewedSession(pod, session, answer)
   }
@@ -195,6 +197,8 @@ class PodAuthEndpoint @Inject constructor(
     @FormParam("code_challenge") codeChallenge: String?,
     @FormParam("code_challenge_method") codeChallengeMethod: String?,
     @FormParam("csrf") csrf: String?,
+    @FormParam("language") language: String?,
+    @HeaderParam(HttpHeaders.ACCEPT_LANGUAGE) browserLanguage: String?,
     @CookieParam(PodBrowserCookies.SESSION) sessionCookie: String?,
     @FormParam("scope") scopes: List<String>?,
     @FormParam("new_context") newContexts: List<String>?,
@@ -218,14 +222,13 @@ class PodAuthEndpoint @Inject constructor(
           scopes = scopes,
           newContexts = newContexts,
           newContextScopes = newContextScopes,
-          // An unticked checkbox sends nothing at all, so the question is whether the field
-          // arrived. What a ticked one spells — `on`, in every browser that has ever sent this
-          // form — is the browser's business and is deliberately not read.
-          durable = durable != null,
+          // A legacy checkbox sends nothing for the shorter duration.
+          durable = durable != null && durable != "0",
           action = action,
         ),
         session = session,
       ),
+      ConsentLanguage.choose(browserLanguage, language),
     )
   }
 
@@ -240,6 +243,7 @@ class PodAuthEndpoint @Inject constructor(
     @QueryParam("redirect_uri") redirectUri: String?,
     @QueryParam("state") state: String?,
     @QueryParam("authority") authority: String?,
+    @HeaderParam(HttpHeaders.ACCEPT_LANGUAGE) language: String?,
     @CookieParam(PodBrowserCookies.SESSION) sessionCookie: String?,
   ): Response {
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
@@ -251,6 +255,7 @@ class PodAuthEndpoint @Inject constructor(
         request = PodServiceConsentRequest(clientId = clientId, redirectUri = redirectUri, state = state, authority = authority),
         session = session,
       ),
+      ConsentLanguage.choose(language),
     )
     return withRenewedSession(pod, session, answer)
   }
@@ -261,11 +266,15 @@ class PodAuthEndpoint @Inject constructor(
   fun serviceConsentSubmit(
     @PathParam("pod") pod: String,
     @FormParam("csrf") csrf: String?,
+    @FormParam("language") language: String?,
+    @HeaderParam(HttpHeaders.ACCEPT_LANGUAGE) browserLanguage: String?,
     @FormParam("client_id") clientId: String?,
     @FormParam("scope") scopes: List<String>?,
     @FormParam("new_context") newContexts: List<String>?,
     @FormParam("new_context_scope") newContextScopes: List<String>?,
     @FormParam("action") action: String?,
+    @FormParam("approval") approval: String?,
+    @FormParam("durable") durable: String?,
     @CookieParam(PodBrowserCookies.SESSION) sessionCookie: String?,
   ): Response {
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
@@ -280,10 +289,13 @@ class PodAuthEndpoint @Inject constructor(
           scopes = scopes,
           newContexts = newContexts,
           newContextScopes = newContextScopes,
+          approved = approval == "manage",
+          durable = durable != null,
           action = action,
         ),
         session = session,
       ),
+      ConsentLanguage.choose(browserLanguage, language),
     )
   }
 
@@ -394,7 +406,7 @@ class PodAuthEndpoint @Inject constructor(
       errorDescription = errorDescription,
     )
     val result = podSignInCompletion.complete(bearerRoutes.hosted(podDbo), callback)
-    val answer = answer(podDbo, result)
+    val answer = answer(podDbo, result, ConsentLanguage.choose(httpHeaders.getHeaderString(HttpHeaders.ACCEPT_LANGUAGE)))
     return if (result == PodSignInResult.IdentityProviderUnavailable) answer else withPinCleared(podDbo.name, state, answer)
   }
 
@@ -412,7 +424,7 @@ class PodAuthEndpoint @Inject constructor(
     return Response.fromResponse(response).cookie(cookies.clearLoginPin(pod, checkNotNull(state))).build()
   }
 
-  private fun answer(podDbo: PodDbo, result: PodSignInResult): Response =
+  private fun answer(podDbo: PodDbo, result: PodSignInResult, language: ConsentLanguage): Response =
     when (result) {
       is PodSignInResult.Refused -> when (result.refusal) {
         BrowserSignIn.Refusal.UNKNOWN_STATE ->
@@ -436,8 +448,8 @@ class PodAuthEndpoint @Inject constructor(
 
       is PodSignInResult.SignedIn -> {
         val answer = when (val resumed = result.resumed) {
-          is PodSignInResumed.Authorize -> render(podDbo.name, resumed.result)
-          is PodSignInResumed.ServiceConsent -> render(podDbo.name, resumed.result)
+          is PodSignInResumed.Authorize -> render(podDbo.name, resumed.result, language)
+          is PodSignInResumed.ServiceConsent -> render(podDbo.name, resumed.result, language)
         }
         // Attached once to whatever the flow answered — consent page, auto-granted code, or an
         // error. [PodAuthorizeFlow] has a dozen exits and threading a cookie through each is how
@@ -483,16 +495,16 @@ class PodAuthEndpoint @Inject constructor(
   private val cookies: PodBrowserCookies get() = PodBrowserCookies(config.apiBaseUrl, isSecureDeployment)
 
   /** Whatever the authorization decided, on the wire — see [PodAuthorizeResponses]. */
-  private fun render(podName: String, result: PodAuthorizeResult): Response =
-    PodAuthorizeResponses.render(result, podName, cookies, templateRenderer, config)
+  private fun render(podName: String, result: PodAuthorizeResult, language: ConsentLanguage): Response =
+    PodAuthorizeResponses.render(result, podName, cookies, templateRenderer, config, language)
 
   /** The service consent's answers. */
-  private fun render(podName: String, result: PodServiceConsentResult): Response =
-    PodAuthorizeResponses.render(result, podName, cookies, templateRenderer, config)
+  private fun render(podName: String, result: PodServiceConsentResult, language: ConsentLanguage): Response =
+    PodAuthorizeResponses.render(result, podName, cookies, templateRenderer, config, language)
 
   /** The same, for the submission that answers it. */
-  private fun render(podName: String, result: PodConsentResult): Response =
-    PodAuthorizeResponses.render(result, podName, cookies, templateRenderer, config)
+  private fun render(podName: String, result: PodConsentResult, language: ConsentLanguage): Response =
+    PodAuthorizeResponses.render(result, podName, cookies, templateRenderer, config, language)
 
   /**
    * Reports [error] at the address a parked request was validated with.

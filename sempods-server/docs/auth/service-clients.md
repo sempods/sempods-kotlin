@@ -33,10 +33,18 @@ its [HTTP test](../../src/test/kotlin/org/sempods/example/ServiceConsentExampleH
 ### Consent
 
 The same consent serves self-registered and [operator-provisioned](../host-provisioning.md)
-services. The owner selects the complete explicit grant set. **Confirming replaces it and activates
-a provisional registration; confirming an empty selection removes every grant and keeps the
-registration active. Cancelling changes nothing.** Existing grants are preselected. Alice can
-choose existing contexts or create a private context. For a worker that creates its own child
+services. The [dialog](oauth.md#authorize-flow-overview) shows existing grants first. Alice can
+select other contexts or create a private one. Confirming replaces the individual context grants
+and activates a provisional registration. An empty selection clears those grants and keeps the
+registration active. Cancelling leaves the registration and its grants unchanged.
+
+For [management of all areas](oauth.md#managing-all-areas), open the service consent URL with
+`authority=manage-areas`. This adds the namespace grant on its own and keeps the service's other
+grants. An ordinary selection leaves the namespace grant in place. Both changes apply to tokens
+already issued. The separate [pod management authority](#managing-a-pod-as-a-service) can also
+manage other people's grants and changes what the service's tokens can do.
+
+For a worker that creates its own child
 contexts, she can create `apps/notes-sync` and grant it
 `https://pods.example/alice/_system/contexts/apps/notes-sync#write**`, which reads and writes that
 subtree, and `#manage` on the same context, which creates and deletes contexts in it and reads
@@ -177,7 +185,7 @@ the owner grants once. For Alice's pod and the console `did:web:console.example`
 | Step | Pod-relative call | What happens |
 |---|---|---|
 | 1. Register | [As a `did:web` service](#didweb-services) | A provisional registration with no grants |
-| 2. Ask Alice | `GET /_system/auth/service-consent?client_id=did%3Aweb%3Aconsole.example&state=…&authority=manage` | The page names the authority and has no contexts to tick. Confirming grants it and activates the registration. |
+| 2. Ask Alice | `GET /_system/auth/service-consent?client_id=did%3Aweb%3Aconsole.example&state=…&authority=manage` | The owner checks the approval box and confirms the authority. This also activates the registration. |
 | 3. Get a token | `POST /_system/auth/token` with Client Credentials, no `scope` | The token carries `contexts:manage grants:manage`; `grants:manage` alone where Alice approved it on a pod that serves no [context management](oauth.md#managing-contexts) |
 | 4. Manage contexts | `GET`, `PUT` and `DELETE /_system/contexts…` | As with [`contexts:manage`](oauth.md#managing-contexts): every context shows as `manage` alone |
 | 5. Manage grants | `GET`, `PUT` and `DELETE /_system/auth/grants…` | [The grants on each context](#managing-grants), withdrawing a direct one, and setting a person's |
@@ -341,7 +349,7 @@ two delegations, one under each of them, and withdrawing Bob's leaves Carol's. A
 the context from an ancestor answers `409`. The owner's apps are withdrawn under `apps`.
 
 Revoking an app ends what one holder gave it on every context, the refresh tokens it holds for
-them, and the consent they gave, as the consent page's "Remove access" does. The app's next request
+them, and the consent they gave, as the consent page's "Disconnect app" does. The app's next request
 reaches none of those grants, its refresh token is answered `invalid_grant`, a consent page rendered
 before cannot hand the access back, and the app asks for consent again to come back. An access token
 carrying `public-read` still reads the public contexts until it expires, as a request without a token

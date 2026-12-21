@@ -549,6 +549,8 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
     val body = response.responseBody
     assertTrue(body.contains("instructions"), "TestHttpResponse should contain instructions field")
     assertTrue(body.contains("oauth-protected-resource"), "Instructions should reference .well-known metadata")
+    val instructions = objectMapper.readTree(body).path("result").path("instructions").asString()
+    assertTrue("must select \"All public areas\"" in instructions, "Public reading needs an explicit choice")
     assertTrue(body.contains("create_resource"), "Instructions should describe write tools")
   }
 

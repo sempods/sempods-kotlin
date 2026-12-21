@@ -186,7 +186,7 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
     val serviceDialog = words(services.open(pod, sync.clientId, cookie).responseBody)
 
     for (dialog in listOf(appDialog, serviceDialog)) {
-      assertTrue("Manage every context:" in dialog, dialog)
+      assertTrue("Manage this area" in dialog, dialog)
       assertFalse("give others access" in dialog || "withdraw others" in dialog, dialog)
       assertFalse("does not ask you each time" in dialog, dialog)
     }

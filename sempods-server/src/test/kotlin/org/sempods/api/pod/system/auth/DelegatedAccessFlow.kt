@@ -92,7 +92,7 @@ internal class DelegatedAccessFlow {
       /** @param formId `consentForm` for delegated access, `serviceConsentForm` for a service consent. */
       fun of(response: TestHttpResponse, formId: String = "consentForm"): ConsentPage {
         assertEquals(200, response.statusCode, "no consent page: ${response.getHeader("Location")} ${response.responseBody}")
-        val form = checkNotNull(Regex("""<form id="$formId".*?</form>""", RegexOption.DOT_MATCHES_ALL).find(response.responseBody)) {
+        val form = checkNotNull(Regex("""<form\b[^>]*\sid="$formId".*?</form>""", RegexOption.DOT_MATCHES_ALL).find(response.responseBody)) {
           "no consent form: ${response.responseBody}"
         }.value.replace(Regex("<template.*?</template>", RegexOption.DOT_MATCHES_ALL), "")
         val action = unescape(checkNotNull(Regex("""<form[^>]*\saction="([^"]*)"""").find(form)).groupValues[1])
@@ -106,7 +106,7 @@ internal class DelegatedAccessFlow {
           .flatMap { select -> Regex("<option\\b[^>]*>").findAll(select.groupValues[2]).map { it.value } }
           .toList()
         fun grants(tag: String): List<String> = attribute(tag, "value").orEmpty().split(' ').filter { it.isNotBlank() }
-        val durable = inputs.singleOrNull { attribute(it, "name") == "durable" }
+        val durable = inputs.singleOrNull { attribute(it, "id") == "durableToggle" }
         return ConsentPage(
           action = action,
           hidden = hidden,
@@ -159,9 +159,13 @@ internal class DelegatedAccessFlow {
     scope: String? = null,
     prompt: String? = null,
     state: String = "delegated",
+    authority: String? = null,
+    language: String? = null,
   ): TestHttpResponse {
     val request = authorizationRequest(pod, app, state)
     scope?.let { request.addQueryParam("scope", it) }
+    authority?.let { request.addQueryParam("authority", it) }
+    language?.let { request.addHeader("Accept-Language", it) }
     prompt?.let { request.addQueryParam("prompt", it) }
     return request.addHeader("Cookie", cookie).setFollowRedirect(false).execute()
   }
@@ -185,17 +189,23 @@ internal class DelegatedAccessFlow {
     durable: Boolean = page.durableTicked,
     action: String? = null,
     extra: List<Pair<String, String>> = emptyList(),
+    approveManagement: Boolean = false,
   ): TestHttpResponse {
     require(page.offered.containsAll(scopes)) { "the page does not offer ${scopes - page.offered}" }
     require(newContexts.isEmpty() || page.has("newContextInput")) { "the page offers no context creation" }
     require(!durable || page.has("durableToggle")) { "the page offers no lifetime control" }
     action?.let { require(page.has(BUTTONS.getValue(it))) { "the page renders no $it button" } }
+    require(!approveManagement || page.has("approvalToggle"))
     val fields = page.hidden.toList() +
+      listOfNotNull(if (approveManagement) "approval" to "manage" else null) +
       scopes.map { "scope" to it } +
       newContexts.flatMap { (path, permissions) ->
         listOf("new_context" to path) + permissions.map { "new_context_scope" to "$path#$it" }
       } +
-      listOfNotNull(if (durable) "durable" to "1" else null, action?.let { "action" to it }) +
+      listOfNotNull(
+        if (page.has("durableToggle")) "durable" to (if (durable) "1" else "0") else null,
+        action?.let { "action" to it },
+      ) +
       extra
     return http.preparePost(page.action)
       .addHeader("Content-Type", "application/x-www-form-urlencoded")

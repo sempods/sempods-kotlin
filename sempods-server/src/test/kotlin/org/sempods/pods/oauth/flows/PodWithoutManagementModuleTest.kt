@@ -134,7 +134,7 @@ class PodWithoutManagementModuleTest : SempodsIntegrationTest() {
     assertEquals(false, screen.contextLifecycle)
 
     val form = PodServiceConsentForm(
-      csrf = screen.csrfToken, clientId = service.did, scopes = null, newContexts = null, newContextScopes = null, action = null,
+      csrf = screen.csrfToken, clientId = service.did, scopes = null, newContexts = null, newContextScopes = null, action = null, approved = true,
     )
     val confirmed = serviceConsent(both).submit(pod.hosted, form, ownerSession(pod))
 

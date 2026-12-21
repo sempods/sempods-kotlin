@@ -375,7 +375,7 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
       flow.authorize(owned.pod, request(scope = PUBLIC_READ_SCOPE, prompt = "consent"), owned.session),
     ).screen
     assertTrue(owned.readScope in screen.binding.offeredGrants)
-    assertTrue(!screen.binding.publicReadOffered && !screen.publicReadPreselected)
+    assertTrue(screen.binding.publicReadOffered && !screen.publicReadPreselected)
 
     owned.grant(owned.readScope)
     owned.answered()
@@ -388,11 +388,15 @@ internal class PodAuthorizeFlowTest : PodBrowserFlowTest() {
   }
 
   @Test
-  fun `a signed-in person with no grants on a private pod gets consent_required`() {
+  fun `a signed-in person with no grants on a private pod can only opt into requested public-read`() {
     val pod = sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
     val stranger = SessionPrincipal("https://id.test/${randomId()}", emptyList(), Instant.now().minusSeconds(60))
 
-    val delivery = redirectedError(flow.authorize(pod, request(scope = PUBLIC_READ_SCOPE), stranger))
+    val screen = assertIs<PodAuthorizeResult.Consent>(flow.authorize(pod, request(scope = PUBLIC_READ_SCOPE), stranger)).screen
+    assertTrue(screen.binding.publicReadOffered && !screen.publicReadPreselected)
+    assertTrue(screen.binding.offeredGrants.isEmpty() && !screen.binding.contextCreationOffered)
+
+    val delivery = redirectedError(flow.authorize(pod, request(), stranger))
     assertEquals(OAuthErrorCode.CONSENT_REQUIRED, delivery.code)
     assertEquals("no app-specific scopes available for this user", delivery.description)
   }

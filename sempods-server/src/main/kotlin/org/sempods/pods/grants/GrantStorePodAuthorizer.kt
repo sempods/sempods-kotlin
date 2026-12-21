@@ -19,9 +19,7 @@ import org.sempods.spec.PodRef
  * sanitized here and carried through unchanged.
  *
  * `public-read` is **additive**: the effective contexts are the resolved grants ∪ the pod's public
- * contexts, and the second half only if the token carries the scope. The consent UI pre-checks it,
- * but a user may deselect it, and then the bearer sees its explicit grants and nothing else. See
- * `SPS-GRANT-020` (sempods-spec).
+ * contexts, and the second half only if the token carries the scope (`SPS-GRANT-020`).
  *
  * A token carrying one of [PodScopeValidator.privilegedFeatureScopes] reaches no data at all. That
  * has to be said here rather than left to the scope set, because context permissions never travel

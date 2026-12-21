@@ -108,6 +108,7 @@ class PodSignInCompletion @Inject internal constructor(
             clientId = pending.clientId,
             redirectUri = pending.redirectUri,
             state = pending.clientState,
+            authority = pending.serviceAuthority,
             // What the flow wrote when it parked the request, after reading it: nothing to refuse.
             terms = PodAuthorizeTerms.Read(
               responseType = setOf("code"),
