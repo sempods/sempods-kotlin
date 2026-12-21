@@ -474,10 +474,14 @@ abstract class ConnectionGraphStore private constructor(
 
   private fun Throwable.timedOutReading(): Boolean = generateSequence(this) { it.cause }.any { it is SocketTimeoutException }
 
-  /** [query]'s time limit and bindings, and [within] as its dataset unless that is `null`. */
+  /**
+   * [query]'s time limit, bindings and inferred statements, and [within] as its dataset unless that
+   * is `null`. RDF4J's SPARQL client does not pass the inferred statements on.
+   */
   private fun <Q : Query> Q.limitedTo(query: SparqlRead, within: Dataset?): Q = apply {
     // Whole seconds, rounded up: RDF4J reads zero as no limit at all.
     maxExecutionTime = ((query.timeout.toMillis() + 999) / 1000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+    includeInferred = query.includeInferred
     if (within != null) dataset = within
     query.bindings.forEach { (name, value) -> setBinding(name, value) }
   }

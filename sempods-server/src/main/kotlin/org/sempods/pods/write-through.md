@@ -260,7 +260,8 @@ pod's write block, and again after an apply failed:
 
 1. the journal's records after the sequence the store applied, up to the head, each applied with
    all its parts as `PodGraphStore.apply` applies a record;
-2. a check of the state reached, every quad of the pod's contexts, against the head's hash.
+2. a check of the state reached, every quad written to the pod's contexts and none the store
+   infers, against the head's hash.
 
 Then the journal deletes the records below the store's sequence. A store that applied none while
 the pod has a head replays from record 0, and finds a gap where the records it needs were deleted:

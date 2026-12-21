@@ -14,9 +14,14 @@ import java.time.Duration
  * It reports that with RDF4J's [org.eclipse.rdf4j.query.QueryInterruptedException], whether before
  * the first row or while the result is read, so the pod layer can tell the caller the bound was
  * reached.
+ *
+ * Where [includeInferred] is `false`, the store answers from the statements written to it alone,
+ * none it infers. The pod layer reads a pod's state that way to check it against the journal's hash,
+ * which counts written statements only.
  */
 data class SparqlRead @JvmOverloads constructor(
   val text: String,
   val timeout: Duration,
   val bindings: Map<String, Value> = emptyMap(),
+  val includeInferred: Boolean = true,
 )

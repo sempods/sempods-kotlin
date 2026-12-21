@@ -87,7 +87,14 @@ internal class KeptStore(
   private companion object {
     val values: SimpleValueFactory = SimpleValueFactory.getInstance()
 
-    /** Every quad of the pod, each in its context. Generous, since a pod may be large. */
-    val ALL_QUADS = SparqlRead("SELECT ?s ?p ?o ?g WHERE { GRAPH ?g { ?s ?p ?o } }", Duration.ofMinutes(10))
+    /**
+     * Every quad written to the pod, each in its context, none the store infers: the journal's hash
+     * counts written quads alone. Generous, since a pod may be large.
+     */
+    val ALL_QUADS = SparqlRead(
+      "SELECT ?s ?p ?o ?g WHERE { GRAPH ?g { ?s ?p ?o } }",
+      Duration.ofMinutes(10),
+      includeInferred = false,
+    )
   }
 }

@@ -7,9 +7,11 @@ import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
 import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.model.vocabulary.RDF
+import org.eclipse.rdf4j.model.vocabulary.RDFS
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
+import org.eclipse.rdf4j.sail.inferencer.fc.SchemaCachingRDFSInferencer
 import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -74,7 +76,12 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
   /** The deployment's store: one repository that keeps every pod, as long as the test runs. */
   private val repository: Repository = SailRepository(MemoryStore()).apply { init() }
 
-  private val backend = object : PodGraphStores {
+  /** A store that infers statements from those written to it. */
+  private val inferring: Repository = SailRepository(SchemaCachingRDFSInferencer(MemoryStore())).apply { init() }
+
+  private val backend = backendOver(repository)
+
+  private fun backendOver(repository: Repository) = object : PodGraphStores {
     override fun forPod(pod: PodRef): PodGraphStore = PodGraphStoresTestImpl.storeOver(pod, repository)
     override fun create(pod: PodRef) = Unit
     override fun drop(pod: PodRef) {
@@ -93,10 +100,11 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
     faults.afterHeadMove = {}
     faults.beforeApply = {}
     repository.shutDown()
+    inferring.shutDown()
   }
 
   /** What a server start builds: the pod layer's stores, which know nothing of any pod yet. */
-  private fun start() = JournaledStores(backend, sempodsFacade, journal, writer, PodWriteBlocks())
+  private fun start(stores: PodGraphStores = backend) = JournaledStores(stores, sempodsFacade, journal, writer, PodWriteBlocks())
 
   private fun newPod(): Pair<PodDbo, PodRef> = sempodsTestFactory.newPod(createPublicContext = false).let { it to sempodsTestFactory.ref(it) }
 
@@ -227,6 +235,26 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
 
     assertEquals(named(pod, "a", "A").toSet(), stores.held(pod))
     assertEquals(1L, applied(pod))
+  }
+
+  @Test
+  fun `a store that infers statements meets the head's hash after a restart`() {
+    val (row, pod) = newPod()
+    val stores = backendOver(inferring)
+    val place = Values.iri("https://schema.org/Place")
+    val subject = Values.iri("${pod.uri}/venue")
+    // The store infers `venue a schema:Thing` beside the two statements written to it.
+    start(stores).add(
+      pod,
+      listOf(
+        Values.getValueFactory().createStatement(place, RDFS.SUBCLASSOF, Values.iri("https://schema.org/Thing"), context(pod)),
+        Values.getValueFactory().createStatement(subject, RDF.TYPE, place, context(pod)),
+      ),
+    )
+
+    start(stores).add(pod, named(pod, "b", "B"))
+
+    assertEquals(2L, journal.head(row.pid)?.sequence, "the restart found no finding that refuses writes")
   }
 
   @Test
