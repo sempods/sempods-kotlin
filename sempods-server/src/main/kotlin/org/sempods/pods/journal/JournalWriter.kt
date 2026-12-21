@@ -62,7 +62,8 @@ internal interface JournaledStore {
  *
  * 1. The net change against the store, which holds the state at the head. On a volatile store, a
  *    change that would leave a restart base row bigger than one document holds fails here. A kept
- *    store's first change starts the pod's chain at the state it holds.
+ *    store's first change starts the pod's chain at the state it holds; where that fails, the store
+ *    is discarded and brought to the head again.
  * 2. Stage the record under `head + 1`, and move the head to it ([PodJournal.decide]). Once the head
  *    moved, the write happened.
  *    Where the decision ends without an answer, the store is discarded and brought to the head again.
@@ -99,7 +100,14 @@ internal class JournalWriter @Inject constructor(
     }
     val net = store.changeOf(change) ?: return CommitReceipt.unchanged()
     if (store.volatile) restartBase.requireRowsFit(pod, net, store::statementsOf)
-    val head = current ?: start(store)
+    val head = current ?: try {
+      start(store)
+    } catch (e: Exception) {
+      // The chain may have started without the store applying record 0. The next request brings
+      // the store to the head, with record 0 where the head is there.
+      store.discard()
+      throw e
+    }
     val added = (net as? ChangeRecord.Change.Data)?.added ?: EMPTY
     val removed = when (net) {
       is ChangeRecord.Change.Data -> net.removed
@@ -160,6 +168,7 @@ internal class JournalWriter @Inject constructor(
     val pod = store.podId
     val head = journal.start(pod, store.state(), writer, newWriteId())
     val start = journal.records(pod, after = -1, upTo = 0).complete.single()
+    faults.beforeApply(start)
     store.applyRecord(start)
     return head
   }

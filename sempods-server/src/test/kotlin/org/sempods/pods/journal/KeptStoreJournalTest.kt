@@ -213,6 +213,23 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a store that failed to apply record 0 comes to the head on the pod's next write`() {
+    val (row, pod) = newPod()
+    val stores = start()
+    faults.beforeApply = { if (it.sequence == 0L) throw IllegalStateException("the store is away") }
+
+    assertFailsWith<IllegalStateException> { stores.add(pod, named(pod, "a", "A")) }
+    faults.beforeApply = {}
+    assertEquals(0L, journal.head(row.pid)?.sequence, "the chain started")
+    assertEquals(null, applied(pod), "the store applied no record")
+
+    stores.add(pod, named(pod, "a", "A"))
+
+    assertEquals(named(pod, "a", "A").toSet(), stores.held(pod))
+    assertEquals(1L, applied(pod))
+  }
+
+  @Test
   fun `a record staged and never decided is never applied, and the next write takes its place`() {
     val (row, pod) = newPod()
     val stores = start()

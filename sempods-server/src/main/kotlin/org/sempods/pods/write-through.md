@@ -78,7 +78,9 @@ in-memory store under its write lock:
    context. A delta that changes nothing ends here, with no record. On the in-memory store, a delta
    that would leave a restart base row over 15 MiB fails here too: the base could never write that
    row, and would stop at its record for good. A kept store that applied no record yet starts the
-   pod's chain here: record 0 carries the hash of what it holds, and the store applies it.
+   pod's chain here: record 0 carries the hash of what it holds, and the store applies it. Where
+   that fails, the write fails, and the pod's next request brings the store to the head with
+   record 0.
 2. **Stage.** The writer writes the record under `head + 1`, with the state hash moved by the net
    delta. A large record goes in parts, part 0 first; each names its index and how many there are.
    A record above the head is not decided.
