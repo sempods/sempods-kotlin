@@ -51,6 +51,13 @@ module registering a route goes through), `JaxRsApplicationModule.declareSecretP
 the logs — `../logging.md` §"Three rules"), and `FindAdapter` in `SempodsModule` — and each is documented where it is opened. A binder a module opens and fills by
 itself, like `SempodsAuthModule`'s `Set<OidcProviderClient>`, is not this exception and needs none.
 
+**A deployment swaps a server default with `Modules.override`.** `SempodsModule` binds a default
+for the seams a deployment may replace, `PodGraphStores` (in memory) and `AsyncWork` among them. A
+composition that takes another installs its module over it:
+`Modules.override(SempodsModule()).with(NativeGraphStoreModule(config))`. Installed beside
+`SempodsModule` instead, the module's binding collides with the default and the injector refuses to
+build.
+
 **Environment reads select bindings, not values.** A module may read the environment to pick *which*
 binding is active: `AI_PROVIDER` in `SempodsModule.bindAiService`, `SEMPODS_MEDIA_BACKEND` in
 `SempodsMediaModule`. A value a bound object needs is not that — it arrives from the composition, in

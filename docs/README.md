@@ -19,6 +19,8 @@ For the distinction between required protocol behavior and optional modules, sta
 - [Identity service](../sempods-auth/README.md): [details](../sempods-auth/docs/identity-service.md)
 - [Shared auth library](../sempods-auth-core/README.md)
 - [Hosted MCP service](../sempods-mcp/docs/README.md)
+- [NativeStore graph store](../sempods-graph-store-sail-native/README.md): pod statements on disk,
+  one store per pod or one for all
 - [MongoDB document contract](../sempods-commons-mongo/docs/document-contract.md)
 - [Java base image](../deployments/java-base/README.md) of the service containers
 
