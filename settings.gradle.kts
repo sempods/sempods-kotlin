@@ -148,6 +148,7 @@ include(
   "sempods-client-rdf4j",
   "sempods-context-management",
   "sempods-control-plane-client",
+  "sempods-graph-store-sail-lmdb",
   "sempods-mcp",
   "sempods-mcp-core",
   "sempods-media",

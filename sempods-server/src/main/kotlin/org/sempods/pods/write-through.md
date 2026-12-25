@@ -27,7 +27,8 @@ A pod's store is one of two kinds:
 - **The in-memory store** (`MemoryStore` behind each `InMemoryPodRepository`) is volatile. It comes
   back from the **restart base**: the consumer of the journal that keeps the pod's quads as
   `resources` rows, one per `(resource, context)`, with its checkpoint.
-- **A kept store**, a deployment's own `PodGraphStores`, keeps its statements and, beside them, the
+- **A kept store**, such as `LmdbGraphStores` in
+  [`sempods-graph-store-sail-lmdb`](../../../../../../../sempods-graph-store-sail-lmdb/README.md), keeps its statements and, beside them, the
   sequence of the last record it applied (`PodGraphStore.applied`). It moves both in one transaction
   (`apply`), so it needs no restart base. `ConnectionGraphStore` keeps the sequence as
   `<{pod}/_system/journal> rdf:value 7` in the graph of that IRI, outside the pod's contexts.

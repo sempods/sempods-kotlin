@@ -192,6 +192,8 @@ sempods-model/      the contract as code — service interfaces, URI builder, on
 sempods-media/      the media contract a pod and its clients share
 sempods-server/     the pod server: RDF4J store, contexts, OAuth, SPARQL, AI layer, MCP
 sempods-media-s3/   the S3 binding of the media seam
+sempods-graph-store-sail-lmdb/
+                    a graph store that keeps each pod's statements on disk (RDF4J LmdbStore)
 sempods-context-management/
                     context creation and deletion, the spec's optional context-management module
 sempods-pod-management/

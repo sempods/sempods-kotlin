@@ -21,7 +21,9 @@ interface PodGraphStores {
 
   /**
    * Sets up [pod]'s store, empty. The pod server calls it before it writes the pod's registry row,
-   * so a pod is never served without a store. A store that is there already stays as it is.
+   * so a pod is never served without a store. A store that is there already stays as it is. The pod
+   * server asks [forPod] first, and creates no pod under a name whose store applied records already
+   * ([PodGraphStore.applied]): they are an earlier pod's.
    *
    * The pod server calls this and [drop] in the pod's write block: no write to the pod and no other
    * create or drop of its name runs in this process meanwhile, so a store that addresses pods by
@@ -32,9 +34,10 @@ interface PodGraphStores {
   /**
    * Removes [pod]'s store, every statement in it and the sequence it applied
    * ([PodGraphStore.applied]): a pod created again under the name starts with a store that applied
-   * none. The pod server calls it while the pod's registry row is still there, or when writing that
-   * row failed after [create]. The one way a resource goes from all its contexts at once. Dropping a
-   * store that is not there does nothing.
+   * none. The pod server calls it while the pod's registry row is still there, when writing that row
+   * failed after [create], or for a store that applied records under a name no pod has; [PodRef.owner]
+   * is empty then. The one way a resource goes from all its contexts at once. Dropping a store that
+   * is not there does nothing.
    */
   fun drop(pod: PodRef)
 }

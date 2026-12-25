@@ -39,6 +39,7 @@ val publishedModules = listOf(
   "sempods-client-rdf4j",
   "sempods-context-management",
   "sempods-control-plane-client",
+  "sempods-graph-store-sail-lmdb",
   "sempods-mcp",
   "sempods-mcp-core",
   "sempods-media",
@@ -653,6 +654,8 @@ subprojects {
         // written into the template. 30 is not whole days, which the dialog then has to say in hours.
         environment("SEMPODS_SESSION_CONNECTION_IDLE_HOURS", 30)
       }
+      // The end-to-end suite starts a pod server composed with the LMDB backend.
+      ":sempods-graph-store-sail-lmdb" -> environment("SEMPODS_HTTP_PORT", testPortBase + 30)
     }
   }
 

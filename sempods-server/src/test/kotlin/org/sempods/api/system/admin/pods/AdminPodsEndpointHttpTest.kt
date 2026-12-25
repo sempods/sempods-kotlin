@@ -8,17 +8,24 @@ import org.sempods.SempodsModule
 import org.sempods.SempodsTestSetup
 import org.sempods.commons.logging.CapturedLog
 import org.sempods.admin.AdminAuthorizerObserver
+import org.sempods.client.SempodsStatusException
 import org.sempods.pods.mongo.persist.PodDao
+import org.sempods.pods.store.PodGraphStoresTestImpl
+import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.spec.PodRef
 import org.sempods.commons.tests.TestUtil.randomId
 import org.sempods.commons.okhttp.TestHttpClient
 import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.controlplane.CreatePodResult
 import org.sempods.controlplane.OwnedPod
+import org.eclipse.rdf4j.repository.sail.SailRepository
+import org.eclipse.rdf4j.sail.memory.MemoryStore
 import org.junit.jupiter.api.Test
 import tools.jackson.databind.ObjectMapper
 import java.net.URI
 import java.net.URLEncoder
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -203,6 +210,30 @@ class AdminPodsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, again.status)
     assertEquals(CreatePodResult.alreadyExists, again.body)
     assertEquals(originalOwner, assertNotNull(podDao.fetchByName(pod)).owner, "owner must be untouched")
+  }
+
+  @Test
+  fun `PUT refuses a name whose store an earlier pod left, until the name is deleted`() = withSetup {
+    val pod = newPodName()
+    val admin = adminAs()
+    val repository = SailRepository(MemoryStore()).apply { init() }
+    val kept = object : PodGraphStores {
+      override fun forPod(pod: PodRef) = PodGraphStoresTestImpl.storeOver(pod, repository)
+      override fun create(pod: PodRef) = Unit
+      override fun drop(pod: PodRef) = forPod(pod).clearPod()
+    }
+    graphStores.answerWith(kept)
+    val earlier = PodRef(uri = URI("${SempodsModule.config.apiBaseUrl}$pod"), name = pod, owner = newOwnerWebId())
+    kept.forPod(earlier).apply(0, change = null)
+
+    val refused = assertFailsWith<SempodsStatusException> { admin.createPod(pod, "owner-${randomId()}@test.com") }
+    assertEquals(409, refused.status)
+    assertNull(podDao.fetchByName(pod))
+    assertEquals(0L, kept.forPod(earlier).applied(), "the refusal leaves the store")
+
+    assertEquals(204, admin.deletePod(pod).status)
+    assertNull(kept.forPod(earlier).applied())
+    assertEquals(CreatePodResult.created, admin.createPod(pod, "owner-${randomId()}@test.com").body)
   }
 
   @Test

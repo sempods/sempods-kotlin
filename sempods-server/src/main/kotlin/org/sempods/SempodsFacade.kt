@@ -22,6 +22,7 @@ import org.sempods.pods.mongo.persist.toRef
 import org.sempods.pods.oauth.serviceclients.persist.PodServiceAuditLogDao
 import org.sempods.pods.oauth.serviceclients.PodServiceClientStore
 import org.sempods.pods.store.spi.PodGraphStores
+import org.sempods.spec.PodRef
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -88,18 +89,30 @@ class SempodsFacade @Inject internal constructor(
    * Deletes the pod named [pod], if there is one. All of it runs in the name's write block
    * ([PodWriteBlocks]), the cache eviction too, so no write to the pod still holds the repository it
    * evicts; [deletePod] by id takes the same block again.
+   *
+   * Where no pod has the name, the store an earlier pod left under it goes
+   * ([JournaledStores.dropLeftBehind]).
    */
   internal fun deletePod(pod: String) {
     // Ahead of the lookup, so `pod` is still whatever the admin route was called with. Deleting an
-    // unknown pod is a no-op by contract, and a name that is not a pod name never becomes one.
+    // unknown pod succeeds by contract, and a name that is not a pod name never becomes one.
     logger.info { "Delete pod ${LogSafeText.of(pod)}" }
     writeBlocks.run(pod) {
       // By name as well, so a repository still cached for a pod another replica deleted goes too.
       podRepositoryCacheProvider.get().invalidate(pod)
       podIdCache.clear()
-      getPodId(pod = pod)?.let { deletePod(it) }
+      val podId = getPodId(pod = pod)
+      when {
+        podId != null -> deletePod(podId)
+        isPodName(pod) -> journaledStoresProvider.get().dropLeftBehind(unowned(pod))
+      }
     }
   }
+
+  private fun isPodName(name: String): Boolean = runCatching { SempodsUriBuilder.checkPodName(name) }.isSuccess
+
+  /** The pod [name] would name, where none has it. */
+  private fun unowned(name: String) = PodRef(uri = sempodsUriBuilder.buildPodUri(name), name = name, owner = "")
 
   /**
    * Deletes the pod stored under [podId] — the instance its caller read, and no other. Every row

@@ -56,6 +56,10 @@ the stored owner, name and description. It sets up no management service either.
 answers the pod as [listing an owner's pods](#listing-an-owners-pods) does, plus `exists`, so a
 caller can confirm the owner before it records the pod for a person.
 
+A `409` creates nothing: the store of an earlier pod of that name is still there. It can happen where
+the server [keeps its stores on disk](../../sempods-graph-store-sail-lmdb/README.md#a-pod-created-over-an-old-store).
+[Deleting](#deleting-a-pod) the name removes that store.
+
 ## Sandbox via an app root
 
 The first provisioning creates or ensures the private context
@@ -147,8 +151,10 @@ Without `owner` the change does not depend on the owner, and an unknown pod is a
 ## Deleting a pod
 
 `DELETE {hostUrl}/_system/admin/pods/{podName}` deletes the pod and its data. It answers `204`,
-also for a pod that was never there. The pod's media stay until the sweep removes them after the
-grace period; [media lifecycle](../../docs/media.md#lifecycle) has the details.
+also for a pod that was never there. Without a pod of that name, it removes the store an earlier pod
+may have left under it, and with it the last copy of those statements. The pod's media stay until the
+sweep removes them after the grace period; [media lifecycle](../../docs/media.md#lifecycle) has the
+details.
 
 A caller deleting for an owner checks the owner first, for example through the listing above.
 Between that check and the delete, the pod can be deleted and its name taken by another owner. To

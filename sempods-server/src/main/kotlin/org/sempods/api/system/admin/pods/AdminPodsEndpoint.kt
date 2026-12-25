@@ -144,6 +144,9 @@ class AdminPodsEndpoint @Inject internal constructor(
    * member included. A deployment without `:sempods-pod-management` offers no such authority, and
    * answers the member 400 ([ServedModules.serviceManagementScopes]).
    *
+   * A name under which an earlier pod left its store is a 409, and nothing is created: the new owner
+   * would read the earlier pod's statements. Deleting the name removes that store ([deletePod]).
+   *
    * The pod's store is set up before its row as well ([PodGraphStores.create]). Each stage takes back
    * what was staged when it fails, the management client and the store:
    *
@@ -197,6 +200,16 @@ class AdminPodsEndpoint @Inject internal constructor(
       val podId = ObjectId()
       val hosted = PodDbo(id = podId, name = pod, owner = ownerWebId, displayName = displayName, description = description)
         .toHostedPod(sempodsUriBuilder)
+      // No pod has the name, so a store that applied records is an earlier pod's: MongoDB was set up
+      // anew over a kept store, say. Refused rather than dropped, since those statements may be the
+      // only copy of a pod whose row this server cannot see.
+      if (podGraphStores.forPod(hosted.ref)?.applied() != null) {
+        logger.warn { "Admin '$adminClientId' was refused pod '$pod': the store of an earlier pod of that name is still there" }
+        throw WebApplicationException(
+          errorResponse(409, "the store of an earlier pod '$pod' is still there; delete '$pod' to remove it, then create the pod"),
+        )
+      }
+
       managementClient?.let { clientId ->
         podServiceClientProvisioning.provisionManagement(
           pod = hosted,
@@ -265,9 +278,10 @@ class AdminPodsEndpoint @Inject internal constructor(
    * Deletes the pod and everything cascading from it (RDF resources, contexts, grants, tokens,
    * service-client registrations, audit log — see [org.sempods.SempodsFacade.deletePod]).
    *
-   * Without `owner`, idempotent: deleting an unknown pod is a no-op and still answers 204. Callers
-   * keeping their own per-pod state (a stored credential row, say) clean that up on their side —
-   * the server does not know about it.
+   * Without `owner`, idempotent: deleting an unknown pod answers 204 as well. It removes nothing but
+   * the store an earlier pod may have left under the name, which [createPod] refuses to take over.
+   * Callers keeping their own per-pod state (a stored credential row, say) clean that up on their
+   * side — the server does not know about it.
    *
    * With `owner`, a precondition: the pod is deleted only while its stored owner is that WebID or
    * its URN twin ([WebIdUriDeriver.derivableAliases]), as the listing matches it. 204 deleted, 412
@@ -313,8 +327,8 @@ class AdminPodsEndpoint @Inject internal constructor(
   private fun deleteUnconditionally(adminClientId: String, pod: String): Response {
     sempodsFacade.deletePod(pod)
 
-    // Unlike the create above, this route never resolves the name: deleting an unknown pod is a
-    // no-op that still answers 204, so nothing has vouched for `pod` by the time it is logged.
+    // Unlike the create above, this route never resolves the name: deleting an unknown pod still
+    // answers 204, so nothing has vouched for `pod` by the time it is logged.
     logger.info { "Admin '$adminClientId' deleted pod '${LogSafeText.of(pod)}'" }
     return Response.noContent().build()
   }
