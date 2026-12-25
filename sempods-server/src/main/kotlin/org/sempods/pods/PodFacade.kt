@@ -1,6 +1,7 @@
 package org.sempods.pods
 
 import com.google.inject.Inject
+import io.github.oshai.kotlinlogging.KotlinLogging
 import org.bson.types.ObjectId
 import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.commons.jaxrs.errors.ApiException
@@ -371,22 +372,31 @@ class PodFacade @Inject internal constructor(
 
   /**
    * What a slot write did: whether the store [changed], and the [slot]'s statements in the context
-   * after it, in the form the store holds them.
+   * after it.
    */
   internal class SlotWrite(val changed: Boolean, val slot: Model)
 
   /**
-   * [write] for a slot. The slot after it comes from the read before it and the receipt, not from
-   * another read: a write whose store failed to apply it happened, and is answered as one, while a
-   * read already fails ([org.sempods.pods.journal.PodStoreUnavailableException]).
+   * [write] for the slot `(subject, predicate)`, which is read again after it: the store may spell a
+   * value another way than the receipt does. RDF4J's MemoryStore holds `"Red"@en-gb` as the
+   * `"Red"@en-GB` it holds elsewhere.
+   *
+   * A write whose store failed to apply it happened, and is answered as one, whatever the read fails
+   * with. The slot then comes from [current] and the receipt.
    */
-  private fun writeSlot(pod: PodRef, subject: IRI, context: IRI, current: Model, target: Model): SlotWrite {
+  private fun writeSlot(pod: PodRef, subject: IRI, predicate: IRI, context: IRI, current: Model, target: Model): SlotWrite {
     val receipt = write(pod, subject, context, current = current, target = target)
-    val slot = LinkedHashModel(current).apply {
-      removeAll(receipt.removed)
-      addAll(receipt.added)
+    if (!receipt.changed) return SlotWrite(changed = false, slot = current)
+    val slot = try {
+      slotIn(pod, subject, predicate, context)
+    } catch (e: Exception) {
+      logger.warn(e) { "Pod '${pod.name}' cannot read the slot it wrote; its tag comes from the write's receipt" }
+      LinkedHashModel(current).apply {
+        removeAll(receipt.removed)
+        addAll(receipt.added)
+      }
     }
-    return SlotWrite(changed = receipt.changed, slot = slot)
+    return SlotWrite(changed = true, slot = slot)
   }
 
   /**
@@ -427,7 +437,7 @@ class PodFacade @Inject internal constructor(
     val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
     val target = newSlotStatements.mapTo(LinkedHashModel()) { values.createStatement(subject, predicate, it, context) }
-    writeSlot(pod, subject, context, current = slotIn(pod, subject, predicate, context), target = target)
+    writeSlot(pod, subject, predicate, context, current = slotIn(pod, subject, predicate, context), target = target)
   }
 
   /**
@@ -449,7 +459,7 @@ class PodFacade @Inject internal constructor(
     val context = contextUri.toIri()
     val current = slotIn(pod, subject, predicate, context)
     val target = LinkedHashModel(current).apply { add(subject, predicate, value, context) }
-    writeSlot(pod, subject, context, current = current, target = target)
+    writeSlot(pod, subject, predicate, context, current = current, target = target)
   }
 
   /**
@@ -472,7 +482,7 @@ class PodFacade @Inject internal constructor(
     val context = contextUri.toIri()
     val current = slotIn(pod, subject, predicate, context)
     val target = LinkedHashModel(current).apply { remove(subject, predicate, targetIri, context) }
-    writeSlot(pod, subject, context, current = current, target = target)
+    writeSlot(pod, subject, predicate, context, current = current, target = target)
   }
 
   /**
@@ -488,9 +498,10 @@ class PodFacade @Inject internal constructor(
     contextUri: URI,
   ): SlotWrite = writeBlock(pod) {
     val subject = subjectUri.toIri()
+    val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
-    val current = slotIn(pod, subject, predicateUri.toIri(), context)
-    writeSlot(pod, subject, context, current = current, target = LinkedHashModel())
+    val current = slotIn(pod, subject, predicate, context)
+    writeSlot(pod, subject, predicate, context, current = current, target = LinkedHashModel())
   }
 
   companion object {
@@ -498,6 +509,8 @@ class PodFacade @Inject internal constructor(
     private const val CONTEXT_NOT_REGISTERED = "pod.context.not-registered"
 
     private val values = SimpleValueFactory.getInstance()
+
+    private val logger = KotlinLogging.logger {}
   }
 }
 

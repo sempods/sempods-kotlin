@@ -198,6 +198,27 @@ class PodSlotEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a slot write echoes a tag the next conditional write can use, where the store spells its value another way`() = withSetup {
+    val pod = sempodsTestFactory.newPod()
+    val (contextUri, token) = createContextWithToken(pod, "contacts")
+    val (first, second) = listOf("n1", "n2").map { "${SempodsModule.config.apiBaseUrl}${pod.name}/contacts/$it" }
+    val slots = podAs(pod.name, bearer = token).slots()
+    // The in-memory store holds one literal for both spellings of the tag, the first one it saw.
+    slots.add(first, schemaName, SempodsContent.of("""{"@value":"Red","@language":"en-GB"}"""), inContext(contextUri))
+
+    val added = slots.add(second, schemaName, SempodsContent.of("""{"@value":"Red","@language":"en-gb"}"""), inContext(contextUri))
+
+    assertTrue("en-GB" in assertNotNull(slots.getJson(second, schemaName, selected(contextUri)).body))
+    val next = slots.add(
+      second,
+      schemaName,
+      SempodsContent.of("""{"@value":"Blue"}"""),
+      inContext(contextUri).withIfMatch(assertNotNull(added.headers["ETag"])),
+    )
+    assertEquals(201, next.status, "nothing was written in between")
+  }
+
+  @Test
   fun `GET returns the slot as a JSON-LD array of value objects`() = withSetup {
     val pod = sempodsTestFactory.newPod()
     val (contextUri, token) = createContextWithToken(pod, "contacts")

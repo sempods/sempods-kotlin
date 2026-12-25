@@ -56,9 +56,9 @@ run in it too (see "Pod deletion" below). Inside it `PodFacade`:
    statements also needs the context registered;
 5. commits the delta, and moves the pod's `lastModifiedAt` when the receipt says the store changed.
 
-An empty delta ends the write there, with no commit. A tag the response echoes comes from the read
-and the receipt, not from a read after the commit: that one would fail where the store could not
-apply the write.
+An empty delta ends the write there, with no commit. A tag the response echoes is read in the same
+block, after the commit. Where the store could not apply the write, that read can fail, and the tag
+then comes from the first read and the receipt.
 
 Without the block, two writes computed from the same read would each drop what the other changed,
 and two conditional writes could both pass a precondition only one may. A store therefore sees one
