@@ -134,8 +134,8 @@ class PodRepositoryCache @Inject internal constructor(
    * A first load checks the rows against `PodDbo.resourceRowCount`. Record 0 carries their hash and
    * the number of missing rows, which every load reports again.
    *
-   * The store reports inconsistent journal metadata, gaps, lost tails and hash failures at ERROR.
-   * It then serves the state it reached and refuses writes.
+   * Inconsistent journal metadata, gaps, lost tails and hash failures are logged at ERROR and kept
+   * on the store, and the pod then refuses every request that needs it ([InMemoryPodRepository.requireServing]).
    */
   private fun recover(store: InMemoryPodRepository, repo: SailRepository, pod: String, podId: ObjectId) {
     val pid = podId.toPodId()
@@ -189,17 +189,13 @@ class PodRepositoryCache @Inject internal constructor(
     }
 
     store.loadedAt(checkpoint ?: 0)
-    val replay = podJournal.replay(
-      pid, head, from = store.sequence,
-      apply = { store.applyRecord(it, live = false) },
-      state = store::state,
-    )
+    val replay = podJournal.replay(store, head)
     findings += replay.findings
     findings.forEach { logger.error { "Pod $pod: $it" } }
     store.recoveryFindings = findings
     // The base deletes the records it passes, so it follows only a load the head's checks accept:
     // after a finding the records are the only copy of what the rows lack.
-    if (findings.none { it.kind.refusesWrites }) {
+    if (!replay.refusesRequests) {
       for (record in replay.replayed) {
         try {
           restartBase.apply(record)

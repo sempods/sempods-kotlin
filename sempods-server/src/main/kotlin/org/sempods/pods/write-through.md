@@ -56,8 +56,9 @@ run in it too (see "Pod deletion" below). Inside it `PodFacade`:
    statements also needs the context registered;
 5. commits the delta, and moves the pod's `lastModifiedAt` when the receipt says the store changed.
 
-An empty delta ends the write there, with no commit. A tag the response echoes is read in the same
-block, after the commit.
+An empty delta ends the write there, with no commit. A tag the response echoes comes from the read
+and the receipt, not from a read after the commit: that one would fail where the store could not
+apply the write.
 
 Without the block, two writes computed from the same read would each drop what the other changed,
 and two conditional writes could both pass a precondition only one may. A store therefore sees one
@@ -80,8 +81,8 @@ in-memory store under its write lock:
    that would leave a restart base row over 15 MiB fails here too: the base could never write that
    row, and would stop at its record for good. A kept store that applied no record yet starts the
    pod's chain here: record 0 carries the hash of what it holds, and the store applies it. Where
-   that fails, the write fails, and the pod's next request brings the store to the head with
-   record 0.
+   that fails, the write is not decided and answers `503`
+   ([When the store is not at the head](#when-the-store-is-not-at-the-head)).
 2. **Stage.** The writer writes the record under `head + 1`, with the state hash moved by the net
    delta. A large record goes in parts, part 0 first; each names its index and how many there are.
    A record above the head is not decided.
@@ -134,7 +135,7 @@ the record.
 | Before the head moved | Nothing. A staged record, or some of its parts, is above the head | The writer deletes it. The next write first looks for any part at its sequence: this writer's leftovers go, another writer's refuse the write |
 | The head's answer is lost | Unknown until the head is read | The writer reads the head: its write id there means decided. Where that read fails too, the store is brought to the head again |
 | The head names another writer | Nothing | The write fails (R1) |
-| The apply | The write happened | The pod's next request brings the store to the head with the record: the in-memory store is dropped and loads again, a kept store replays it. With a kept store at 8 and the head at 9, the journal keeps records 8 and 9 until then |
+| The apply | The write happened, and answers its success status | The pod's next request brings the store to the head with the record: the in-memory store is dropped and loads again, a kept store replays it. With a kept store at 8 and the head at 9, the journal keeps records 8 and 9 until then. Where the store fails again, the request answers `503` ([When the store is not at the head](#when-the-store-is-not-at-the-head)) |
 | The restart base | The write happened | The base catches up with the next commit or the next load. It stops before a missing record or one with a part missing, so its checkpoint never passes one |
 
 A record has no size limit of its own. One quad over 15 MiB fails before it is staged, as does a
@@ -194,6 +195,27 @@ store. What each read returns is on `PodGraphStore`.
 Domain listings such as `findEvents` are not a sempods concern: they live in the consuming
 application as SPARQL-native queries over the pod — sempods exposes only generic SPARQL.
 
+## When the store is not at the head
+
+Until a pod's store holds the state at the head of its journal, every request that needs the store
+answers `503`, reads and writes alike (`PodStoreUnavailableException`):
+
+| | The store is behind | The store does not match the journal |
+|---|---|---|
+| Example | Its disk is full, and it cannot apply a decided record | Its data directory was put back from an older copy |
+| `Retry-After` | 10 seconds | None: waiting does not help |
+| Ends | With the pod's first request once the store can apply again | With a repair and a restart ([Ways out](#ways-out)) |
+| Logged at ERROR | The pod and the record | The pod and the [finding](#recovery) |
+
+The response names neither the record nor the finding. Other pods answer as usual, and so do the
+pod's requests that need no store, such as the context list, a sign-in or the pod's deletion.
+
+A read after a finding could show another pod's statements. For example, a pod is deleted, its name
+goes to another owner, and the data directory is put back from a copy made before: the store then
+holds the first owner's notes, and the finding looks like that of a damaged store. A write would move
+the head's hash by a delta against the wrong state, and the hash would never match again, even after
+the repair.
+
 ## Recovery
 
 On first access to a pod (`PodRepositoryCache.get`, and after `invalidate`), the cache loads its
@@ -210,7 +232,7 @@ both apply a record as `state − removed + added`. The base computes each row f
 record alone: a retry never writes a resource's state from an earlier read over a newer write.
 
 The base applies the replayed records only after the load passes its checks, because it deletes
-the records it passes. After a finding that refuses writes, the records may be the only copy of what
+the records it passes. After a finding that refuses requests, the records may be the only copy of what
 the rows lack, and they stay. A base that fails a record applies no later one, so its checkpoint
 never passes a record it missed. It catches up with the next commit.
 
@@ -241,18 +263,25 @@ The load reports, at ERROR and with pod and sequence (`RecoveryFinding`):
 | A state that fails the head's hash | A row was deleted from `resources` |
 | Rows short of the old count | Record 0 says 2 rows were missing |
 
-After an inconsistent head, a gap, an incomplete record, a lost tail or a failed hash the store
-serves the state it reached and refuses writes. With an inconsistent head only the loaded rows are available: no
-record is replayed, so a read may see the record after the checkpoint half written, where the base
-stopped between its rows.
-Below the head it cannot apply the next record. On a state that fails its hash, a write would move
-the hash by a delta against the wrong state: writing a lost resource again would count its quads
-twice, and the hash would never match again. Rows short of the old count refuse nothing, since
-record 0 accepted the state without them. What an operator does then is open
-([graph store proposal](../../../../../../../docs/proposals/graph-store.md#open-questions)).
-Until it is decided, one way out accepts the rows as they stand: delete the pod's documents in
-`journal` and `journal.checkpoints` (`podId`) and in `journal.heads` (`_id`), and restart the
-server. The next load starts the pod's journal again at record 0, and what the rows lack is gone.
+After an inconsistent head, a gap, an incomplete record, a lost tail or a failed hash the pod answers
+`503` ([When the store is not at the head](#when-the-store-is-not-at-the-head)). Rows short of the
+old count refuse nothing, since record 0 accepted the state without them. Recovery leaves the store,
+the rows and the journal as it found them, for the repair.
+
+### Ways out
+
+A pod that answers `503` after a finding does so until the server restarts and recovery finds nothing
+wrong. What to do first:
+
+- **Accept the rows as they stand**, on the in-memory store: delete the pod's documents in `journal`
+  and `journal.checkpoints` (`podId`) and in `journal.heads` (`_id`). The next load starts the pod's
+  journal again at record 0, and what the rows lack is gone.
+- **Restore a backup**, on a kept store: its data and MongoDB, both from the same backup.
+- **Delete the pod**, on either. This needs no restart, and a pod created again under the name reads
+  and writes.
+- **Go back to the previous version**, where several pods fail their hash after an upgrade. The new
+  version may read or hash a value differently, and nothing is lost then. A pod is checked on its
+  first request, so look for these ERROR lines after each upgrade once the pods are in use.
 
 ### A kept store
 
@@ -268,8 +297,8 @@ Then the journal deletes the records below the store's sequence. A store that ap
 the pod has a head replays from record 0, and finds a gap where the records it needs were deleted:
 a store emptied or replaced after it applied them. A head that is missing while the store applied
 records or the journal holds some, or a store ahead of the head, is an inconsistent head. The
-findings are those of the table above, rows short of the old count aside, and each refuses writes;
-the store serves the state it reached.
+findings are those of the table above, rows short of the old count aside, and after each the pod
+answers `503` ([When the store is not at the head](#when-the-store-is-not-at-the-head)).
 
 ## Pod deletion
 

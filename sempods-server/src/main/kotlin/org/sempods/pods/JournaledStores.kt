@@ -6,6 +6,7 @@ import org.sempods.SempodsFacade
 import org.sempods.pods.journal.JournalWriter
 import org.sempods.pods.journal.KeptStore
 import org.sempods.pods.journal.PodJournal
+import org.sempods.pods.journal.PodStoreUnavailableException
 import org.sempods.pods.journal.RecoveryFinding
 import org.sempods.pods.journal.replay
 import org.sempods.pods.mongo.persist.toPodId
@@ -23,9 +24,12 @@ import java.util.concurrent.ConcurrentHashMap
  * The in-memory store comes to the head as it loads ([PodRepositoryCache]). A store that keeps its
  * statements ([KeptStore]) comes to the head once per process, on the pod's first request, in the
  * pod's write block: it applies the records after the sequence it applied, up to the head
- * (`write-through.md` §"A kept store"). What that finds wrong is logged at ERROR. A finding of a kind
- * that refuses writes stops the pod's writes until a later process finds none, and the store serves
- * the state it reached.
+ * (`write-through.md` §"A kept store").
+ *
+ * No request reaches a store that does not hold the state at the head: [forPod] and [commit] fail
+ * with [PodStoreUnavailableException]. A store that cannot apply a record is tried again by the pod's
+ * next request. What bringing a store to the head finds wrong is logged at ERROR, and a finding of a
+ * kind that refuses requests holds until a later process finds none.
  */
 internal class JournaledStores @Inject constructor(
   private val stores: PodGraphStores,
@@ -38,10 +42,14 @@ internal class JournaledStores @Inject constructor(
   /** What this process knows of each pod's kept store. */
   private val kept = ConcurrentHashMap<PodId, KeptStore.State>()
 
-  /** [pod]'s store at the head of its journal, or `null` where this deployment holds none. */
+  /**
+   * [pod]'s store at the head of its journal, or `null` where this deployment holds none. A pod in no
+   * registry of this server has no journal, and its store is answered as it is.
+   */
   fun forPod(pod: PodRef): PodGraphStore? {
     val store = stores.forPod(pod) ?: return null
-    kept(pod, store)
+    val journaled = store as? InMemoryPodRepository ?: kept(pod, store)
+    journaled?.requireServing()
     return store
   }
 
@@ -116,8 +124,8 @@ internal class JournaledStores @Inject constructor(
       inconsistent != null -> listOf(RecoveryFinding(RecoveryFinding.Kind.INCONSISTENT_HEAD, podId, from, inconsistent))
       head == null -> emptyList()
       else -> {
-        val replay = journal.replay(podId, head, from, apply = store::applyRecord, state = store::state)
-        if (!replay.refusesWrites) deleteBelow(podId, store.sequence)
+        val replay = journal.replay(store, head)
+        if (!replay.refusesRequests) deleteBelow(podId, store.sequence)
         replay.findings
       }
     }

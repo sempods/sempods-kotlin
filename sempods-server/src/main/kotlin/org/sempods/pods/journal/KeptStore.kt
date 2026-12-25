@@ -30,15 +30,14 @@ internal class KeptStore(
     @Volatile
     var atHead: Boolean = false
 
-    /** What that found wrong; a finding of a kind that refuses writes stops them. */
+    /** What that found wrong; a finding of a kind that refuses requests takes the pod offline. */
     @Volatile
     var findings: List<RecoveryFinding> = emptyList()
   }
 
   override val sequence: Long get() = store.applied() ?: -1
 
-  override val writeRefusal: String?
-    get() = state.findings.firstOrNull { it.kind.refusesWrites }?.toString()
+  override val recoveryFindings: List<RecoveryFinding> get() = state.findings
 
   override val volatile: Boolean = false
 
@@ -52,7 +51,7 @@ internal class KeptStore(
 
   override fun statementsOf(resource: IRI, context: IRI): Model = store.resource(resource, GraphScope.Contexts(listOf(context)))
 
-  override fun applyRecord(record: ChangeRecord) {
+  override fun applyRecord(record: ChangeRecord, live: Boolean) {
     val change = when (val c = record.change) {
       is ChangeRecord.Change.Data -> GraphChange.Delta(c.context, c.added, c.removed)
       is ChangeRecord.Change.ContextRemoved -> GraphChange.DropContext(c.context)
@@ -61,7 +60,7 @@ internal class KeptStore(
     val receipt = store.apply(record.sequence, change) ?: return
     // R2: the store applied every record before this one with its sequence, so it holds the state
     // the record was computed against, and changes exactly as the record says.
-    check(receipt.added == record.added && receipt.removed == record.removed) {
+    check(!live || (receipt.added == record.added && receipt.removed == record.removed)) {
       "pod $podId applied record ${record.sequence} as $receipt, not as the record says"
     }
   }

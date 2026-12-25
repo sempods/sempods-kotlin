@@ -80,6 +80,17 @@ class CorsFilterTest {
     assertTrue("tracestate" in allowed, "tracestate missing from $allowed")
   }
 
+  @Test
+  fun `a page may read how long to wait before it tries again`() {
+    val headers = corsHeaders(
+      filter = CorsFilter(setOf("https://app.example.org")),
+      origin = "https://app.example.org",
+    )
+
+    val exposed = headers.getFirst("Access-Control-Expose-Headers").toString().split(", ")
+    assertTrue("Retry-After" in exposed, "Retry-After missing from $exposed")
+  }
+
   private fun corsHeaders(
     filter: CorsFilter,
     origin: String,

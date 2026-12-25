@@ -168,7 +168,7 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
 
     assertEquals(named(pod, "before", "Before").toSet() + named(pod, "a", "A"), restarted.held(pod))
     restarted.add(pod, named(pod, "b", "B"))
-    assertEquals(2L, journal.head(row.pid)?.sequence, "the restart found no finding that refuses writes")
+    assertEquals(2L, journal.head(row.pid)?.sequence, "the restart found nothing wrong")
   }
 
   @Test
@@ -217,8 +217,9 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
     val stores = start()
     faults.beforeApply = { if (it.sequence == 0L) throw IllegalStateException("the store is away") }
 
-    assertFailsWith<IllegalStateException> { stores.add(pod, named(pod, "a", "A")) }
+    val failed = assertFailsWith<PodStoreUnavailableException> { stores.add(pod, named(pod, "a", "A")) }
     faults.beforeApply = {}
+    assertEquals("the store of pod ${row.pid} cannot apply record 0: the store is away", failed.message)
     assertEquals(0L, journal.head(row.pid)?.sequence, "the chain started")
     assertEquals(null, applied(pod), "the store applied no record")
 
@@ -245,7 +246,7 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
 
     start(stores).add(pod, named(pod, "b", "B"))
 
-    assertEquals(2L, journal.head(row.pid)?.sequence, "the restart found no finding that refuses writes")
+    assertEquals(2L, journal.head(row.pid)?.sequence, "the restart found nothing wrong")
   }
 
   @Test
@@ -269,21 +270,17 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a store ahead of the head is inconsistent, serves its state and refuses writes`() {
+  fun `a store ahead of the head is inconsistent, and refuses reads and writes`() {
     val (_, pod) = newPod()
     val stores = start()
     stores.add(pod, named(pod, "a", "A"))
     stores.forPod(pod)!!.apply(2, null)
 
-    val restarted = start()
-
-    assertEquals(named(pod, "a", "A").toSet(), restarted.held(pod))
-    val refused = assertFailsWith<IllegalStateException> { restarted.add(pod, named(pod, "b", "B")) }
-    assertTrue(refused.message!!.contains("INCONSISTENT_HEAD"), refused.message)
+    start().assertRefuses(pod, RecoveryFinding.Kind.INCONSISTENT_HEAD)
   }
 
   @Test
-  fun `a store that lost the records it applied finds a gap, and refuses writes`() {
+  fun `a store that lost the records it applied finds a gap, and refuses reads and writes`() {
     val (_, pod) = newPod()
     val stores = start()
     stores.add(pod, named(pod, "a", "A"))
@@ -291,23 +288,43 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
     // A store restored from before the journal deleted record 1, with nothing in it.
     backend.drop(pod)
 
-    val restarted = start()
-
-    assertTrue(restarted.held(pod).isEmpty())
-    val refused = assertFailsWith<IllegalStateException> { restarted.add(pod, named(pod, "c", "C")) }
-    assertTrue(refused.message!!.contains("GAP"), refused.message)
+    start().assertRefuses(pod, RecoveryFinding.Kind.GAP)
   }
 
   @Test
-  fun `a store whose statements changed behind the journal fails the hash, and refuses writes`() {
+  fun `a store whose statements changed behind the journal fails the hash, and refuses reads and writes`() {
     val (_, pod) = newPod()
     start().add(pod, named(pod, "a", "A"))
     repository.connection.use { conn -> conn.add(named(pod, "behind", "Behind")) }
 
-    val restarted = start()
+    start().assertRefuses(pod, RecoveryFinding.Kind.STATE_MISMATCH)
+  }
 
-    val refused = assertFailsWith<IllegalStateException> { restarted.add(pod, named(pod, "b", "B")) }
-    assertTrue(refused.message!!.contains("STATE_MISMATCH"), refused.message)
+  @Test
+  fun `a replayed removal of statements the store does not hold fails the hash, and is no failed apply`() {
+    val (_, pod) = newPod()
+    val stores = start()
+    stores.add(pod, named(pod, "a", "A"))
+    faults.beforeApply = { throw IllegalStateException("the store is away") }
+    val removal = GraphChange.Delta(context(pod), added = emptyList(), removed = named(pod, "a", "A"))
+    assertTrue(assertNotNull(stores.commit(pod, removal)).changed)
+    faults.beforeApply = {}
+    // Another pod's statements at the same sequence, as after a name given to another owner.
+    repository.connection.use { conn ->
+      conn.remove(named(pod, "a", "A"))
+      conn.add(named(pod, "other", "Other"))
+    }
+
+    start().assertRefuses(pod, RecoveryFinding.Kind.STATE_MISMATCH)
+  }
+
+  /** Every read and write of [pod] fails with a finding of [kind], from the first one on. */
+  private fun JournaledStores.assertRefuses(pod: PodRef, kind: RecoveryFinding.Kind) {
+    repeat(2) {
+      val read = assertFailsWith<PodStoreUnavailableException> { held(pod) }
+      val write = assertFailsWith<PodStoreUnavailableException> { add(pod, named(pod, "z", "Z")) }
+      listOf(read, write).forEach { assertTrue(it.message!!.contains(kind.name), it.message) }
+    }
   }
 
   @Test

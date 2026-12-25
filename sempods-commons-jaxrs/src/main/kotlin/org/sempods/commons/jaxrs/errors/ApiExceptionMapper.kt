@@ -31,7 +31,8 @@ import org.sempods.commons.logging.LogSafeText
  * A failure nobody mapped answers `500` with the fixed body `internal server error`. Its message
  * was written for an operator and may name a filesystem path, a host or a library's internals, so
  * it stays in the log line; the trace id `TraceContextFilter` echoes on the response finds that
- * line. An [ApiException] or a [WebApplicationException] answers with the response it carries.
+ * line. An [ApiException] or a [WebApplicationException] answers with the response it carries. An
+ * [ApiException]'s message is for the operator too: it is logged after the errors, and not answered.
  *
  * @param secretPathSegments empty in every composition but the one that has such a route — the set
  *   binder in `JaxRsApplicationModule` supplies it either way, so there is no default here: a
@@ -53,7 +54,8 @@ class ApiExceptionMapper @Inject constructor(
 
     // The project's own API exceptions
     if (failure is ApiException) {
-      val logMsg = "${LogSafeText.of(failure.errors.toString())}$request"
+      val described = listOfNotNull(failure.errors.toString(), failure.message).joinToString(": ")
+      val logMsg = "${LogSafeText.of(described)}$request"
       if (failure.logAsError) {
         logger.error(failure.cause) { logMsg }
       } else {

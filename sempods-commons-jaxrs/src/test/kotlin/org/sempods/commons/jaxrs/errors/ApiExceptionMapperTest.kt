@@ -216,6 +216,27 @@ class ApiExceptionMapperTest {
   }
 
   @Test
+  fun `an ApiException's message is logged after its errors, and stays out of the body`() {
+    // The errors are what the caller reads; the message says what an operator has to know.
+    bindRequest("GET", "v1/pods/alice/notes/n1")
+
+    val response = mapper.toResponse(
+      ApiException(
+        statusCode = 503,
+        errors = listOf(ApiErrorDto(code = "store_away", message = "Try again later.")),
+        message = "the store of pod 42 cannot apply record 7\nERROR forged",
+        logAsError = true,
+      ),
+    )
+
+    val line = loggedLine("store_away")
+    assertTrue(line.endsWith(": the store of pod 42 cannot apply record 7\\u000aERROR forged [GET v1/pods/alice/notes/n1]"), "was: $line")
+    val body = response.entity.toString()
+    assertTrue("Try again later." in body, body)
+    assertFalse("record 7" in body, body)
+  }
+
+  @Test
   fun `an ApiException a task wrapped still answers its own status`() {
     // A caller joining a task with `Future.get()` hands on whatever it threw wrapped in an
     // `ExecutionException`. The status the failure declared has to survive that.

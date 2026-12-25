@@ -42,9 +42,12 @@ class PodSlotWriteService @Inject constructor(
   private val podContextWriteAuthorizer: PodContextWriteAuthorizer,
 ) {
 
-  /** @property tag the slot's tag after this write, taken before any other write could run. */
+  /** The two RDF set-semantics cases of [addSlotValue], which the endpoint answers as `201` and `200`. */
+  enum class SlotAddOutcome { CREATED, ALREADY_PRESENT }
+
+  /** @property tag the slot's tag after this write, whatever other write runs next. */
   data class SlotAddResult(
-    val outcome: PodFacade.SlotAddOutcome,
+    val outcome: SlotAddOutcome,
     val addedValue: Value,
     val tag: EntityTag,
   )
@@ -90,9 +93,9 @@ class PodSlotWriteService @Inject constructor(
   private fun slotInContext(pod: PodRef, subjectUri: URI, predicateUri: URI, contextUri: URI): Model =
     podFacade.getSlot(pod = pod, subjectUri = subjectUri, predicateUri = predicateUri, contexts = listOf(contextUri))
 
-  /** The slot's tag in [contextUri] as it stands now — what a slot write echoes (`SPS-CRUD-052`). */
-  private fun slotTag(pod: PodRef, subjectUri: URI, predicateUri: URI, contextUri: URI): EntityTag =
-    RepresentationTags.slot(slotInContext(pod, subjectUri, predicateUri, contextUri), subjectUri, predicateUri, contextUri, false)
+  /** The slot's tag in [contextUri] after [write] — what a slot write echoes (`SPS-CRUD-052`). */
+  private fun slotTag(write: PodFacade.SlotWrite, subjectUri: URI, predicateUri: URI, contextUri: URI): EntityTag =
+    RepresentationTags.slot(write.slot, subjectUri, predicateUri, contextUri, false)
 
   fun replaceSlot(
     subjectUri: URI,
@@ -106,14 +109,14 @@ class PodSlotWriteService @Inject constructor(
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
     return podFacade.writeBlock(credentials.pod) {
       requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
-      podFacade.replaceSlot(
+      val written = podFacade.replaceSlot(
         pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
         newSlotStatements = parseSlotBodyAsArrayOrThrow(body),
       )
-      slotTag(credentials.pod, subjectUri, predicateUri, contextUri)
+      slotTag(written, subjectUri, predicateUri, contextUri)
     }
   }
 
@@ -130,14 +133,18 @@ class PodSlotWriteService @Inject constructor(
     return podFacade.writeBlock(credentials.pod) {
       requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
       val value = parseSingleValueOrThrow(body)
-      val outcome = podFacade.addSlotValue(
+      val written = podFacade.addSlotValue(
         pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
         value = value,
       )
-      SlotAddResult(outcome = outcome, addedValue = value, tag = slotTag(credentials.pod, subjectUri, predicateUri, contextUri))
+      SlotAddResult(
+        outcome = if (written.changed) SlotAddOutcome.CREATED else SlotAddOutcome.ALREADY_PRESENT,
+        addedValue = value,
+        tag = slotTag(written, subjectUri, predicateUri, contextUri),
+      )
     }
   }
 
@@ -163,14 +170,14 @@ class PodSlotWriteService @Inject constructor(
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
     return podFacade.writeBlock(credentials.pod) {
       requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
-      val removed = podFacade.removeSlotEdge(
+      val written = podFacade.removeSlotEdge(
         pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
         targetIri = targetIri,
       )
-      EdgeRemoveResult(removed = removed, tag = slotTag(credentials.pod, subjectUri, predicateUri, contextUri))
+      EdgeRemoveResult(removed = written.changed, tag = slotTag(written, subjectUri, predicateUri, contextUri))
     }
   }
 
@@ -191,13 +198,13 @@ class PodSlotWriteService @Inject constructor(
     podContextWriteAuthorizer.authorizeWriteOrThrow(credentials, contextUri)
     return podFacade.writeBlock(credentials.pod) {
       requireConditions(conditions, credentials.pod, subjectUri, predicateUri, contextUri)
-      val cleared = podFacade.clearSlot(
+      val written = podFacade.clearSlot(
         pod = credentials.pod,
         subjectUri = subjectUri,
         predicateUri = predicateUri,
         contextUri = contextUri,
       )
-      SlotClearResult(cleared = cleared, tag = slotTag(credentials.pod, subjectUri, predicateUri, contextUri))
+      SlotClearResult(cleared = written.changed, tag = slotTag(written, subjectUri, predicateUri, contextUri))
     }
   }
 
