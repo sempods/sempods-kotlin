@@ -1,6 +1,6 @@
 plugins {
   application
-  id("com.google.cloud.tools.jib") version "3.5.5"
+  id("com.google.cloud.tools.jib") version "3.5.6"
 }
 
 dependencies {
