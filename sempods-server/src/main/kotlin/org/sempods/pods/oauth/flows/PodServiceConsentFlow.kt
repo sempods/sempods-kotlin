@@ -14,6 +14,7 @@ import org.sempods.auth.core.Redirectable
 import org.sempods.auth.core.RedirectUri
 import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.GrantReplacement
 import org.sempods.pods.grants.PodGrantsFacade
@@ -36,10 +37,10 @@ import java.time.Instant
  * `access_denied`, and every other outcome is a page for the person. The service learns what it may
  * do from the token endpoint and `GET /contexts`, the way it uses that access.
  *
- * **Confirming replaces the service's grants** through [ConsentSelection], at the version the screen
- * was rendered at ([ConsentServiceRecipient]), and activates a provisional
- * registration in the same write. An empty confirmation removes every grant and activates too.
- * Only the pod owner approves.
+ * Only the owner approves. An ordinary confirmation replaces individual context grants, keeping
+ * any namespace grant. `authority=manage-areas` adds the namespace grant alone. Both check the
+ * version the screen was rendered at ([ConsentServiceRecipient]) and activate a provisional
+ * registration in the same write.
  *
  * **With `authority=manage` the page offers the authority to manage the pod** instead of contexts
  * ([ServiceManagementAuthority]): no rows to tick, and confirming grants it and activates the
@@ -73,8 +74,11 @@ class PodServiceConsentFlow @Inject internal constructor(
       redirectTarget(registration, it) ?: return PodServiceConsentResult.Refused(PodServiceConsentRefusal.REDIRECT_URI_NOT_ALLOWED)
     }
     val state = suppliedState(request.state)
-    val management = when (request.authority?.trim()?.takeIf { it.isNotEmpty() }) {
-      null -> false
+    val authority = request.authority?.trim()?.takeIf { it.isNotEmpty() }
+    val manageAreas = authority == ConsentSelection.MANAGE_AREAS
+    val namespaceGrant = GrantReach(pod.baseUrl).manageAll
+    val management = when (authority) {
+      null, ConsentSelection.MANAGE_AREAS -> false
       // Offered only where `:sempods-pod-management` is installed: it serves what the authority does.
       MANAGE_AUTHORITY -> if (served.serviceManagementScopes.isNotEmpty()) true else {
         return PodServiceConsentResult.Refused(PodServiceConsentRefusal.UNKNOWN_AUTHORITY)
@@ -87,7 +91,7 @@ class PodServiceConsentFlow @Inject internal constructor(
       return PodServiceConsentResult.Refused(PodServiceConsentRefusal.PROVISIONED_BY_OPERATOR)
     }
 
-    if (session == null) return parkForSignIn(pod, registration.clientId, redirectUri, state, if (management) MANAGE_AUTHORITY else null)
+    if (session == null) return parkForSignIn(pod, registration.clientId, redirectUri, state, authority)
     val identity = PersonIdentity(webId = session.webId, alsoKnownAs = session.alsoKnownAs)
     if (!podGrantsFacade.isPodOwner(pod, identity.allUris)) {
       logger.info {
@@ -108,7 +112,7 @@ class PodServiceConsentFlow @Inject internal constructor(
       else -> served.serviceManagementScopes
     }
     // Pre-ticked from what the service holds now. The request suggests no rows.
-    val contexts = if (management) {
+    val contexts = if (management || manageAreas) {
       emptyList()
     } else {
       consentSelection.rows(pod, podGrantsFacade.resolveUserGrants(pod, identity.allUris), registration.scopes)
@@ -127,7 +131,8 @@ class PodServiceConsentFlow @Inject internal constructor(
         codeChallengeMethod = null,
         offeredGrants = contexts.flatMapTo(mutableSetOf()) { it.offeredGrants },
         publicReadOffered = false,
-        contextCreationOffered = !management,
+        contextCreationOffered = !management && !manageAreas,
+        manageAreas = manageAreas,
         service = ConsentServiceRecipient(
           registration.id.value, registration.grantsVersion, management = management, managementScopes = managementScopes,
         ),
@@ -147,14 +152,15 @@ class PodServiceConsentFlow @Inject internal constructor(
         clientName = registration.label,
         registeredAt = registration.createdAt,
         activationExpiresAt = registration.pendingUntil,
-        held = registration.scopes.sorted(),
+        managesAll = namespaceGrant in registration.scopes,
+        manageAreas = manageAreas,
         contexts = contexts,
         csrfToken = csrf,
         webId = identity.webId,
         management = management,
         managementHeld = held != null,
         managementRenewable = renewable,
-        contextLifecycle = CONTEXTS_MANAGE_SCOPE in managementScopes,
+        contextLifecycle = if (management) CONTEXTS_MANAGE_SCOPE in managementScopes else served.contextLifecycle,
         manageSeesAccess = served.podManagement,
       ),
     )
@@ -204,27 +210,44 @@ class PodServiceConsentFlow @Inject internal constructor(
       logger.info { "[service-clients/consent] Cancelled: pod='${pod.name}', serviceClient='$clientId'" }
       return PodServiceConsentResult.Answered(PodServiceConsentOutcome.CANCELLED, target, binding.state)
     }
+    val scopes = ConsentSelection.postedScopes(form.scopes)
+    val namespaceGrant = GrantReach(pod.baseUrl).manageAll
+    val creating = !form.newContexts.isNullOrEmpty() || !form.newContextScopes.isNullOrEmpty()
     if (service.management) {
+      if (scopes.isNotEmpty() || creating || form.durable ||
+        (!form.action.isNullOrBlank() && form.action != REMOVE_ACTION) ||
+        (form.action != REMOVE_ACTION && !form.approved && transaction.consentText != null)
+      ) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
       val consent = transaction.consentText ?: PrivilegedAuthorityRows.FIRST_CONSENT
       return submitManagement(pod, form, binding, registration, target, identity, consent)
     }
 
     val recipient = GrantRecipient.Service(ServiceClientRegistrationId(service.registrationId), clientId, service.grantsVersion)
-    val offer = ConsentSelection.Offer(binding.offeredGrants, publicRead = false, contextCreation = true)
-    val submission = ConsentSelection.Submission(
-      ConsentSelection.postedScopes(form.scopes),
-      form.newContexts,
-      form.newContextScopes,
-    )
-    // The empty confirmation removes every grant and activates the registration all the same. A
-    // selection none of whose rows the owner still reaches confirms nothing either.
-    fun confirmNothing() = podGrantsFacade.replaceGrants(pod, recipient, emptySet(), grantedBy = identity.webId)
-    val (replacement, created) = when (val parsed = consentSelection.parse(pod, submission, offer)) {
-      ConsentSelection.Parsed.Empty -> confirmNothing() to emptyList()
-      is ConsentSelection.Parsed.Refused -> return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
-      is ConsentSelection.Parsed.Selection ->
-        consentSelection.apply(pod, parsed, recipient, approverUris = identity.allUris, approver = identity.webId)
-          .let { (it.replacement ?: confirmNothing()) to it.created }
+    if (form.approved || form.durable || !form.action.isNullOrBlank()) {
+      return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
+    }
+    // The version check on replacement covers both the selection and the grants carried over.
+    val (replacement, created) = if (binding.manageAreas) {
+      if (scopes != setOf(namespaceGrant) || creating) {
+        return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
+      }
+      if (registration == null) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
+      podGrantsFacade.replaceGrants(pod, recipient, registration.scopes + namespaceGrant, identity.webId) to emptyList()
+    } else {
+      if (namespaceGrant in scopes) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
+      val offer = ConsentSelection.Offer(binding.offeredGrants, publicRead = false, contextCreation = binding.contextCreationOffered)
+      val submission = ConsentSelection.Submission(scopes, form.newContexts, form.newContextScopes)
+      val kept = registration?.scopes.orEmpty().intersect(setOf(namespaceGrant))
+      fun confirmNothing() = podGrantsFacade.replaceGrants(pod, recipient, kept, grantedBy = identity.webId)
+      when (val parsed = consentSelection.parse(pod, submission, offer)) {
+        ConsentSelection.Parsed.Empty -> confirmNothing() to emptyList()
+        is ConsentSelection.Parsed.Refused -> return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
+        is ConsentSelection.Parsed.Selection -> {
+          val selection = parsed.copy(scopes = parsed.scopes + kept)
+          val applied = consentSelection.apply(pod, selection, recipient, approverUris = identity.allUris, approver = identity.webId)
+          (applied.replacement ?: confirmNothing()) to applied.created
+        }
+      }
     }
 
     return when (replacement) {
@@ -270,6 +293,9 @@ class PodServiceConsentFlow @Inject internal constructor(
     if (registration == null) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
     if (!registration.registered) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.PROVISIONED_BY_OPERATOR)
     if (form.action?.trim() == REMOVE_ACTION) {
+      if (registration.management?.let { podGrantsFacade.isPodOwner(pod, it.subjectUris) } != true) {
+        return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
+      }
       if (!serviceClients.remove(pod.id, clientId, registration.id)) {
         return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
       }
@@ -333,7 +359,7 @@ class PodServiceConsentFlow @Inject internal constructor(
     private const val SIGN_OUT_ACTION = "signout"
     private const val REMOVE_ACTION = "remove"
 
-    /** The one `authority` a service consent may ask for. */
+    /** The lasting service authority, separate from a namespace grant. */
     const val MANAGE_AUTHORITY = "manage"
   }
 }
@@ -343,7 +369,7 @@ internal data class PodServiceConsentRequest(
   val clientId: String?,
   val redirectUri: String?,
   val state: String?,
-  /** `manage` for the authority to manage the pod; `null` for access to contexts. */
+  /** `manage` for pod administration, `manage-areas` for the namespace grant, absent for data. */
   val authority: String? = null,
 )
 
@@ -351,6 +377,8 @@ internal data class PodServiceConsentRequest(
  * The dialog's answer as the browser posted it.
  *
  * @param clientId not rendered; a value posted by hand must name the screen's service.
+ * @param approved whether the owner checked the box for the service's pod management authority.
+ * @param durable whether a connection lifetime was submitted. Service consent never offers one.
  * @param action `cancel`, `signout`, `remove` on the management variant, or `null` for the
  *   confirmation.
  */
@@ -361,6 +389,8 @@ internal data class PodServiceConsentForm(
   val newContexts: List<String>?,
   val newContextScopes: List<String>?,
   val action: String?,
+  val approved: Boolean = false,
+  val durable: Boolean = false,
 )
 
 /**
@@ -369,7 +399,8 @@ internal data class PodServiceConsentForm(
  * @param clientName the name the service registered with: its own claim, which any registration may
  *   make. [clientId] and [registeredAt] are the pod's facts beside it.
  * @param activationExpiresAt when a provisional registration expires, `null` on an active one.
- * @param held the grants the service holds now.
+ * @param managesAll whether the service holds the namespace grant.
+ * @param manageAreas whether this screen offers the namespace grant alone.
  * @param management whether the page offers the authority to manage the pod instead of contexts.
  * @param managementHeld whether the service holds that authority already.
  */
@@ -380,7 +411,8 @@ internal data class PodServiceConsentScreen(
   val clientName: String?,
   val registeredAt: Instant,
   val activationExpiresAt: Instant?,
-  val held: List<String>,
+  val managesAll: Boolean,
+  val manageAreas: Boolean,
   val contexts: List<PodConsentContext>,
   val csrfToken: String,
   val webId: String,
@@ -432,7 +464,7 @@ internal enum class PodServiceConsentRefusal {
   /** Not a live service registration on this pod. */
   UNKNOWN_SERVICE,
 
-  /** An `authority` other than `manage`, or `manage` where this deployment offers no such authority. */
+  /** An unknown authority or one this deployment does not serve. */
   UNKNOWN_AUTHORITY,
 
   /** The management variant for a client the operator provisioned, whose registration is the operator's. */

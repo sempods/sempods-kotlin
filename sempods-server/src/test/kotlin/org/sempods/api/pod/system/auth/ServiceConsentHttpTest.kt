@@ -106,12 +106,45 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val notes = owned.context("notes")
     val service = services.register(owned.pod)
     val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
-    confirm(owned, service, setOf(everyContext))
+    val page = services.page(services.open(owned.pod, service.clientId, owned.cookie, authority = "manage-areas"))
+    assertEquals(setOf(everyContext), page.offered)
+    assertTrue(page.ticked.isEmpty())
+    assertFalse(page.has("connection") || page.has("durableToggle"))
+    assertEquals(200, flow.submit(page, owned.cookie, scopes = setOf(everyContext)).statusCode)
     val token = services.accessToken(owned.pod, service)
 
     assertEquals(setOf(everyContext), stored(owned, service).scopes)
     assertEquals(201, createContext(owned, "projects", token).statusCode)
     assertEquals(403, writeNote(notes, owned, token).statusCode, "managing writes no data")
+  }
+
+  @Test
+  fun `the service answers for data or for management of all areas and keeps the other grants`() {
+    val owned = ownedPod()
+    val read = setOf("${owned.context("notes")}#read")
+    val service = services.register(owned.pod)
+    val all = "${podBase(owned.pod)}/_system/contexts#manage"
+    fun page(authority: String? = null) =
+      services.page(services.open(owned.pod, service.clientId, owned.cookie, authority = authority, language = "de-CH"))
+    fun management() = page("manage-areas")
+
+    val stale = management()
+    confirm(owned, service, read)
+    assertEquals(409, flow.submit(stale, owned.cookie, setOf(all)).statusCode)
+    assertEquals(400, flow.submit(page(), owned.cookie, extra = listOf("scope" to all)).statusCode)
+    assertEquals(400, flow.submit(management(), owned.cookie).statusCode)
+    assertEquals(400, flow.submit(management(), owned.cookie, setOf(all), extra = listOf("durable" to "1")).statusCode)
+    assertEquals(400, flow.submit(management(), owned.cookie, setOf(all), extra = listOf("scope" to read.single())).statusCode)
+    assertEquals(read, stored(owned, service).scopes)
+    val confirmed = flow.submit(management(), owned.cookie, setOf(all))
+    assertEquals(200, confirmed.statusCode)
+    assertEquals("de", confirmed.getHeader("Content-Language"))
+    assertEquals(read + all, stored(owned, service).scopes)
+    val data = page()
+    assertTrue(data.has("prior") && all !in data.offered)
+    assertEquals(read, data.ticked)
+    assertEquals(200, flow.submit(data, owned.cookie, emptySet()).statusCode)
+    assertEquals(setOf(all), stored(owned, service).scopes)
   }
 
   @Test

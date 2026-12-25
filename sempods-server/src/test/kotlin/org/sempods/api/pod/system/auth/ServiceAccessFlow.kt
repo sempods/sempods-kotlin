@@ -64,10 +64,14 @@ internal class ServiceAccessFlow {
     cookie: String?,
     redirectUri: String? = null,
     state: String? = "consent-1",
+    authority: String? = null,
+    language: String? = null,
   ): TestHttpResponse {
     val request = http.prepareGet(consentUrl(pod)).addQueryParam("client_id", clientId)
     redirectUri?.let { request.addQueryParam("redirect_uri", it) }
     state?.let { request.addQueryParam("state", it) }
+    authority?.let { request.addQueryParam("authority", it) }
+    language?.let { request.addHeader("Accept-Language", it) }
     cookie?.let { request.addHeader("Cookie", it) }
     return request.setFollowRedirect(false).execute()
   }

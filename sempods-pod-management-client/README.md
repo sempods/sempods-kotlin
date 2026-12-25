@@ -11,11 +11,14 @@ nothing a pod is required to offer: the specification leaves an owner's grant ma
 implementations ([sempods-spec#137](https://github.com/sempods/sempods-spec/issues/137)). A program
 that talks to any pod depends on `sempods-client` alone.
 
-Construct `SempodsPodGrants` with a session on the pod and the console's access token. The owner
-delegates `{pod}/_system/contexts#manage` to the console in the consent dialog ("every context"),
-or `manage` on a subtree; the console then lists, withdraws and sets the grants anchored within
-that reach. [Who manages grants](../sempods-server/docs/auth/service-clients.md#managing-grants) has
-the rules, those of the service management authority among them:
+For [management of all areas](../sempods-server/docs/auth/oauth.md#managing-all-areas), add
+`authority=manage-areas` to the console's authorization request. Add `scope=offline_access` to
+suggest a longer connection. The owner can approve `{pod}/_system/contexts#manage` without
+sharing any content. For a single subtree, the owner selects `manage` under Advanced in the
+ordinary data dialog.
+
+Construct `SempodsPodGrants` with the console's access token. The console can list, withdraw
+and set [grants within its reach](../sempods-server/docs/auth/service-clients.md#managing-grants).
 
 <!-- doc-example: consumer-probe/pod-management/src/test/java/org/sempods/probe/management/PodManagementFromJavaTest.java#construct -->
 ```java

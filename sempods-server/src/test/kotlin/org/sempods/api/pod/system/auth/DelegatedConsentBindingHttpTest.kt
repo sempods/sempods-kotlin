@@ -219,10 +219,8 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
     for (id in listOf("newContextInput", "pendingContextTemplate")) {
       assertEquals(1, Regex("""id="$id"""").findAll(response.responseBody).count(), id)
     }
-    val note = Regex("""Also reached through .*?</div>""", RegexOption.DOT_MATCHES_ALL).findAll(response.responseBody).toList()
-    assertEquals(1, note.size, "one row lies below the root")
-    // Named as the root's own row names it.
-    assertTrue("/projects</span>" in note.single().value, note.single().value)
+    val note = response.responseBody.substringAfter("""data-uri="$plan"""").substringBefore("</div>")
+    assertTrue("Also accessible via" in note && "<bdi>projects</bdi>" in note, note)
   }
 
   // ── Fixture ─────────────────────────────────────────────────────────────────

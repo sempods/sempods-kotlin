@@ -160,12 +160,16 @@ Rows written before the status was recorded have no status.
 Service consent and the management API check the grants version they read. Their answers are in
 [Consent](service-clients.md#consent) and [Managing service clients](service-clients.md#managing-service-clients).
 
-Delegated consent replaces grants for one app and WebID. Two concurrent confirmations can leave a
-combined selection ([#338](https://github.com/sempods/sempods-kotlin/issues/338)).
+Delegated data consent replaces the individual grants for one app and WebID. A separate
+[management consent](oauth.md#managing-all-areas) adds the namespace grant. Neither writes the
+other's grants back from a snapshot. Two concurrent data confirmations can leave a combined
+selection ([#338](https://github.com/sempods/sempods-kotlin/issues/338)).
 
 During a mixed rollout, an old consent token without a bound request stays valid for its remaining
 fifteen minutes. Its posted rows are taken as offered; only rows the person can still delegate are
-granted. New forms submitted to an older node can return `400`, requiring authorization to restart.
+granted. Bound screens store their pod under `consentPod`. A node expecting `pod` alone
+rejects them as expired. Restart authorization on a current node. This prevents an older node
+from removing management along with individual grants or misreading the shorter duration.
 0.3 still accepts these tokens; [#341](https://github.com/sempods/sempods-kotlin/issues/341) removes them.
 A page a 0.3 node rendered recorded its rows without their permissions. A 0.4 node refuses a
 submission from it that ticks an existing context, and authorization restarts. Data access on a

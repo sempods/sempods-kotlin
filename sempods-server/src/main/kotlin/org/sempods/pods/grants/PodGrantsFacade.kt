@@ -424,8 +424,8 @@ class PodGrantsFacade @Inject constructor(
   // ── recipient level: what an app or a service may do ─────────────────────────
 
   /**
-   * Makes [selection] the grants of [recipient]: anything not in it is revoked. [grantedBy] is the
-   * deciding person's WebID. [GrantRecipient] states each recipient's conflict rule.
+   * Replaces the grants named by [GrantRecipient.Delegation.part], or all grants for a service.
+   * [grantedBy] is the deciding person's WebID. [GrantRecipient] states each recipient's conflict rule.
    *
    * **Checks again after writing**, because a revocation or context deletion can land between the
    * caller's read and this write, and its cascade then finds nothing to sweep. With no transaction
@@ -478,14 +478,24 @@ class PodGrantsFacade @Inject constructor(
     selection: Set<String>,
     grantedBy: String,
   ): GrantReplacement.Replaced {
-    podGrantsDao.replaceGrants(
-      podId = pod.id.objectId(),
-      appId = recipient.clientId,
-      webId = recipient.webId,
-      grants = selection,
-      subjectUris = recipient.aliases,
-      grantedBy = grantedBy,
-    )
+    val management = GrantReach(pod.baseUrl).manageAll
+    // Do not copy the other screen's grants out of a snapshot. A concurrent withdrawal must stand.
+    if (recipient.part == GrantRecipient.Part.MANAGEMENT) {
+      require(selection == setOf(management))
+      podGrantsDao.addGrants(pod.id.objectId(), recipient.clientId, recipient.webId, selection, recipient.aliases, grantedBy)
+    } else {
+      val preserve = management.takeIf { recipient.part == GrantRecipient.Part.DATA }
+      require(preserve == null || preserve !in selection)
+      podGrantsDao.replaceGrants(
+        podId = pod.id.objectId(),
+        appId = recipient.clientId,
+        webId = recipient.webId,
+        grants = selection,
+        subjectUris = recipient.aliases,
+        grantedBy = grantedBy,
+        preserve = preserve,
+      )
+    }
 
     val cascade = cascadeToAppGrants(
       pod,
@@ -494,7 +504,7 @@ class PodGrantsFacade @Inject constructor(
     )
     // Re-read rather than subtract where the cascade changed anything: it reports counts, and the
     // caller needs the exact surviving set to decide whether issuing a token still makes sense.
-    val stored = if (cascade.deletedAppGrants == 0L) {
+    val stored = if (cascade.deletedAppGrants == 0L && recipient.part == GrantRecipient.Part.ALL) {
       selection
     } else {
       podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId)).toSet()

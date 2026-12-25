@@ -21,7 +21,7 @@ data class PendingLogin(
   val codeChallengeMethod: String?,
   /** Whether this is a parked service consent for the service [clientId]; else an `/authorize`. */
   val serviceConsent: Boolean = false,
-  /** The `authority` a service consent asked for, such as `manage`; `null` for access to contexts. */
+  /** The `authority` to resume on either consent route. The stored field keeps its original name. */
   val serviceAuthority: String? = null,
 ) {
   /**

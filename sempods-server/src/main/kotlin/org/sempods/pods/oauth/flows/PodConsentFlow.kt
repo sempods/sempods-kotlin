@@ -10,7 +10,7 @@ import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.auth.core.OAuthErrors
 import org.sempods.auth.core.Redirectable
 import org.sempods.pods.HostedPod
-import org.sempods.pods.PodFacade
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.GrantRecipient
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.PodGrantHolders
@@ -29,8 +29,8 @@ import org.sempods.pods.oauth.SessionPrincipal
  * **Every decision here is the pod's, and none of them is HTTP.** The endpoint binds the form and
  * renders the [PodConsentResult] this hands back.
  *
- * **The submission is the authoritative new state**, and clearing it is the extreme case of that —
- * see [endAuthorization].
+ * A data submission replaces the individual grants. Management of all areas has a separate
+ * confirmation. Clearing the last grant ends the authorization ([endAuthorization]).
  *
  * **It answers the screen that was rendered.** The client, redirect, `state`, PKCE challenge and
  * offered rows are read from the screen's transaction ([ConsentBinding]). A form
@@ -41,7 +41,6 @@ import org.sempods.pods.oauth.SessionPrincipal
 class PodConsentFlow @Inject internal constructor(
   private val codes: PodAuthorizationCodes,
   private val dynamicClientStore: DynamicClientStore,
-  private val podFacade: PodFacade,
   private val podGrantsFacade: PodGrantsFacade,
   private val consentDecisionStore: PodConsentDecisionStore,
   private val consentTransactionStore: ConsentTransactionStore,
@@ -106,6 +105,7 @@ class PodConsentFlow @Inject internal constructor(
     // What this screen put to the person, known as soon as the transaction is — the named actions
     // below are answered differently on a privileged screen, which offers neither of them.
     val offeredPrivileged = transaction.offeredFeatureScopes
+    val manageAreas = transaction.binding?.manageAreas == true
 
     // Ahead of the check below, which refuses a page rendered before this app was disconnected. That
     // check keeps an old page from writing grants back; a sign-out writes none, and refusing it would
@@ -161,7 +161,7 @@ class PodConsentFlow @Inject internal constructor(
       // Not from a privileged screen. It renders no way out — ending an authorization it is not
       // about is not one click's worth of decision — and every other field this form could carry
       // across from another screen is refused below. This is the destructive one.
-      if (offeredPrivileged.isNotEmpty()) {
+      if (offeredPrivileged.isNotEmpty() || manageAreas) {
         return failed(
           redirectTarget, OAuthErrorCode.INVALID_REQUEST,
           "a privileged screen does not end an app's access", clientState,
@@ -175,9 +175,7 @@ class PodConsentFlow @Inject internal constructor(
     val rawSubmitted = ConsentSelection.postedScopes(form.scopes)
 
     // ── A privileged feature scope is the whole of its own screen ─────────
-    // What was put to the person came from the transaction rather than from the form: it is the
-    // server's own record of which dialog this is, and it is what tells an unticked privileged
-    // screen ("do not grant this") from an unticked ordinary one ("remove this app's access") below.
+    // The transaction identifies the screen even when the person submits no scopes.
     val submittedPrivileged = rawSubmitted.intersect(PodScopeValidator.privilegedFeatureScopes)
     if (!offeredPrivileged.containsAll(submittedPrivileged)) {
       logger.warn {
@@ -208,6 +206,68 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
+    fun issue(persistedScopes: Set<String>): PodConsentResult {
+      // **The answer is written after the grants, and a run dying between them leaves the safe
+      // half.** What survives is the selection the person just made, under the answer that stood
+      // before it — so a narrowing takes effect, and the durability question keeps its previous
+      // answer rather than acquiring one nobody gave. Writing the answer first inverts exactly that:
+      // the old, wider grants would stand under a *new* generation, the narrowing silently lost and
+      // the credentials it was meant to end still rotating.
+      //
+      // The pair this order can leave — grants with no answer beside them, on a first consent — is
+      // harmless since a code carrying no generation is refused at the exchange: nothing redeems,
+      // auto-grant needs a decision it does not have, and the next visit renders this dialog again.
+      val decision = recordDecision(pod, normalizedClientId, identity, form.durable)
+      val publicRead = PUBLIC_READ_SCOPE in persistedScopes
+
+      logger.info {
+        "[oauth/consent] Grants saved: pod='${pod.name}', clientId='$normalizedClientId', " +
+            "webId='${identity.webId}', scopes=${persistedScopes.size}, public_read=$publicRead, " +
+            "durable=${form.durable}, generation=${decision.generation}"
+      }
+
+      // Slim access token: context permissions are resolved server-side from the grant just
+      // persisted, so only feature scopes (e.g. `public-read`) travel in the token.
+      val tokenFeatureScopes = if (publicRead) setOf(PUBLIC_READ_SCOPE) else emptySet()
+
+      return codes.issue(
+        pod = pod,
+        clientId = normalizedClientId,
+        webId = identity.webId,
+        scopes = tokenFeatureScopes,
+        target = redirectTarget,
+        state = clientState,
+        codeChallenge = request.codeChallenge,
+        codeChallengeMethod = request.codeChallengeMethod,
+        via = PodCodeIssuance.CONSENT,
+        consentGeneration = decision.generation,
+        session = session,
+      ).asResult()
+    }
+
+    val namespaceGrant = GrantReach(pod.baseUrl).manageAll
+    val recipient = GrantRecipient.Delegation(
+      clientId = normalizedClientId, webId = identity.webId, aliases = identity.allUris,
+      part = if (manageAreas) GrantRecipient.Part.MANAGEMENT else GrantRecipient.Part.DATA,
+    )
+    if (manageAreas) {
+      if (rawSubmitted != setOf(namespaceGrant) || !form.newContexts.isNullOrEmpty() ||
+        !form.newContextScopes.isNullOrEmpty() || !form.action.isNullOrBlank() ||
+        namespaceGrant !in podGrantsFacade.resolveUserGrants(pod, identity.allUris)
+      ) {
+        return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "area management requires separate approval", clientState)
+      }
+      val saved = podGrantsFacade.replaceGrants(pod, recipient, setOf(namespaceGrant), grantedBy = identity.webId)
+      if (namespaceGrant !in saved.granted) {
+        return failed(redirectTarget, OAuthErrorCode.CONSENT_REQUIRED, "granted access changed while consenting; please re-authorize", clientState)
+      }
+      return issue(saved.granted)
+    }
+    // Even a ticket from before the split cannot introduce a namespace grant here.
+    if (namespaceGrant in rawSubmitted) {
+      return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "a grant this dialog did not offer", clientState)
+    }
+
     // ── The grant selection, which every consent dialog shares ────────────
     // A screen that did not say what `manage` lets the app do with others' access (a 0.3 page called
     // it "Manage") posts no `manage`: the app's `manage` gives access now, without asking each time.
@@ -226,20 +286,23 @@ class PodConsentFlow @Inject internal constructor(
         contextCreation = isOwner,
         manage = manageExplained,
       )
+    fun managesAll() = namespaceGrant in podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))
     val submission = ConsentSelection.Submission(rawSubmitted, form.newContexts, form.newContextScopes)
     val selection = when (val parsed = consentSelection.parse(pod, submission, offer)) {
-      // Nothing ticked anywhere is the other way to ask for the way out.
-      ConsentSelection.Parsed.Empty ->
-        return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
+      ConsentSelection.Parsed.Empty -> {
+        // Clearing the last data row keeps an independent namespace grant. Only disconnect ends both.
+        if (!managesAll()) {
+          return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
+        }
+        ConsentSelection.Parsed.Selection(emptySet(), emptyList())
+      }
       is ConsentSelection.Parsed.Refused -> return failed(redirectTarget, parsed.error, parsed.description, clientState)
       is ConsentSelection.Parsed.Selection -> parsed
     }
 
-    // `public-read` is an additive scope, combined with per-context ones and persisted as a grant so
-    // prompt=none auto-grant works on later /authorize calls. It needs at least one public context
-    // to mean anything; alone on a pod with none, there is nothing to authorize.
-    if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.isEmpty() &&
-      podFacade.getPublicContexts(podName = pod.name).isEmpty()
+    // Refuse an unusable selection before replacing the app's previous grants.
+    if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.all { it.permissions.isEmpty() } &&
+      !consentSelection.hasAccess(pod, selection.scopes) && !managesAll()
     ) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -247,21 +310,19 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
-    // The replace is complete — the checkbox submission is the authoritative new state, so a scope
-    // the person unticked is revoked. The facade re-derives after writing, so an owner-level
-    // revocation that landed meanwhile cannot leave an unbacked grant behind; what comes back is
-    // what actually survived.
+    // The replace revokes individual grants the person cleared. The facade checks again
+    // after writing in case the person lost the right to delegate a selection meanwhile.
     val applied = consentSelection.apply(
       pod = pod,
       selection = selection,
-      recipient = GrantRecipient.Delegation(clientId = normalizedClientId, webId = identity.webId, aliases = identity.allUris),
+      recipient = recipient,
       approverUris = identity.allUris,
       approver = identity.webId,
     )
     // No replacement: nothing ticked is still the person's to delegate, and nothing was written.
     val persistedScopes = applied.replacement?.granted.orEmpty()
 
-    if (persistedScopes.isEmpty()) {
+    if (!consentSelection.hasAccess(pod, persistedScopes)) {
       // Recoverable: the person's authority changed while they were deciding, before the write or
       // during it. `consent_required`: nobody refused anything, the basis moved.
       logger.warn {
@@ -277,41 +338,7 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
-    // **The answer is written after the grants, and a run dying between them leaves the safe
-    // half.** What survives is the selection the person just made, under the answer that stood
-    // before it — so a narrowing takes effect, and the durability question keeps its previous
-    // answer rather than acquiring one nobody gave. Writing the answer first inverts exactly that:
-    // the old, wider grants would stand under a *new* generation, the narrowing silently lost and
-    // the credentials it was meant to end still rotating.
-    //
-    // The pair this order can leave — grants with no answer beside them, on a first consent — is
-    // harmless since a code carrying no generation is refused at the exchange: nothing redeems,
-    // auto-grant needs a decision it does not have, and the next visit renders this dialog again.
-    val decision = recordDecision(pod, normalizedClientId, identity, durable = form.durable)
-
-    logger.info {
-      "[oauth/consent] Grants saved: pod='${pod.name}', clientId='$normalizedClientId', " +
-          "webId='${identity.webId}', scopes=${persistedScopes.size}, public_read=${selection.publicRead}, " +
-          "durable=${form.durable}, generation=${decision.generation}"
-    }
-
-    // Slim access token: context permissions are resolved server-side from the grant just
-    // persisted, so only feature scopes (e.g. `public-read`) travel in the token.
-    val tokenFeatureScopes = if (selection.publicRead) setOf(PUBLIC_READ_SCOPE) else emptySet()
-
-    return codes.issue(
-      pod = pod,
-      clientId = normalizedClientId,
-      webId = identity.webId,
-      scopes = tokenFeatureScopes,
-      target = redirectTarget,
-      state = clientState,
-      codeChallenge = request.codeChallenge,
-      codeChallengeMethod = request.codeChallengeMethod,
-      via = PodCodeIssuance.CONSENT,
-      consentGeneration = decision.generation,
-      session = session,
-    ).asResult()
+    return issue(persistedScopes)
   }
 
   /**
@@ -393,14 +420,7 @@ class PodConsentFlow @Inject internal constructor(
     ).asResult()
   }
 
-  /**
-   * The three ways to ask for the way out, answered once.
-   *
-   * The named action and a submission that ticks nothing mean the same thing, and both end the
-   * authorization where there is one. Where there is none the answer stays the plain denial it
-   * always was: reporting a disconnect of nothing is the same lie as reporting nothing when
-   * something ended.
-   */
+  /** An explicit disconnect or removal of the last grant ends any existing authorization. */
   private fun endAuthorization(
     pod: HostedPod,
     clientId: String,
@@ -556,8 +576,7 @@ private data class ConsentRequest(
  * @param clientId the request fields — this, [redirectUri], [state], [codeChallenge] and
  *   [codeChallengeMethod] — are what a page rendered by an older node carries. A bound screen does
  *   not render them, and one posted anyway must agree with the binding.
- * @param durable whether the durability box was ticked — the adapter decides that, since an
- *   unticked checkbox sends nothing at all.
+ * @param durable whether the person chose the longer connection. Older forms post a checkbox.
  * @param action the submit button's own name, or `null` for the ordinary save.
  */
 internal data class PodConsentForm(

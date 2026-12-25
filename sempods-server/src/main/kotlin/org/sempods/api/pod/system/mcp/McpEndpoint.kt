@@ -174,16 +174,15 @@ class McpEndpoint @Inject internal constructor(
       - Anonymous callers (no bearer) may use the read tools, restricted to the pod's
         public contexts. Writes require a bearer.
       - Authenticated callers see their explicitly granted contexts ∪ (the pod's public
-        contexts only if `public-read` is in the token's scope set). `public-read` is an
-        additive scope that the consent UI pre-checks by default but the user may
-        deselect; without it the bearer sees only its explicit grants.
+        contexts only if `public-read` is in the token's scope set). On first consent
+        the user must select "All public areas" to grant `public-read`.
       $grantedBlock
       - If the user needs to sign in, grant write access, or adjust existing grants,
         ask them to reconnect the MCP server (the client's standard "reconnect" / "/mcp"
         gesture). The server answers with HTTP 401 + `WWW-Authenticate` (RFC 9728
         metadata at $podBaseUrl/.well-known/oauth-protected-resource); the MCP client
         opens the OAuth consent dialog. Dynamic clients always see the dialog on
-        reconnect with existing grants pre-checked — one click to confirm or tweak.
+        reconnect with their existing grants listed first.
         After the flow completes, retry the user's original intent.
 
       ENTRY POINT — call `list_contexts` FIRST:
@@ -704,8 +703,7 @@ class McpEndpoint @Inject internal constructor(
       "You currently hold an authorized session for this pod with context-scoped grants. " +
           "Calling this tool returns the active session info without side effects. " +
           "Pass `reauthorize: true` to force a fresh OAuth flow when the user wants to " +
-          "grant access to additional contexts (the consent UI re-renders with existing " +
-          "grants pre-checked)."
+          "grant access to additional contexts. The dialog shows existing grants first."
     }
     return Tool(
       name = "authorize",

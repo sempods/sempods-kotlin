@@ -1,0 +1,319 @@
+<script th:fragment="script" th:inline="none" xmlns:th="http://www.thymeleaf.org">
+  (() => {
+    const byId = id => document.getElementById(id);
+    const form = document.querySelector("form");
+    const service = form.id === "serviceConsentForm";
+    const text = key => byId("labels").querySelector('[data-key="' + key + '"]').textContent;
+    const search = byId("search");
+    const create = byId("newContextInput");
+    const connection = byId("connection");
+    const needsArea = byId("needsArea");
+    const manage = byId("manager");
+    const only = byId("only");
+    const sub = byId("subChoice");
+    const notice = byId("manageNotice");
+    const submit = byId("overview").querySelector(".primary");
+    const disconnect = byId("disconnectBtn");
+    const locked = Boolean(byId("prior"));
+    const pages = ["overview", "creation", "picker", "editor", "confirmEnd"];
+    const contents = [...byId("dataChoice").querySelectorAll("input")];
+    let page = "overview";
+    let origin, editing, returnTo, last, nameError;
+
+    function show(id, focus) {
+      page = id;
+      byId("dataChoice").disabled = id !== "editor";
+      for (const section of pages) {
+        if (byId(section)) byId(section).hidden = section !== id;
+      }
+      byId("intro").parentElement.hidden = id !== "overview";
+      byId("account").hidden = true;
+      byId("accountBtn").hidden = id !== "overview";
+      byId("accountBtn").setAttribute("aria-expanded", "false");
+      focus?.focus();
+    }
+
+    // The form stores only committed choices. Opening an editor never changes its submission.
+    function area(element) {
+      const row = {
+        element,
+        uri: element.dataset.uri,
+        fresh: element.hasAttribute("data-new"),
+        public: element.hasAttribute("data-public"),
+        select: element.querySelector("select"),
+        check: element.querySelector('[type="checkbox"]'),
+        get name() { return this.public ? text("publicAreas") : element.querySelector(".areaName").textContent; },
+        get choice() {
+          if (this.public) return this.check.checked ? "READ" : "none";
+          return this.select?.selectedOptions[0].dataset.choice || "none";
+        },
+        get managing() { return !this.public && Boolean(this.check?.checked); },
+        get active() { return this.managing || this.choice !== "none"; },
+      };
+      row.was = row.active;
+      row.original = row.choice;
+      row.managed = row.managing;
+      return row;
+    }
+    const areas = [...byId("areas").children].map(area);
+    const byUri = new Map(areas.filter(row => !row.public).map(row => [row.uri, row]));
+    const emptyPod = !areas.length && !!create;
+    function describe(choice, managing) {
+      return [choice !== "none" && text(choice), managing && text("manage")].filter(Boolean).join(" + ");
+    }
+    function changed(row) {
+      return row.choice !== row.original || row.managing !== row.managed;
+    }
+    function inherited(row) {
+      if (row.public) return "";
+      for (let i = row.uri.lastIndexOf("/"); i > 0; i = row.uri.lastIndexOf("/", i - 1)) {
+        const parent = byUri.get(row.uri.slice(0, i));
+        if (parent && (parent.managing || parent.choice.endsWith("SUBTREE"))) {
+          return text("via") + " " + parent.name;
+        }
+      }
+      return "";
+    }
+    function item(row, picking) {
+      const button = byId("item").content.firstElementChild.cloneNode(true);
+      button.querySelector("bdi").textContent = row.name;
+      if (row.public) button.querySelector("use").setAttribute("href", "#globe");
+      const note = [
+        row.was && changed(row) && text("previous") + " " + describe(row.original, row.managed),
+        row.fresh && text("pending"), row.public && text("future"), inherited(row)
+      ].filter(Boolean);
+      button.querySelector(".note").textContent = note.join(" · ");
+      if (!picking) {
+        const value = button.querySelector(".value");
+        value.querySelector("span").textContent = row.active ? describe(row.choice, row.managing) : text("removed");
+        value.classList.toggle("bad", !row.active);
+        value.classList.toggle("point", row.managing);
+      }
+      button.addEventListener("click", () => edit(row));
+      row.button = button;
+      return button;
+    }
+
+    function warning(names, target) {
+      if (!notice) return;
+      notice.hidden = !names.length;
+      byId("managedNames").textContent = names.join(", ");
+      if (target) target.append(notice);
+      else byId("pick").after(notice);
+    }
+    function overview() {
+      const shared = areas.filter(row => row.was);
+      const added = areas.filter(row => !row.was && row.active);
+      const any = areas.some(row => row.active);
+      const none = !any && !shared.length;
+      last = !any && !!shared.length && !locked;
+      for (const [id, rows] of [["existing", shared], ["selected", added]]) {
+        byId(id).hidden = !rows.length;
+        byId(id).querySelector(".box").replaceChildren(...rows.map(row => item(row, false)));
+      }
+      byId("nothing").hidden = !none || locked;
+      byId("pick").hidden = !create && !areas.some(row => !row.active && !row.was);
+      byId("last").hidden = !last;
+      if (locked) byId("dataRemoved").hidden = any || !shared.length;
+      if (disconnect) disconnect.hidden = last;
+      if (connection) connection.hidden = last;
+      if (needsArea) needsArea.hidden = !any || areas.some(row => row.active && !row.public);
+      warning(areas.filter(row => row.managing).map(row => row.name));
+      if (last) submit.textContent = text(service ? "withdraw" : "disconnect");
+      else if (service) submit.textContent = text("save");
+      else if (added.length) submit.textContent = text("shareSelection");
+      else if (shared.some(changed)) submit.textContent = text("saveChanges");
+      else submit.textContent = text(none && !locked ? "share" : "reconnect");
+      submit.disabled = (none && !locked) || (needsArea && !needsArea.hidden);
+      // An untouched select would send an empty scope for every unshared area.
+      for (const row of areas) {
+        if (row.select) row.select.disabled = row.choice === "none";
+      }
+    }
+
+    function matches() {
+      const query = search.value.trim().toLocaleLowerCase(document.documentElement.lang);
+      const rows = areas.filter(row => !row.was && !row.active && row.name.toLocaleLowerCase(document.documentElement.lang).includes(query));
+      byId("matches").replaceChildren(...rows.map(row => item(row, true)));
+      byId("matches").hidden = !rows.length;
+      byId("noMatches").hidden = !!rows.length;
+    }
+    function pick() {
+      matches();
+      show("picker", search);
+    }
+    function startCreation() {
+      showError("");
+      show("creation", create);
+    }
+    byId("pick").addEventListener("click", () => {
+      search.value = "";
+      if (emptyPod) startCreation();
+      else pick();
+    });
+    byId("create")?.addEventListener("click", startCreation);
+    search.addEventListener("input", matches);
+    search.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        byId("matches").querySelector("button")?.focus();
+      }
+    });
+
+    // ContextPathRules validates again when the person approves the complete selection.
+    const REJECTED_PATH_CHARS = /[\s%#?"<>\[\\\]^`{|}]/u;
+    function rejectionReason(path) {
+      if (!path) return "requiredName";
+      const {reservedSegment, delegationTypes, implementedTypes} = create.dataset;
+      const parts = path.split("/");
+      if (REJECTED_PATH_CHARS.test(path) || parts.some(p => !p || p === "." || p === "..")) return "invalid";
+      if (parts.includes(reservedSegment) || (delegationTypes.split(",").includes(parts[0]) &&
+        (!implementedTypes.split(",").includes(parts[0]) || parts.length < 3))) return "reserved";
+      if (byUri.has(create.dataset.contextPrefix + path)) return "duplicate";
+      return "";
+    }
+    function showError(key) {
+      nameError = key;
+      byId("newContextError").textContent = key ? text(key) : "";
+      create.setAttribute("aria-invalid", String(!!key));
+      if (key) create.focus();
+    }
+    function newArea() {
+      const path = create.value.trim().replace(/^\/+|\/+$/g, "");
+      const error = rejectionReason(path);
+      if (error) return showError(error);
+      const element = byId("pendingContextTemplate").content.firstElementChild.cloneNode(true);
+      element.querySelector(".areaName").textContent = path;
+      element.dataset.uri = create.dataset.contextPrefix + path;
+      element.querySelector("[name=new_context]").value = path;
+      for (const control of element.querySelectorAll("[data-perms]")) {
+        control.value = control.dataset.perms.split(" ").map(p => path + "#" + p).join(" ");
+      }
+      edit(area(element));
+    }
+    byId("next")?.addEventListener("click", newArea);
+    create?.addEventListener("input", () => showError(""));
+    create?.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); newArea(); }
+    });
+
+    // Each pair maps to exactly one server-rendered option, including write here + read below.
+    const options = {
+      READ: {none: "READ", READ: "READ_SUBTREE"},
+      WRITE: {none: "WRITE", READ: "WRITE_READ_SUBTREE", WRITE: "WRITE_SUBTREE"},
+    };
+    const offered = value => Boolean(editing.select?.querySelector('[data-choice="' + value + '"]'));
+    function subChoices(selected) {
+      const here = contents.find(input => input.checked)?.value;
+      sub.replaceChildren();
+      for (const [label, choice] of Object.entries(options[here] || {})) {
+        if (offered(choice)) sub.add(new Option(text(label), choice, false, selected === choice));
+      }
+    }
+    function syncEditor() {
+      const row = editing;
+      byId("editName").textContent = row.name;
+      byId("previous").textContent = row.was ? text("previous") + " " + describe(row.original, row.managed) :
+        row.fresh ? text("pending") : byId("clientName").textContent;
+      const via = inherited(row);
+      byId("inherited").hidden = !via;
+      byId("inherited").textContent = via && via + ". " + text("inherited");
+      if (byId("publicNote")) byId("publicNote").hidden = !row.public;
+      byId("dataChoice").hidden = !row.select;
+      byId("advanced").hidden = row.public || (!row.check && sub.length < 2);
+      manage.parentElement.hidden = !row.check;
+      only.parentElement.hidden = !row.select || !manage.checked;
+      byId("subareas").hidden = sub.length < 2 || only.checked;
+      byId("drop").hidden = !row.was && !row.active;
+      byId("drop").textContent = text(!row.active ? "keep" : row.was ? "remove" : "removeNew");
+      byId("apply").textContent = text(row.was || row.active ? "apply" : "include");
+      const manageOnly = manage.checked && (only.checked || !row.select);
+      byId("apply").disabled = !row.public && !sub.value && !manageOnly;
+      byId("accessHint").hidden = !row.select || !byId("apply").disabled;
+      warning(manage.checked ? [row.name] : [], byId("editNotice"));
+    }
+    function edit(row) {
+      editing = row;
+      origin = page;
+      const current = row.active ? row.choice : row.was ? row.original : "READ";
+      manage.checked = row.active ? row.managing : row.managed;
+      only.checked = manage.checked && current === "none";
+      for (const input of contents) {
+        input.parentElement.hidden = !offered(input.value);
+        input.checked = !only.checked && offered(input.value) && current.startsWith(input.value);
+      }
+      subChoices(current);
+      byId("advanced").open = manage.checked || !row.select || current.endsWith("SUBTREE");
+      syncEditor();
+      show("editor", byId("editor").querySelector("h1"));
+    }
+    for (const radio of contents) radio.addEventListener("change", () => {
+      only.checked = false;
+      const below = sub.selectedOptions[0]?.value;
+      subChoices(below?.endsWith("SUBTREE") ? options[radio.value].READ : null);
+      syncEditor();
+    });
+    function managementChoice() {
+      if (!manage.checked) only.checked = false;
+      if (only.checked) contents.forEach(input => { input.checked = false; });
+      subChoices(sub.value);
+      syncEditor();
+    }
+    manage.addEventListener("change", managementChoice);
+    only.addEventListener("change", managementChoice);
+    function commit(choice, managing) {
+      const row = editing;
+      if (row.select) row.select.value = row.select.querySelector('[data-choice="' + choice + '"]').value;
+      if (row.check) row.check.checked = row.public ? choice === "READ" : managing;
+      if (row.fresh && !row.active) {
+        areas.splice(areas.indexOf(row), 1);
+        byUri.delete(row.uri);
+        row.element.remove();
+      } else if (row.fresh && !areas.includes(row)) {
+        areas.push(row);
+        byUri.set(row.uri, row);
+        byId("areas").append(row.element);
+        create.value = "";
+      }
+      overview();
+      show("overview", row.was || row.active ? row.button : byId("pick"));
+      byId("announcement").textContent = row.name + " · " + (row.active ? describe(row.choice, row.managing) : text("removed"));
+    }
+    byId("apply").addEventListener("click", () => commit(editing.public ? "READ" : sub.value || "none", manage.checked));
+    byId("drop").addEventListener("click", () => editing.active ? commit("none", false) : commit(editing.original, editing.managed));
+
+    function back() {
+      if (page === "editor" && origin !== "overview") {
+        if (origin === "creation") startCreation();
+        else { matches(); show("picker", editing.button); }
+      } else if (page === "creation" && !emptyPod) pick();
+      else if (page === "confirmEnd") show("overview", returnTo);
+      else {
+        const row = page === "editor" ? editing : null;
+        overview();
+        show("overview", row?.button || byId("pick"));
+      }
+    }
+    for (const button of form.querySelectorAll(".back")) button.addEventListener("click", back);
+    form.addEventListener("keydown", event => {
+      if (event.key === "Escape" && page !== "overview") { event.preventDefault(); back(); }
+    });
+    form.addEventListener("submit", event => {
+      if (page === "confirmEnd" && event.submitter === byId("end")) return;
+      if (page !== "overview") { event.preventDefault(); return; }
+      if ((disconnect && event.submitter === disconnect) || (event.submitter === submit && last)) {
+        event.preventDefault();
+        returnTo = event.submitter;
+        show("confirmEnd", byId("confirmEnd").querySelector("h1"));
+      }
+    });
+    form.addEventListener("translated", () => {
+      if (page === "editor") { subChoices(sub.value); syncEditor(); }
+      else if (page === "picker") matches();
+      else if (page === "creation") showError(nameError);
+      else overview();
+    });
+    byId("areas").hidden = true;
+    overview();
+  })();
+</script>

@@ -21,6 +21,7 @@ import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.podId
 import org.sempods.pods.mongo.persist.toHostedPod
+import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PodTokenIssuer
 import org.junit.jupiter.api.Test
 import java.net.URI
@@ -59,6 +60,9 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   @Inject
   private lateinit var podDao: PodDao
 
+  @Inject
+  private lateinit var refreshTokenStore: PodRefreshTokenStore
+
   private val noteName = "Written through a delegated token"
 
   @Test
@@ -74,10 +78,8 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, state = "connect"))
     assertTrue(page.hidden["csrf"].orEmpty().isNotBlank(), "the form carries its token: ${page.hidden}")
     val public = sempodsTestFactory.publicContextUri(owned.pod.name).toString()
-    // The owner's `manage` reaches every context, so the namespace row offers it on its own.
-    val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
-    assertEquals(setOf(PUBLIC_READ_SCOPE, everyContext) + rows(notes) + rows(diary) + rows(public), page.offered)
-    assertEquals(setOf(PUBLIC_READ_SCOPE), page.ticked, "a first dialog pre-ticks public-read alone")
+    assertEquals(setOf(PUBLIC_READ_SCOPE) + rows(notes) + rows(diary) + rows(public), page.offered)
+    assertTrue(page.ticked.isEmpty(), "public-read requires an explicit selection too")
     assertTrue(page.has("durableToggle") && !page.durableTicked, "the lifetime is offered and left unticked")
     assertTrue(page.has("newContextInput"), "the owner may create a context here")
     assertFalse(page.has("disconnectBtn"), "there is nothing to remove yet")
@@ -112,7 +114,7 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
       .addQueryParam("scope", PUBLIC_READ_SCOPE)
       .executeSignedInAs(owned.webId)
     val page = ConsentPage.of(response)
-    assertFalse(PUBLIC_READ_SCOPE in page.offered)
+    assertTrue(PUBLIC_READ_SCOPE in page.offered && PUBLIC_READ_SCOPE !in page.ticked)
     val submitted = flow.submit(page, checkNotNull(response.sessionCookie()), scopes = setOf("$notes#read"))
     assertEquals("private", flow.query(submitted)["state"])
     val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))
@@ -128,6 +130,64 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `public-read before publication needs another grant and a refusal leaves the old grants intact`() {
+    val owned = ownedPod(createPublicContext = false)
+    val app = flow.register(owned.pod)
+    val notes = owned.context("notes")
+    val blog = owned.context("blog")
+    val read = setOf("$notes#read")
+    val previous = connect(owned, app, read)
+    fun page() = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, scope = PUBLIC_READ_SCOPE))
+    val before = page()
+    assertTrue(before.has("needsArea"))
+    val refused = flow.query(flow.submit(before, owned.cookie, setOf(PUBLIC_READ_SCOPE)))
+    assertEquals("consent_required", refused["error"])
+    assertNull(refused["code"])
+    assertEquals(read, page().ticked)
+    assertEquals(setOf(notes), catalogue(owned.pod, previous.accessToken).readable)
+
+    val approved = flow.submit(page(), owned.cookie, read + PUBLIC_READ_SCOPE)
+    val exchange = flow.exchangeCode(owned.pod, app, flow.codeFrom(approved))
+    assertEquals(200, exchange.statusCode, exchange.responseBody)
+    val token = Tokens.of(exchange).accessToken
+    assertEquals(setOf(notes), catalogue(owned.pod, token).readable)
+    assertEquals(read + PUBLIC_READ_SCOPE, page().ticked)
+    assertTrue(podFacade.setContextPublic(owned.pod.name, URI(blog), public = true))
+    assertEquals(setOf(notes, blog), catalogue(owned.pod, token).readable)
+  }
+
+  @Test
+  fun `a retained management grant lets an app add public reading before publication`() {
+    val owned = ownedPod(createPublicContext = false)
+    val notes = owned.context("notes")
+    val app = flow.register(owned.pod)
+    val all = "${podBase(owned.pod)}/_system/contexts#manage"
+    val manage = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas"))
+    flow.codeFrom(flow.submit(manage, owned.cookie, setOf(all)))
+    val data = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, scope = PUBLIC_READ_SCOPE))
+    assertTrue(data.has("prior") && !data.has("needsArea"))
+    val approved = flow.submit(data, owned.cookie, setOf(PUBLIC_READ_SCOPE))
+    val tokens = Tokens.of(flow.exchangeCode(owned.pod, app, flow.codeFrom(approved)))
+    assertEquals(PUBLIC_READ_SCOPE, tokens.json["scope"])
+    val access = catalogue(owned.pod, tokens.accessToken)
+    assertTrue(notes in access.manageable && notes !in access.readable)
+  }
+
+  @Test
+  fun `a bound public-only consent checks publication again at submission`() {
+    val owned = ownedPod()
+    val app = flow.register(owned.pod)
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
+    assertFalse(page.has("needsArea"))
+    val public = sempodsTestFactory.publicContextUri(owned.pod.name)
+    assertTrue(podFacade.setContextPublic(owned.pod.name, public, public = false))
+    val answer = flow.query(flow.submit(page, owned.cookie, setOf(PUBLIC_READ_SCOPE)))
+    assertEquals("consent_required", answer["error"])
+    assertNull(answer["code"])
+    assertTrue(ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie)).ticked.isEmpty())
+  }
+
+  @Test
   fun `the owner delegates manage on every context, and the app administers the pod and reads none of it`() {
     val owned = ownedPod()
     val notes = owned.context("notes")
@@ -135,7 +195,13 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val app = flow.register(owned.pod)
     val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
 
-    val token = connect(owned, app, setOf(everyContext)).accessToken
+    val request = flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas")
+    val page = ConsentPage.of(request)
+    assertEquals(setOf(everyContext), page.offered)
+    assertTrue(page.ticked.isEmpty() && page.has("durableToggle") && !page.durableTicked)
+    assertFalse(page.has("newContextInput"))
+    val approved = flow.submit(page, owned.cookie, scopes = setOf(everyContext))
+    val token = Tokens.of(flow.exchangeCode(owned.pod, app, flow.codeFrom(approved))).accessToken
 
     val catalogue = catalogue(owned.pod, token)
     assertEquals(emptySet(), catalogue.readable)
@@ -147,7 +213,125 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
       .setBody("{}")
       .execute()
     assertEquals(201, created.statusCode, created.responseBody)
-    assertEquals(setOf(everyContext), ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie)).ticked)
+    val ordinary = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
+    assertTrue(ordinary.has("prior"))
+    assertFalse(everyContext in ordinary.offered)
+    assertTrue(ordinary.ticked.isEmpty())
+    flow.codeFrom(flow.submit(ordinary, owned.cookie))
+    assertTrue(notes in catalogue(owned.pod, token).manageable)
+  }
+
+  @Test
+  fun `management of all areas has a separate consent but applies to existing connections of the same app`() {
+    val owned = ownedPod()
+    val notes = owned.context("notes")
+    val app = flow.register(owned.pod)
+    val all = "${podBase(owned.pod)}/_system/contexts#manage"
+    val read = setOf("$notes#read")
+    val token = connect(owned, app, read, durable = true).accessToken
+    fun ordinary() = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
+    fun management() = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas"))
+    fun error(response: TestHttpResponse) = flow.query(response)["error"]
+
+    assertEquals("invalid_scope", error(flow.submit(ordinary(), owned.cookie, extra = listOf("scope" to all))))
+    assertEquals("invalid_scope", error(flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas", scope = PUBLIC_READ_SCOPE)))
+    assertEquals("consent_required", error(flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas", prompt = "none")))
+    assertEquals("invalid_scope", error(flow.submit(management(), owned.cookie)))
+    assertEquals("invalid_scope", error(flow.submit(management(), owned.cookie, setOf(all), extra = listOf("scope" to "$notes#read"))))
+    assertTrue(catalogue(owned.pod, token).manageable.isEmpty())
+
+    val anotherBrowser = flow.authorizationRequest(owned.pod, app, "manage")
+      .addQueryParam("authority", "manage-areas")
+      .executeSignedInAs(owned.webId)
+    val page = ConsentPage.of(anotherBrowser)
+    assertTrue(page.has("areasToggle") && !page.has("areas") && page.has("connection"))
+    assertTrue(page.durableTicked && !page.has("suggested"))
+    flow.codeFrom(flow.submit(page, checkNotNull(anotherBrowser.sessionCookie()), setOf(all)))
+    val after = catalogue(owned.pod, token)
+    assertTrue(notes in after.manageable && notes in after.readable)
+    val data = ordinary()
+    assertEquals(read, data.ticked)
+    assertTrue(data.has("prior") && data.durableTicked)
+    flow.codeFrom(flow.submit(data, owned.cookie, emptySet()))
+    val cleared = catalogue(owned.pod, token)
+    assertTrue(notes in cleared.manageable && notes !in cleared.readable)
+    assertEquals("access_denied", error(flow.submit(ordinary(), owned.cookie, action = "disconnect")))
+    assertFalse(ordinary().has("prior"))
+  }
+
+  @Test
+  fun `management consent carries prior public reading through exchange and refresh`() {
+    val owned = ownedPod()
+    val app = flow.register(owned.pod)
+    val public = sempodsTestFactory.publicContextUri(owned.pod.name).toString()
+    connect(owned, app, setOf(PUBLIC_READ_SCOPE))
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas"))
+    val all = "${podBase(owned.pod)}/_system/contexts#manage"
+    assertEquals(setOf(all), page.offered)
+    val approved = flow.submit(page, owned.cookie, setOf(all))
+    val tokens = Tokens.of(flow.exchangeCode(owned.pod, app, flow.codeFrom(approved)))
+    val refreshed = Tokens.of(flow.refresh(owned.pod, app, tokens.refreshToken))
+    for (answer in listOf(tokens, refreshed)) {
+      assertEquals(PUBLIC_READ_SCOPE, answer.json["scope"])
+      val access = catalogue(owned.pod, answer.accessToken)
+      assertEquals(setOf(public), access.readable)
+      assertTrue(public in access.manageable)
+    }
+  }
+
+  @Test
+  fun `an app can choose its connection lifetime while approving only management`() {
+    val owned = ownedPod(createPublicContext = false)
+    val app = flow.register(owned.pod)
+    val all = "${podBase(owned.pod)}/_system/contexts#manage"
+    fun page(scope: String? = "offline_access") =
+      ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas", scope = scope))
+    fun approve(screen: ConsentPage, durable: Boolean): String? {
+      val approved = flow.submit(screen, owned.cookie, setOf(all), durable = durable)
+      val tokens = Tokens.of(flow.exchangeCode(owned.pod, app, flow.codeFrom(approved)))
+      return checkNotNull(refreshTokenStore.lookup(tokens.refreshToken).token).kind
+    }
+
+    val first = page()
+    assertTrue(first.has("connection") && first.durableTicked && first.has("suggested"))
+    assertEquals(setOf(all), first.offered)
+    assertTrue(first.ticked.isEmpty() && !first.has("areas") && !first.has("disconnectBtn"))
+    assertEquals("durable", approve(first, durable = true))
+    val again = page(scope = null)
+    assertTrue(again.durableTicked && !again.has("suggested"))
+    assertEquals("session", approve(again, durable = false))
+    val last = page()
+    assertFalse(last.durableTicked || last.has("suggested"))
+    for (scope in listOf("offline_access public-read", "contexts:manage", "unknown", all)) {
+      val denied = flow.authorize(owned.pod, app, owned.cookie, authority = "manage-areas", scope = scope)
+      assertEquals("invalid_scope", flow.query(denied)["error"], scope)
+    }
+  }
+
+  @Test
+  fun `the browser chooses the language and previous choices take precedence over a request`() {
+    val owned = ownedPod()
+    val app = flow.register(owned.pod)
+    fun open(language: String?) = flow.authorize(owned.pod, app, owned.cookie, scope = "public-read offline_access", language = language)
+    val german = open("fr, en;q=0.4, de-AT;q=0.9")
+    assertEquals("de", german.getHeader("Content-Language"))
+    assertTrue("""<html lang="de">""" in german.responseBody)
+    assertTrue("Bereich hinzufügen" in german.responseBody)
+    val page = ConsentPage.of(german)
+    assertTrue(page.ticked.isEmpty())
+    assertTrue(page.durableTicked && page.has("suggested"))
+    flow.codeFrom(flow.submit(page, owned.cookie, scopes = setOf(PUBLIC_READ_SCOPE), durable = false))
+    for (language in listOf(null, "de;q=0, fr", "en-US, de;q=0.8", "invalid header")) {
+      val english = open(language)
+      assertEquals("en", english.getHeader("Content-Language"))
+      val again = ConsentPage.of(english)
+      assertEquals(setOf(PUBLIC_READ_SCOPE), again.ticked)
+      assertFalse(again.durableTicked || again.has("suggested"))
+    }
+    assertEquals(
+      (ConsentLanguage.EN.model()["msg"] as Map<*, *>).keys,
+      (ConsentLanguage.DE.model()["msg"] as Map<*, *>).keys,
+    )
   }
 
   @Test
@@ -164,6 +348,8 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
 
     val page = ConsentPage.of(flow.authorize(owned.pod, app, signIn(owned.pod.name, bob).cookie))
 
+    val refused = flow.authorize(owned.pod, app, signIn(owned.pod.name, bob).cookie, authority = "manage-areas")
+    assertEquals("invalid_scope", flow.query(refused)["error"])
     assertEquals(setOf(PUBLIC_READ_SCOPE, "$notes#read", "$notes#read**"), page.offered)
     val submitted = flow.submit(page, signIn(owned.pod.name, bob).cookie, scopes = setOf("$notes#read**"))
     assertEquals(303, submitted.statusCode, submitted.responseBody)
@@ -391,7 +577,6 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
     val app = flow.register(owned.pod)
     val page = ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie))
 
-    // The page's script adds a new context with read and write ticked; the person unticks write.
     val submitted = flow.submit(page, owned.cookie, scopes = emptySet(), newContexts = mapOf("projects/plan" to setOf("read")))
     assertEquals(303, submitted.statusCode, submitted.responseBody)
     val exchanged = flow.exchangeCode(owned.pod, app, flow.codeFrom(submitted))

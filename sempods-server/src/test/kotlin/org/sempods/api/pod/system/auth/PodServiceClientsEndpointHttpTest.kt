@@ -406,8 +406,8 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
   fun `the management consent says it registers services and gives them access`() {
     val page = authorizePage(ownedPod(), SERVICE_CLIENTS_MANAGE_SCOPE)
     assertEquals(200, page.statusCode, page.responseBody)
-    assertTrue("register new services and give them access to your data" in page.responseBody, page.responseBody)
-    assertTrue("change or take away the" in page.responseBody, page.responseBody)
+    assertTrue("Add and remove services and change their access to your data" in page.responseBody, page.responseBody)
+    assertTrue("access your data as a service, even after the hour ends" in page.responseBody, page.responseBody)
     assertFalse("cannot give" in page.responseBody, "the old promise is gone")
   }
 
@@ -480,13 +480,13 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
     val manager = approveManagement(owned)
 
     val page = authorizePage(owned, PUBLIC_READ_SCOPE)
-    assertTrue("disconnectBtn" in page.responseBody, "the authority is something this app holds")
+    assertTrue("id=\"disconnectBtn\"" in page.responseBody, "the authority is something this app holds")
     val disconnected = disconnect(owned, page)
     assertEquals("app disconnected", query(disconnected)["error_description"], disconnected.getHeader("Location"))
 
     val listed = http.prepareGet(serviceClientsUrl(owned)).addHeader("Authorization", "Bearer $manager").execute()
     assertEquals(401, listed.statusCode, listed.responseBody)
-    assertFalse("disconnectBtn" in authorizePage(owned, PUBLIC_READ_SCOPE).responseBody, "nothing is left to end")
+    assertFalse("id=\"disconnectBtn\"" in authorizePage(owned, PUBLIC_READ_SCOPE).responseBody, "nothing is left to end")
   }
 
   @Test
@@ -496,7 +496,7 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
     val manager = approveManagement(owned, signedInAs = alias, alsoKnownAs = listOf(owned.webId))
 
     val page = authorizePage(owned, PUBLIC_READ_SCOPE, alsoKnownAs = listOf(alias))
-    assertTrue("disconnectBtn" in page.responseBody, "the alias is among the URIs that name the person")
+    assertTrue("id=\"disconnectBtn\"" in page.responseBody, "the alias is among the URIs that name the person")
     disconnect(owned, page, alsoKnownAs = listOf(alias))
 
     val listed = http.prepareGet(serviceClientsUrl(owned)).addHeader("Authorization", "Bearer $manager").execute()

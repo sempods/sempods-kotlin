@@ -1,6 +1,5 @@
 package org.sempods.api.pod.system.auth
 
-import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.sempods.SempodsConfig
 import org.sempods.SempodsUriBuilder
@@ -10,12 +9,13 @@ import org.sempods.auth.core.OAuthErrorCode
 import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.commons.net.UrlUtil
 import org.sempods.pods.contexts.ContextPathRules
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.oauth.flows.PodAuthorizeRefusal
 import org.sempods.pods.oauth.flows.PodAuthorizeResult
-import org.sempods.pods.oauth.flows.PodConsentContext
+import org.sempods.pods.oauth.flows.DataChoice
 import org.sempods.pods.oauth.flows.PodConsentRefusal
 import org.sempods.pods.oauth.flows.PodConsentResult
 import org.sempods.pods.oauth.flows.PodConsentScreen
@@ -24,9 +24,6 @@ import org.sempods.pods.oauth.flows.PodServiceConsentRefusal
 import org.sempods.pods.oauth.flows.PodServiceConsentResult
 import org.sempods.pods.oauth.flows.PodServiceConsentScreen
 import java.net.URI
-import java.time.Duration
-import java.time.Instant
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 /**
@@ -47,6 +44,7 @@ internal object PodAuthorizeResponses {
     cookies: PodBrowserCookies,
     templates: TemplateRenderer,
     config: SempodsConfig,
+    language: ConsentLanguage,
   ): Response = when (result) {
     is PodAuthorizeResult.Code -> codeRedirect(result.code, result.target.uri, result.state, podName, config)
 
@@ -55,11 +53,11 @@ internal object PodAuthorizeResponses {
       .build()
 
     is PodAuthorizeResult.Consent ->
-      dialog(consentPage(result.screen, templates, config))
+      dialog(consentPage(result.screen, templates, config, language), language)
 
     is PodAuthorizeResult.Error -> PodOAuthErrorResponses.render(result.delivery, podName, config)
 
-    is PodAuthorizeResult.Refused -> refusal(result.reason)
+    is PodAuthorizeResult.Refused -> refusal(result.reason, language)
   }
 
   fun render(
@@ -68,6 +66,7 @@ internal object PodAuthorizeResponses {
     cookies: PodBrowserCookies,
     templates: TemplateRenderer,
     config: SempodsConfig,
+    language: ConsentLanguage,
   ): Response = when (result) {
     is PodConsentResult.Code -> codeRedirect(result.code, result.target.uri, result.state, podName, config)
 
@@ -81,7 +80,7 @@ internal object PodAuthorizeResponses {
         .cookie(cookies.clearSession(podName))
         .build()
 
-    is PodConsentResult.Refused -> refusal(result.reason)
+    is PodConsentResult.Refused -> refusal(result.reason, language)
   }
 
   /**
@@ -94,9 +93,10 @@ internal object PodAuthorizeResponses {
     cookies: PodBrowserCookies,
     templates: TemplateRenderer,
     config: SempodsConfig,
+    language: ConsentLanguage,
   ): Response = when (result) {
     is PodServiceConsentResult.Screen ->
-      dialog(serviceConsentPage(result.screen, templates, config))
+      dialog(serviceConsentPage(result.screen, templates, config, language), language)
 
     is PodServiceConsentResult.Login -> Response.temporaryRedirect(URI(result.authorizationUrl))
       .cookie(cookies.loginPin(podName, result.state, result.browserPin, LOGIN_PIN_TTL_SECONDS))
@@ -105,15 +105,7 @@ internal object PodAuthorizeResponses {
     is PodServiceConsentResult.Answered -> {
       val target = result.target
       when {
-        target == null -> finishedPage(
-          templates, 200,
-          when (result.outcome) {
-            PodServiceConsentOutcome.CONFIRMED -> "Access saved"
-            PodServiceConsentOutcome.CANCELLED -> "Nothing changed"
-            PodServiceConsentOutcome.REMOVED -> "Service removed"
-          },
-          "You can close this page and go back to the program that sent you here.",
-        )
+        target == null -> finishedPage(templates, language, 200, result.outcome.name)
         // A removed service hears what a cancelled one hears: it holds nothing from this page.
         result.outcome != PodServiceConsentOutcome.CONFIRMED -> PodOAuthErrorResponses.render(
           OAuthErrorDelivery.Redirect(
@@ -135,183 +127,165 @@ internal object PodAuthorizeResponses {
 
     PodServiceConsentResult.SignedOut ->
       Response.fromResponse(
-        finishedPage(templates, 200, "Signed out", "Nothing changed. You are signed out of this pod everywhere."),
+        finishedPage(templates, language, 200, "SIGNED_OUT"),
       ).cookie(cookies.clearSession(podName)).build()
 
-    is PodServiceConsentResult.Refused -> refusalPage(result.reason, result.created, templates)
+    is PodServiceConsentResult.Refused -> refusalPage(result.reason, result.created, templates, language)
   }
 
-  private fun refusalPage(reason: PodServiceConsentRefusal, created: List<URI>, templates: TemplateRenderer): Response =
-    when (reason) {
-      PodServiceConsentRefusal.UNKNOWN_SERVICE -> finishedPage(
-        templates, 400, "Unknown service",
-        "This pod holds no service under that identifier. It may have expired: a service that nobody " +
-            "confirms within a day is removed. Ask the program to register again.",
-      )
-      PodServiceConsentRefusal.UNKNOWN_AUTHORITY -> finishedPage(
-        templates, 400, "Unknown request", "This link asks for an authority this pod does not offer.",
-      )
-      PodServiceConsentRefusal.PROVISIONED_BY_OPERATOR -> finishedPage(
-        templates, 403, "Set up by your host",
-        "Your host set up this service and holds its registration, so it cannot manage your pod from here.",
-      )
-      PodServiceConsentRefusal.REDIRECT_URI_NOT_ALLOWED -> finishedPage(
-        templates, 400, "Unknown return address", "The service did not register the address this link returns to.",
-      )
-      PodServiceConsentRefusal.IDENTITY_PROVIDER_UNAVAILABLE ->
-        finishedPage(templates, 503, "Sign-in unavailable", "The identity provider cannot be reached. Try again later.")
-      PodServiceConsentRefusal.NOT_OWNER -> finishedPage(
-        templates, 403, "Only the owner decides", "Only the owner of this pod can give a service access to it.",
-      )
-      PodServiceConsentRefusal.SESSION_EXPIRED ->
-        finishedPage(templates, 401, "Signed out", "Your sign-in ended. Open the link again.")
-      PodServiceConsentRefusal.FORM_EXPIRED ->
-        finishedPage(templates, 403, "Page expired", "This page is no longer valid. Open the link again.")
-      PodServiceConsentRefusal.FORM_MISMATCH ->
-        finishedPage(templates, 400, "Wrong page", "This form was not issued for this service. Open the link again.")
-      PodServiceConsentRefusal.SELECTION_REFUSED ->
-        finishedPage(templates, 400, "Not saved", "This selection cannot be saved. Nothing changed. Open the link again.")
-      PodServiceConsentRefusal.CHANGED_MEANWHILE -> finishedPage(
-        templates, 409, "Access changed meanwhile",
-        "The service's access changed while this page was open, so nothing was granted. Open the link again " +
-            "to see what it holds now.",
-        created,
-      )
-      PodServiceConsentRefusal.SERVICE_REMOVED -> finishedPage(
-        templates, 404, "Service removed", "The service was removed while this page was open. Nothing was granted.", created,
-      )
+  private fun refusalPage(
+    reason: PodServiceConsentRefusal,
+    created: List<URI>,
+    templates: TemplateRenderer,
+    language: ConsentLanguage,
+  ): Response {
+    val status = when (reason) {
+      PodServiceConsentRefusal.IDENTITY_PROVIDER_UNAVAILABLE -> 503
+      PodServiceConsentRefusal.PROVISIONED_BY_OPERATOR, PodServiceConsentRefusal.NOT_OWNER,
+      PodServiceConsentRefusal.FORM_EXPIRED -> 403
+      PodServiceConsentRefusal.SESSION_EXPIRED -> 401
+      PodServiceConsentRefusal.CHANGED_MEANWHILE -> 409
+      PodServiceConsentRefusal.SERVICE_REMOVED -> 404
+      PodServiceConsentRefusal.UNKNOWN_SERVICE, PodServiceConsentRefusal.UNKNOWN_AUTHORITY,
+      PodServiceConsentRefusal.REDIRECT_URI_NOT_ALLOWED, PodServiceConsentRefusal.FORM_MISMATCH,
+      PodServiceConsentRefusal.SELECTION_REFUSED -> 400
     }
+    return finishedPage(templates, language, status, reason.name, created)
+  }
 
-  /**
-   * A consent dialog, which no other page may frame: a framed dialog lets that page steer the
-   * signed-in person's clicks onto its buttons (clickjacking). Both headers, for browsers that read
-   * only the older one.
-   */
-  private fun dialog(page: String): Response = Response.ok(page, MediaType.TEXT_HTML)
-    .header("Content-Security-Policy", "frame-ancestors 'none'")
-    .header("X-Frame-Options", "DENY")
-    .build()
+  private fun dialog(page: String, language: ConsentLanguage, status: Int = 200): Response =
+    Response.status(status).entity(page).type("text/html;charset=UTF-8")
+      .language(language.tag)
+      .header("Vary", "Accept-Language")
+      .header("Cache-Control", "no-store")
+      .header("Referrer-Policy", "no-referrer")
+      .header("Content-Security-Policy", "frame-ancestors 'none'")
+      .header("X-Frame-Options", "DENY")
+      .build()
 
-  /**
-   * A page ending the service consent. [created] names contexts created before a refused
-   * submission: they stay, private and without grants.
-   */
   private fun finishedPage(
     templates: TemplateRenderer,
+    language: ConsentLanguage,
     status: Int,
-    title: String,
-    message: String,
+    outcome: String,
     created: List<URI> = emptyList(),
-  ): Response = Response.status(status)
-    .entity(
-      templates.render(
-        "service-consent-finished",
-        mapOf("title" to title, "message" to message, "created" to created.map { it.toString() }),
+  ): Response = dialog(
+    templates.render(
+      "service-consent-finished",
+      language.model() + mapOf(
+        "title" to outcome,
+        "message" to if (status == 200 && outcome != "SIGNED_OUT") "close" else outcome + "_message",
+        "created" to created.map { it.toString() },
       ),
-    )
-    .type("text/html;charset=UTF-8")
-    .build()
+    ),
+    language, status,
+  )
 
-  /** The service consent dialog. The rows and context creation are [grantSelectionModel]'s. */
   private fun serviceConsentPage(
     screen: PodServiceConsentScreen,
     templates: TemplateRenderer,
     config: SempodsConfig,
-  ): String = if (screen.management) serviceManagementPage(screen, templates, config) else templates.render(
-    "service-consent", mapOf(
-      "consentAction" to "${config.apiBaseUrl}${screen.podName}/_system/auth/service-consent",
-      "clientId" to screen.clientId,
-      "clientName" to (screen.clientName ?: ""),
-      "registeredAt" to instantInWords(screen.registeredAt),
-      "activationExpiresAt" to (screen.activationExpiresAt?.let(::instantInWords) ?: ""),
-      // Named as the rows name them.
-      "held" to screen.held.map { "${PodConsentContext.relativePathOf(it.substringBeforeLast('#'))} (${it.substringAfterLast('#')})" },
-      "csrfToken" to screen.csrfToken,
-      "webId" to screen.webId,
-    ) + grantSelectionModel(
-      screen.contexts,
-      screen.podBaseUrl,
-      contextCreationAvailable = true,
-      othersAccess = if (screen.manageSeesAccess) OthersAccess.SEES_AND_WITHDRAWS else OthersAccess.NONE,
-    ))
+    language: ConsentLanguage,
+  ): String = with(screen) {
+    val title = when {
+      management && managementHeld -> "serviceHeld"
+      management -> "serviceManagement"
+      manageAreas -> "serviceAreas"
+      else -> "serviceData"
+    }
+    templates.render(
+      "consent",
+      language.model(registered = registeredAt, expires = activationExpiresAt) +
+        common(podBaseUrl, clientName.orEmpty(), clientId, webId, csrfToken, managesAll, manageAreas, contextLifecycle, manageSeesAccess) +
+        mapOf(
+          "consentAction" to "${config.apiBaseUrl}$podName/_system/auth/service-consent",
+          "service" to true,
+          "title" to title,
+          "pending" to (activationExpiresAt != null),
+          "registeredAt" to registeredAt.truncatedTo(ChronoUnit.SECONDS),
+          "contexts" to contexts,
+          "management" to management,
+          "held" to managementHeld,
+          "renewable" to managementRenewable,
+          "contextCreationAvailable" to (!management && !manageAreas),
+          "special" to (management || manageAreas),
+          "clients" to false,
+          "disconnectAvailable" to false,
+          "publicReadAvailable" to false,
+        ),
+    )
+  }
 
-  /** The management variant: the authority in words, and no rows. */
-  private fun serviceManagementPage(
-    screen: PodServiceConsentScreen,
+  private fun consentPage(
+    screen: PodConsentScreen,
     templates: TemplateRenderer,
     config: SempodsConfig,
-  ): String = templates.render(
-    "service-management-consent", mapOf(
-      "consentAction" to "${config.apiBaseUrl}${screen.podName}/_system/auth/service-consent",
-      "clientId" to screen.clientId,
-      "clientName" to (screen.clientName ?: ""),
-      "registeredAt" to instantInWords(screen.registeredAt),
-      "activationExpiresAt" to (screen.activationExpiresAt?.let(::instantInWords) ?: ""),
-      "held" to screen.managementHeld,
-      "renewable" to screen.managementRenewable,
-      "contextLifecycle" to screen.contextLifecycle,
-      "csrfToken" to screen.csrfToken,
-      "webId" to screen.webId,
-    ),
-  )
+    language: ConsentLanguage,
+  ): String = with(screen) {
+    val clients = SERVICE_CLIENTS_MANAGE_SCOPE in privilegedFeatures
+    val title = when {
+      clients -> "appClients"
+      binding.manageAreas || CONTEXTS_MANAGE_SCOPE in privilegedFeatures -> "appAreas"
+      else -> "appData"
+    }
+    val callback = URI(checkNotNull(binding.redirectUri))
+    templates.render(
+      "consent",
+      language.model(sessionTerms, durableTerms) +
+        common(podBaseUrl, clientName, clientId, webId, csrfToken, managesAll, binding.manageAreas, contextLifecycle, manageGivesAccess) +
+        mapOf(
+          "consentAction" to "${config.apiBaseUrl}$podName/_system/auth/authorize/consent",
+          "service" to false,
+          "title" to title,
+          "returnTo" to (callback.host?.let { it + if (callback.port >= 0) ":${callback.port}" else "" } ?: callback.scheme + ":"),
+          "contexts" to contexts,
+          "contextCreationAvailable" to binding.contextCreationOffered,
+          "manageOffered" to (binding.contextCreationOffered || contexts.any { it.manageOffered }),
+          "publicReadAvailable" to binding.publicReadOffered,
+          "publicReadPreselected" to publicReadPreselected,
+          "publicReadScope" to PUBLIC_READ_SCOPE,
+          "beforePublication" to publicContexts.isEmpty(),
+          "durablePreselected" to durablePreselected,
+          "durableSuggested" to durableSuggested,
+          "disconnectAvailable" to disconnectAvailable,
+          "special" to (binding.manageAreas || !lifetimeAvailable),
+          "clients" to clients,
+          "management" to false,
+          "held" to false,
+          "renewable" to false,
+          "feature" to privilegedFeatures.singleOrNull().orEmpty(),
+        ),
+    )
+  }
 
-  private fun instantInWords(instant: Instant): String =
-    DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.SECONDS))
-
-  /**
-   * What the `grant-selection` fragments read, for either dialog.
-   *
-   * What is not on the screen is what is the same on every request: the rules a typed context path
-   * is validated against. They are passed as data rather than hardcoded in the template, so a change
-   * to [ContextPathRules] reaches the dialog on its own.
-   *
-   * @param othersAccess what the recipient's `manage` does with others' access, which the `manage`
-   *   boxes say and, where it gives access, the note above them.
-   */
-  private fun grantSelectionModel(
-    contexts: List<PodConsentContext>,
+  private fun common(
     podBaseUrl: String,
-    contextCreationAvailable: Boolean,
-    othersAccess: OthersAccess,
+    name: String,
+    clientId: String,
+    webId: String,
+    csrf: String,
+    managesAll: Boolean,
+    manageAreas: Boolean,
+    lifecycle: Boolean,
+    access: Boolean,
   ): Map<String, Any> = mapOf(
-    "contexts" to contexts,
-    "manageGivesAccess" to (othersAccess == OthersAccess.GIVES),
-    "manageOffered" to contexts.any { it.manageOffered },
-    "manageEveryContextLabel" to othersAccess.everyContextLabel,
-    "manageContextLabel" to othersAccess.contextLabel,
-    "podBaseUrl" to podBaseUrl,
-    // For the preview the form shows while a context is being typed. The posted value is the
-    // relative path — the consent submission builds the IRI, there and nowhere else.
-    "contextPathPrefix" to SempodsUriBuilder.CONTEXT_PATH_PREFIX,
-    // The reserved names, so the form can say *why* a name is refused before the server refuses
-    // the whole submission.
+    "pod" to podBaseUrl.substringAfter("://").trimEnd('/'),
+    "clientId" to clientId,
+    "clientName" to name.ifBlank { clientId },
+    "initial" to (name.ifBlank { clientId }.firstOrNull(Char::isLetterOrDigit)?.uppercase() ?: "•"),
+    "webId" to webId,
+    "csrfToken" to csrf,
+    "managesAll" to managesAll,
+    "manageAreas" to manageAreas,
+    "namespaceGrant" to GrantReach(podBaseUrl).manageAll,
+    "contextLifecycle" to lifecycle,
+    "othersAccess" to access,
+    "contextPrefix" to podBaseUrl + SempodsUriBuilder.CONTEXT_PATH_PREFIX,
     "reservedSegment" to ContextPathRules.RESERVED_SEGMENT,
     "delegationTypes" to ContextPathRules.DELEGATION_TYPES.joinToString(","),
     "implementedTypes" to ContextPathRules.IMPLEMENTED_TYPES.joinToString(","),
-    "contextCreationAvailable" to contextCreationAvailable,
+    "choices" to DataChoice.entries,
   )
-
-  /**
-   * What a `manage` box says the recipient does with others' access to the context, beside creating,
-   * publishing and deleting contexts: [everyContextLabel] on the row of every context, [contextLabel] on any
-   * other and on a context the person creates. An app's `manage` gives access without asking each
-   * time, a service's sees and withdraws it ([org.sempods.pods.oauth.flows.PodGrantManagement.setPerson]),
-   * and neither reaches anyone's access where this pod serves no grant routes.
-   */
-  private enum class OthersAccess(val everyContextLabel: String, val contextLabel: String) {
-    GIVES(
-      everyContextLabel = "Manage every context: create and delete contexts, make them public, and give others access, without access to the data",
-      contextLabel = "Manage: delete this context or make it public, create and delete its sub-contexts, and give others access, without access to the data",
-    ),
-    SEES_AND_WITHDRAWS(
-      everyContextLabel = "Manage every context: create and delete contexts, make them public, and see and withdraw others' access, without access to the data",
-      contextLabel = "Manage: delete this context or make it public, create and delete its sub-contexts, and see and withdraw others' access, without access to the data",
-    ),
-    NONE(
-      everyContextLabel = "Manage every context: create and delete contexts and make them public, without access to the data",
-      contextLabel = "Manage: delete this context or make it public, and create and delete its sub-contexts, without access to the data",
-    ),
-  }
 
   /**
    * Where the code goes, with `state` beside it exactly as
@@ -334,107 +308,27 @@ internal object PodAuthorizeResponses {
     return Response.seeOther(callbackUri).build()
   }
 
-  /** `/authorize`'s wording for a [PodAuthorizeRefusal], as plain text to whoever holds the browser. */
-  private fun refusal(reason: PodAuthorizeRefusal): Response = when (reason) {
-    PodAuthorizeRefusal.REPEATED_ADDRESS -> text(400, "invalid_request: client_id and redirect_uri must each be sent once")
-    PodAuthorizeRefusal.MISSING_REDIRECT_URI -> text(400, "missing redirect_uri")
-    PodAuthorizeRefusal.UNREGISTERED_CLIENT -> text(400, UNREGISTERED_CLIENT_MESSAGE)
-    PodAuthorizeRefusal.MALFORMED_CLIENT_ID -> text(400, "client_id must be a did:web or dyn: identity")
-    PodAuthorizeRefusal.REDIRECT_URI_NOT_ALLOWED -> text(400, "redirect_uri not allowed for this client_id")
-    PodAuthorizeRefusal.IDENTITY_PROVIDER_UNAVAILABLE -> text(503, "identity provider unavailable")
+  private fun refusal(reason: PodAuthorizeRefusal, language: ConsentLanguage): Response {
+    val status = if (reason == PodAuthorizeRefusal.IDENTITY_PROVIDER_UNAVAILABLE) 503 else 400
+    return text(status, language, "authorize_" + reason.name)
   }
 
-  /**
-   * The consent submission's wording.
-   *
-   * It shares three sentences with the table above. The fourth differs: a cleared registration is
-   * "invalid client_id" here and a complaint about the format at `/authorize`.
-   */
-  private fun refusal(reason: PodConsentRefusal): Response = when (reason) {
-    PodConsentRefusal.MISSING_REDIRECT_URI -> text(400, "missing redirect_uri")
-    PodConsentRefusal.UNREGISTERED_CLIENT -> text(400, UNREGISTERED_CLIENT_MESSAGE)
-    PodConsentRefusal.MALFORMED_CLIENT_ID -> text(400, "invalid client_id")
-    PodConsentRefusal.REDIRECT_URI_NOT_ALLOWED -> text(400, "redirect_uri not allowed for this client_id")
-    PodConsentRefusal.SESSION_EXPIRED -> text(401, "session expired — please re-authorize")
-    PodConsentRefusal.FORM_EXPIRED -> text(403, "this form is no longer valid — please re-authorize")
-    PodConsentRefusal.FORM_MISMATCH -> text(400, "this form was not issued for this request — please re-authorize")
+  private fun refusal(reason: PodConsentRefusal, language: ConsentLanguage): Response {
+    val status = when (reason) {
+      PodConsentRefusal.SESSION_EXPIRED -> 401
+      PodConsentRefusal.FORM_EXPIRED -> 403
+      else -> 400
+    }
+    val prefix = when (reason) {
+      PodConsentRefusal.MISSING_REDIRECT_URI, PodConsentRefusal.UNREGISTERED_CLIENT,
+      PodConsentRefusal.REDIRECT_URI_NOT_ALLOWED -> "authorize_"
+      else -> "consent_"
+    }
+    return text(status, language, prefix + reason.name)
   }
 
-  /**
-   * A refusal in words, with the charset stated.
-   *
-   * These sentences carry an em-dash and Jersey writes UTF-8. Leave the charset out and a client
-   * that falls back to ISO-8859-1 shows `session expired â€” please re-authorize`.
-   */
-  private fun text(status: Int, body: String): Response =
-    Response.status(status).entity(body).type("text/plain;charset=UTF-8").build()
-
-  /** The delegated dialog, rendered. The rows and context creation are [grantSelectionModel]'s. */
-  private fun consentPage(
-    screen: PodConsentScreen,
-    templates: TemplateRenderer,
-    config: SempodsConfig,
-  ): String = templates.render(
-    "consent", mapOf(
-      "consentAction" to "${config.apiBaseUrl}${screen.podName}/_system/auth/authorize/consent",
-      "clientId" to screen.clientId,
-      "clientName" to screen.clientName,
-      "clientUri" to (screen.clientUri ?: ""),
-      "logoUri" to (screen.logoUri ?: ""),
-      "csrfToken" to screen.csrfToken,
-      "webId" to screen.webId,
-      "isOwner" to screen.isOwner,
-      "publicContexts" to screen.publicContexts,
-      "publicReadAvailable" to screen.binding.publicReadOffered,
-      "publicReadPreselected" to screen.publicReadPreselected,
-      "publicReadScope" to PUBLIC_READ_SCOPE,
-      "durablePreselected" to screen.durablePreselected,
-      "lifetimeAvailable" to screen.lifetimeAvailable,
-      "sessionIdle" to durationInWords(screen.sessionTerms.idle),
-      "sessionAbsolute" to durationInWords(screen.sessionTerms.absolute),
-      "durableIdle" to durationInWords(screen.durableTerms.idle),
-      "durableAbsolute" to durationInWords(screen.durableTerms.absolute),
-      "disconnectAvailable" to screen.disconnectAvailable,
-      // A flag per feature: the template's sentence says what this one allows, and a generic one
-      // over a list would say nothing a person could weigh.
-      "managementRequested" to (SERVICE_CLIENTS_MANAGE_SCOPE in screen.privilegedFeatures),
-      "managementScope" to SERVICE_CLIENTS_MANAGE_SCOPE,
-      "contextsManagementRequested" to (CONTEXTS_MANAGE_SCOPE in screen.privilegedFeatures),
-      "contextsManagementScope" to CONTEXTS_MANAGE_SCOPE,
-    ) + grantSelectionModel(
-      screen.contexts,
-      screen.podBaseUrl,
-      // The owner may build a context, on a dialog that is about contexts. A privileged screen is
-      // not: `PodConsentFlow.privilegedAuthority` refuses a `new_context` it is posted, so the form and
-      // the script behind it would only offer work that cannot land.
-      contextCreationAvailable = screen.binding.contextCreationOffered,
-      othersAccess = if (screen.manageGivesAccess) OthersAccess.GIVES else OthersAccess.NONE,
-    ))
-
-  /**
-   * A connection's term as the consent dialog says it: in days where it is whole days, in hours
-   * otherwise — "4 days", "30 hours". The configuration states every term in whole hours or days.
-   */
-  internal fun durationInWords(duration: Duration): String {
-    val hours = duration.toHours()
-    return if (hours % 24 == 0L) counted(hours / 24, "day") else counted(hours, "hour")
-  }
-
-  private fun counted(count: Long, unit: String): String = if (count == 1L) "1 $unit" else "$count ${unit}s"
+  private fun text(status: Int, language: ConsentLanguage, key: String): Response =
+    Response.status(status).entity(language[key]).type("text/plain;charset=UTF-8").language(language.tag).build()
 
   private val LOGIN_PIN_TTL_SECONDS = PodLoginStateStore.TTL.toSeconds().toInt()
-
-  /**
-   * What a well-formed `dyn:` client_id with no registration behind it is answered with.
-   *
-   * It names the RFC 6749 code in prose because the response cannot be the error *document* that
-   * would normally carry it: at this point in `/authorize` the redirect address is not yet known
-   * to belong to the client, so nothing may travel by redirect (`PodAuthorizeFlow` has the note).
-   * Plain text going to whoever is holding the browser, then — and it says the one thing that
-   * actually fixes it.
-   */
-  internal const val UNREGISTERED_CLIENT_MESSAGE =
-    "invalid_client: this pod holds no registration for that client_id. It was removed, it " +
-        "expired, or it belongs to a different pod. Register again at the registration_endpoint " +
-        "and restart authorization."
 }

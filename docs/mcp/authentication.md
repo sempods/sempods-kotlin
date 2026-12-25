@@ -148,11 +148,9 @@ place for the proper replay still to come.
 A client that wants a long connection asks for `scope=offline_access` at
 the pod's `/authorize`. It is listed in `scopes_supported` in the
 protected-resource metadata the 401 points at, which is where a client
-with no sempods documentation in front of it finds the extension. Asking
-buys the preselected control and nothing else, and a client that never
-asks is connected past the hour just the same: what the person answers is
-how long, not whether.
-[User connections](../../sempods-server/docs/auth/connections.md#offline_access) owns that rule.
+with no sempods documentation in front of it finds the extension. The person
+chooses the [connection lifetime](../../sempods-server/docs/auth/connections.md#offline_access)
+even when the client omits the scope.
 
 The re-authorize path above ends what the client holds, which is not the
 same as asking again. Whether the next `/authorize` renders a dialog is

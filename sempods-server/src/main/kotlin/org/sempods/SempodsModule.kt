@@ -853,7 +853,7 @@ class SempodsModule : BaseModule() {
     internal const val DEFAULT_REGISTER_RATE_LIMIT_SERVICE_BURST = 5
 
     /**
-     * 96 hours unused and 7 days at most, for a connection the person left unticked.
+     * The shorter connection lasts up to 7 days and expires after 96 hours of inactivity.
      *
      * 96 hours covers a long weekend: somebody who last used an app on Friday at 18:00 opens it again
      * after a public holiday on Tuesday at 09:00, 87 hours later, without signing in. The idle window
@@ -865,7 +865,7 @@ class SempodsModule : BaseModule() {
     internal const val DEFAULT_SESSION_CONNECTION_IDLE_HOURS = 96
     internal const val DEFAULT_SESSION_CONNECTION_ABSOLUTE_DAYS = 7
 
-    /** 90 days unused and 180 days at most, for a connection the person ticked. */
+    /** The longer connection lasts up to 180 days and expires after 90 days of inactivity. */
     internal const val DEFAULT_DURABLE_CONNECTION_IDLE_DAYS = 90
     internal const val DEFAULT_DURABLE_CONNECTION_ABSOLUTE_DAYS = 180
     internal const val DEFAULT_REFRESH_REUSE_GRACE_SECONDS = 60
