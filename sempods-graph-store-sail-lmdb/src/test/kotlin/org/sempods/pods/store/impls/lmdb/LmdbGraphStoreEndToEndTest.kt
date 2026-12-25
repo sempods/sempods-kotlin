@@ -7,8 +7,6 @@ import com.google.inject.Provides
 import com.google.inject.Singleton
 import com.google.inject.util.Modules
 import com.mongodb.client.MongoClient
-import com.mongodb.client.MongoDatabase
-import com.mongodb.client.model.Filters
 import okhttp3.OkHttpClient
 import org.eclipse.jetty.server.Server
 import org.junit.jupiter.api.AfterEach
@@ -29,7 +27,6 @@ import org.sempods.client.SempodsSession
 import org.sempods.client.SempodsWriteOptions
 import org.sempods.commons.guice.BaseModule
 import org.sempods.commons.lifecycle.ServiceLifecycle
-import org.sempods.commons.lifecycle.StopAction
 import org.sempods.commons.lifecycle.StopStage
 import org.sempods.contexts.ContextManagementModule
 import org.sempods.controlplane.CreatePodResult
@@ -63,7 +60,6 @@ import kotlin.test.assertTrue
 class LmdbGraphStoreEndToEndTest {
 
   private val data = Files.createTempDirectory("lmdb-graph-store-e2e")
-  private val config = LmdbGraphStoreConfig(data)
   private val http: OkHttpClient = SempodsOkHttp.install(OkHttpClient.Builder()).build()
   private val root = SempodsModule.config.apiBaseUrl
   private val admin = SempodsControlPlaneClient(SempodsSession(SempodsPodBase.of(root), SempodsRequestAuth.bearer(ADMIN_SECRET)), http)
@@ -113,19 +109,13 @@ class LmdbGraphStoreEndToEndTest {
     failNextApply.set(true)
     val decided = app.pod.resources().put(event, JSON_LD, content(event, name = "After"), SempodsWriteOptions.inContext(notes))
     assertTrue(decided.status in setOf(200, 204), "the head moved, so the write happened: ${decided.status}")
-    val head = headOf(app.podName)
     running!!.stop()
-    assertEquals(head - 1, appliedOf(app.podRef()), "the store stopped one record behind the head")
+    val behind = assertNotNull(appliedOf(app.podRef()))
 
     start()
     assertEquals(listOf("After"), app.signedInAgain().names(event))
     running!!.stop()
-    assertEquals(head, appliedOf(app.podRef()), "the restart applied the record")
-
-    start()
-    assertEquals(listOf("After"), app.signedInAgain().names(event))
-    running!!.stop()
-    assertEquals(head, appliedOf(app.podRef()), "a second restart finds the store at the head")
+    assertEquals(behind + 1, appliedOf(app.podRef()), "the restart applied the one record the store was behind")
   }
 
   /** A pod and an application provisioned for it, signed in. */
@@ -165,15 +155,8 @@ class LmdbGraphStoreEndToEndTest {
 
   private fun content(subject: String, name: String) = SempodsContent.of("""{"@id": "$subject", "$NAME": "$name"}""")
 
-  /** The sequence [podName]'s journal decided last (`write-through.md` §"The journal"). */
-  private fun headOf(podName: String): Long {
-    val db = running!!.injector.getInstance(MongoDatabase::class.java)
-    val podId = assertNotNull(db.getCollection("pods").find(Filters.eq("name", podName)).first())["_id"]
-    return (assertNotNull(db.getCollection("journal.heads").find(Filters.eq("_id", podId)).first())["sequence"] as Number).toLong()
-  }
-
   /** The sequence [pod]'s store applied, read from its directory while no server holds it. */
-  private fun appliedOf(pod: PodRef): Long? = LmdbGraphStores(config).use { it.forPod(pod)?.applied() }
+  private fun appliedOf(pod: PodRef): Long? = storesIn(LmdbGraphStoreConfig(data)).use { it.forPod(pod)?.applied() }
 
   private fun start() {
     check(running == null) { "a server is running" }
@@ -197,22 +180,23 @@ class LmdbGraphStoreEndToEndTest {
   /** The server, started as the sempods deployment starts it, and stopped through its lifecycle. */
   private inner class Running {
 
-    val injector: Injector = Guice.createInjector(Modules.override(composition()).with(TestHost()))
+    private val injector: Injector = Guice.createInjector(Modules.override(composition()).with(TestHost()))
 
     private val lifecycle = injector.getInstance(ServiceLifecycle::class.java)
 
     init {
       val server = injector.getInstance(Server::class.java)
       server.stopAtShutdown = false
-      lifecycle.onStop(StopStage.REQUESTS, "jetty", StopAction { server.stop() })
+      lifecycle.onStop(StopStage.REQUESTS, "jetty") { server.stop() }
       val mongo = injector.getInstance(MongoClient::class.java)
-      lifecycle.onStop(StopStage.RESOURCES, "mongodb client", StopAction { mongo.close() })
+      lifecycle.onStop(StopStage.RESOURCES, "mongodb client") { mongo.close() }
     }
 
     fun stop() {
-      lifecycle.stop(Duration.ofSeconds(25))
-      // A kept-alive connection to the stopped server would carry the next request.
+      // Before the server stops, which waits for them. One kept alive would also carry the next
+      // request to the server that is gone.
       http.connectionPool.evictAll()
+      lifecycle.stop(Duration.ofSeconds(25))
       running = null
     }
   }

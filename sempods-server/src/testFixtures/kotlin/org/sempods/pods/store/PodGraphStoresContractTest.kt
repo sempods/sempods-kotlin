@@ -1,6 +1,7 @@
 package org.sempods.pods.store
 
 import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
 import org.eclipse.rdf4j.model.Model
 import org.eclipse.rdf4j.model.Resource
 import org.eclipse.rdf4j.model.Statement
@@ -52,8 +53,10 @@ import kotlin.test.assertTrue
  * - [PodGraphStores.drop] leaves nothing of the pod, its sequence included.
  *
  * It does not check the write block: a store sees one apply at a time per pod, and the pod layer
- * is what makes that so. Nor does it check that the sequence survives a restart, which a backend
- * that keeps its statements checks with its own stop and start.
+ * is what makes that so. Nor does it check what outlives the process ([PodGraphStore.applied]). A
+ * backend that keeps its statements checks with its own stop and start that the statements and the
+ * sequence are there again, and that an apply which returned survives a crash while another
+ * connection reads. `LmdbGraphStoresCrashTest` in `sempods-graph-store-sail-lmdb` is such a check.
  */
 abstract class PodGraphStoresContractTest {
 
@@ -290,6 +293,24 @@ abstract class PodGraphStoresContractTest {
       assertTrue(before.containsAll(receipt.removed.plain()), "$change removed only what the store held")
       assertEquals(before - receipt.removed.plain() + receipt.added.plain(), after, "$change")
     }
+  }
+
+  @Test
+  fun `net and the receipt name a language tag as a read returns it`() {
+    val (pod, store) = newPod()
+    val subject = iri("event")
+    val main = context(pod, "main")
+    val delta = GraphChange.Delta(main, added = listOf(values.createStatement(subject, name, values.createLiteral("Colour", "en-GB"))), removed = emptyList())
+
+    // As text: two literals that differ in the case of their tag are equal.
+    fun Model.tags() = map { (it.`object` as Literal).language.get() }
+    val net = store.net(delta).added.tags()
+    val receipt = store.applyNext(delta).added.tags()
+
+    val read = store.resource(subject, GraphScope.AllContexts).tags()
+    assertEquals(listOf("en-gb"), read.map(String::lowercase))
+    assertEquals(read, net)
+    assertEquals(read, receipt)
   }
 
   @Test

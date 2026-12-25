@@ -1,84 +1,77 @@
 package org.sempods.pods.store.impls.lmdb
 
 import io.github.oshai.kotlinlogging.KotlinLogging
-import org.eclipse.rdf4j.model.IRI
+import org.eclipse.rdf4j.model.Literal
+import org.eclipse.rdf4j.model.impl.SimpleValueFactory
 import org.eclipse.rdf4j.repository.Repository
 import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.lmdb.LmdbStore
 import org.eclipse.rdf4j.sail.lmdb.config.LmdbStoreConfig
 import org.sempods.SempodsUriBuilder
-import org.sempods.pods.contexts.ContextPathRules
+import org.sempods.commons.lifecycle.AsyncWork
+import org.sempods.commons.lifecycle.ScheduledTask
 import org.sempods.pods.store.impls.lmdb.LmdbGraphStoreConfig.Partition
 import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.pods.store.spi.PodGraphStores
 import org.sempods.spec.PodRef
-import java.nio.channels.FileChannel
-import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.util.Properties
+import java.nio.file.attribute.PosixFilePermissions
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
-import kotlin.concurrent.write
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
 
 /**
- * [PodGraphStores] over RDF4J's LmdbStore, in [LmdbGraphStoreConfig.dataDirectory]. Each pod's
- * store is a [ConnectionGraphStore]: its contexts are graphs under `{pod}/_system/contexts/`, and
- * the sequence it applied is in [ConnectionGraphStore.journalGraph].
+ * [PodGraphStores] over RDF4J's LmdbStore, in [LmdbGraphStoreConfig.dataDirectory]. Each pod's store
+ * is a [ConnectionGraphStore]. The [Partition] decides which pods share an LmdbStore:
+ * - [Partition.PER_POD]: [create] makes the pod's, [forPod] answers `null` where it is not there, and
+ *   [drop] deletes it. [work] closes one unused for [LmdbGraphStoreConfig.idleTimeout], and opening
+ *   one closes the longest unused beyond [LmdbGraphStoreConfig.maxOpenStores]. A closed store opens
+ *   again on its next use.
+ * - [Partition.SHARED]: [forPod] answers a store for any pod, [create] does nothing, and [drop]
+ *   clears the pod's contexts and its sequence.
  *
- * The partition decides which pods share a store:
- * - [Partition.PER_POD]: a store per pod, in `pods/{pod name}/`. [create] makes it, [forPod]
- *   answers `null` where it is not there, and [drop] deletes it. A store unused for
- *   [LmdbGraphStoreConfig.idleTimeout] is closed and opens again on its next use.
- * - [Partition.SHARED]: one store for every pod, in `shared/`. [forPod] answers a store for any pod,
- *   [create] does nothing, and [drop] clears the pod's contexts and its sequence.
- *
- * The data directory records its partition in `sempods-graph-store.properties` on the first start,
- * and a start with another partition fails. Each store keeps the indexes `spoc,posc,cspo`.
- *
- * A commit is on disk when [PodGraphStore.apply] returns, while other connections still read, as
- * [ConnectionGraphStore] requires. RDF4J marks LmdbStore experimental.
+ * With [LmdbGraphStoreConfig.forceSync], a commit is on disk when [PodGraphStore.apply] returns, while
+ * other connections still read, as [ConnectionGraphStore] requires. RDF4J marks LmdbStore
+ * experimental.
  *
  * One instance holds a data directory at a time: it locks `sempods-graph-store.lock` there from its
  * start until [close], and a second start on the directory fails while the lock is held. [close]
- * closes every store.
+ * closes every store, and a use of one after it fails.
  */
-class LmdbGraphStores(config: LmdbGraphStoreConfig) : PodGraphStores, AutoCloseable {
+class LmdbGraphStores(config: LmdbGraphStoreConfig, work: AsyncWork) : PodGraphStores, AutoCloseable {
 
-  private val owner: DirectoryLock
+  private val lock: DirectoryLock
 
   private val partition: Partitioned
 
   init {
     val data = config.dataDirectory.toAbsolutePath()
-    Files.createDirectories(data)
+    createDataDirectory(data)
     // Before anything is read or moved: a second instance would drop directories the first serves.
-    owner = DirectoryLock(data)
+    lock = DirectoryLock.on(data)
     try {
-      recordPartition(data, config.partition)
-      val stores = data.resolve(config.partition.directory)
+      val stores = storesDirectory(data, config.partition)
       partition = when (config.partition) {
-        Partition.PER_POD -> PerPod(stores, config)
+        Partition.PER_POD -> PerPod(stores, config, work)
         Partition.SHARED -> Shared(stores, config)
       }
     } catch (e: Exception) {
-      owner.close()
+      lock.close()
       throw e
     }
-    logger.info { "Graph stores: LmdbStore, ${config.partition.key}, in $data" }
+    logger.info { "Graph stores: LmdbStore, ${config.partition}, in $data" }
   }
 
   override fun forPod(pod: PodRef): PodGraphStore? = partition.forPod(pod)
@@ -87,74 +80,73 @@ class LmdbGraphStores(config: LmdbGraphStoreConfig) : PodGraphStores, AutoClosea
 
   override fun drop(pod: PodRef) = partition.drop(pod)
 
-  override fun close() {
+  /** Closes every store, within ten seconds for the uses under way. */
+  override fun close() = close(CLOSE_WAIT)
+
+  /**
+   * Closes every store. The uses under way get [timeout] in all to end. One that runs on is cut off:
+   * a read fails, and a write is not applied, which the pod's journal makes up for on the next start.
+   * Cutting off a large read can take RDF4J some seconds more.
+   */
+  fun close(timeout: Duration) {
     try {
-      partition.close()
+      partition.close(timeout)
     } finally {
-      owner.close()
+      lock.close()
     }
   }
 
-  /** The lock that makes [data] this instance's, held while the channel is open. */
-  private class DirectoryLock(data: Path) : AutoCloseable {
+  private sealed interface Partitioned : PodGraphStores {
 
-    private val file = data.resolve(LOCK_FILE)
-
-    private val channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-
-    init {
-      // `null` where another process holds it, an exception where this one does.
-      val lock = try {
-        channel.tryLock()
-      } catch (e: OverlappingFileLockException) {
-        null
-      }
-      if (lock == null) {
-        channel.close()
-        throw IllegalStateException("$data is in use: another graph store instance holds $file")
-      }
-    }
-
-    override fun close() = channel.close()
+    /** As [LmdbGraphStores.close]. */
+    fun close(timeout: Duration)
   }
-
-  private sealed interface Partitioned : PodGraphStores, AutoCloseable
 
   /** A store per pod, each in a directory of its own below [root]. */
-  private class PerPod(private val root: Path, private val config: LmdbGraphStoreConfig) : Partitioned {
+  private class PerPod(private val root: Path, private val config: LmdbGraphStoreConfig, work: AsyncWork) : Partitioned {
 
-    private val directories = ConcurrentHashMap<String, PodDirectory>()
+    private val directories = ConcurrentHashMap<String, StoreDirectory>()
 
-    private val idleCloser = Executors.newSingleThreadScheduledExecutor(
-      Thread.ofPlatform().daemon().name("lmdb-graph-store-idle").factory(),
-    )
+    /** Set before [close] ends the [directories], so one added after that opens no store. */
+    @Volatile
+    private var closed = false
+
+    private val idleCloser: ScheduledTask
 
     init {
-      Files.createDirectories(root)
-      // What a drop that stopped half way left behind.
-      root.listDirectoryEntries("$DROPPED*").forEach { deleteTree(it) }
-      val period = minOf(config.idleTimeout.toMillis(), IDLE_CHECK_MAX_MILLIS).coerceAtLeast(1)
-      idleCloser.scheduleWithFixedDelay(::closeIdle, period, period, TimeUnit.MILLISECONDS)
+      // What a drop that stopped half way left behind. It serves no pod, so the start does not
+      // depend on its removal.
+      root.listDirectoryEntries("$DROPPED*").forEach { left ->
+        try {
+          deleteTree(left)
+        } catch (e: Exception) {
+          logger.warn(e) { "Deleting $left, left by a dropped pod, failed; the next start tries again" }
+        }
+      }
+      val period = minOf(config.idleTimeout, IDLE_CHECK_MAX)
+      idleCloser = work.scheduleEvery("lmdb-idle-stores", period, period, ::closeIdle)
     }
 
     override fun forPod(pod: PodRef): PodGraphStore? {
       val name = checkedName(pod)
-      val directory = directories[name] ?: run {
-        if (!isDirectory(root.resolve(name))) return null
-        directories.computeIfAbsent(name, ::directoryOf)
-      }
-      return storeOf(pod, directory)
+      // One step, so a drop's second removal meets every entry made before its directory was moved.
+      val directory = directories[name]
+        ?: directories.compute(name) { _, held -> held ?: if (isDirectory(root.resolve(name))) directoryOf(name) else null }
+        ?: return null
+      return LmdbGraphStore(pod, directory)
     }
 
     override fun create(pod: PodRef) {
       val name = checkedName(pod)
+      checkOpen()
       Files.createDirectories(root.resolve(name))
       directories.computeIfAbsent(name, ::directoryOf).use { }
     }
 
     override fun drop(pod: PodRef) {
       val name = checkedName(pod)
-      directories.remove(name)?.drop()
+      checkOpen()
+      directories.remove(name)?.end(DROP_WAIT)
       val directory = root.resolve(name)
       // Only where it is known to be gone: a deletion that answers while the store is still there
       // lets the pod's journal and registry row go without it.
@@ -164,30 +156,57 @@ class LmdbGraphStores(config: LmdbGraphStoreConfig) : PodGraphStores, AutoClosea
       val dropped = root.resolve("$DROPPED$name-${UUID.randomUUID()}")
       Files.move(directory, dropped, StandardCopyOption.ATOMIC_MOVE)
       // A read that opened the store between the first removal and the move.
-      directories.remove(name)?.drop()
+      directories.remove(name)?.end(DROP_WAIT)
       deleteTree(dropped)
     }
 
-    override fun close() {
-      idleCloser.shutdownNow()
-      directories.values.forEach(PodDirectory::drop)
-      directories.clear()
+    override fun close(timeout: Duration) {
+      closed = true
+      idleCloser.cancel()
+      val deadline = System.nanoTime() + timeout.toNanos()
+      // The entries stay, so a store handed out late refuses its use rather than opening again.
+      directories.values.forEach { it.end(Duration.ofNanos(deadline - System.nanoTime())) }
     }
 
-    private fun directoryOf(name: String) = PodDirectory(root.resolve(name), config.forceSync)
+    private fun checkOpen() = check(!closed) { "the graph stores in $root are closed" }
 
-    private fun storeOf(pod: PodRef, directory: PodDirectory): PodGraphStore = object : ConnectionGraphStore(pod) {
-      override fun <T> withConnection(block: (RepositoryConnection) -> T): T = directory.use(block)
+    private fun directoryOf(name: String): StoreDirectory {
+      val path = root.resolve(name)
+      return StoreDirectory(path) {
+        checkOpen()
+        // A directory that is gone is not made again: [create] makes it.
+        check(Files.isDirectory(path)) { "the store in $path is gone" }
+        makeRoom()
+        lmdbRepository(path, config) {
+          setTripleDBSize(POD_MAP_BYTES)
+          setValueDBSize(POD_MAP_BYTES)
+          setMapGrowthReadDrainTimeoutMillis(POD_GROWTH_WAIT.toMillis())
+          setValueCacheSize(POD_VALUE_CACHE)
+        }
+      }
+    }
+
+    /** Before a store opens: closes the longest unused, until there is room for it or the rest are in use. */
+    private fun makeRoom() {
+      val now = System.nanoTime()
+      // Read once: a use meanwhile moves `lastUse`, and the order with it.
+      val byLastUse = directories.values.filter { it.isOpen }.map { it to it.lastUse - now }.sortedBy { (_, age) -> age }
+      for ((directory) in byLastUse) {
+        if (directories.values.count { it.isOpen } < config.maxOpenStores) return
+        closeUnused(directory, since = now)
+      }
     }
 
     private fun closeIdle() {
       val idleSince = System.nanoTime() - config.idleTimeout.toNanos()
-      directories.values.forEach { directory ->
-        try {
-          directory.closeIfUnusedSince(idleSince)
-        } catch (e: Exception) {
-          logger.warn(e) { "Closing the idle store in ${directory.path} failed" }
-        }
+      directories.values.forEach { closeUnused(it, idleSince) }
+    }
+
+    private fun closeUnused(directory: StoreDirectory, since: Long) {
+      try {
+        directory.closeIfUnusedSince(since)
+      } catch (e: Exception) {
+        logger.warn(e) { "Closing the unused store in ${directory.path} failed" }
       }
     }
 
@@ -195,57 +214,111 @@ class LmdbGraphStores(config: LmdbGraphStoreConfig) : PodGraphStores, AutoClosea
     private fun checkedName(pod: PodRef): String = pod.name.also(SempodsUriBuilder::checkPodName)
   }
 
+  /** One store in [path] for every pod. */
+  private class Shared(path: Path, config: LmdbGraphStoreConfig) : Partitioned {
+
+    private val directory = StoreDirectory(path) {
+      lmdbRepository(path, config) {
+        setAutoGrow(false)
+        setTripleDBSize(config.sharedTripleMapBytes)
+        setValueDBSize(config.sharedValueMapBytes)
+      }
+    }
+
+    init {
+      // Opened now, so a store that does not open fails the start.
+      directory.use { }
+    }
+
+    override fun forPod(pod: PodRef): ConnectionGraphStore = LmdbGraphStore(pod, directory)
+
+    override fun create(pod: PodRef) = Unit
+
+    override fun drop(pod: PodRef) = forPod(pod).clearPod()
+
+    override fun close(timeout: Duration) = directory.end(timeout)
+  }
+
+  /** [pod]'s store, in [directory]. */
+  private class LmdbGraphStore(pod: PodRef, private val directory: StoreDirectory) : ConnectionGraphStore(pod) {
+
+    override fun <T> withConnection(block: (RepositoryConnection) -> T): T = directory.use(block)
+
+    /** LmdbStore holds a language tag in lower case, and every other literal as written. */
+    override fun stored(literal: Literal): Literal {
+      val tag = literal.language.orElse(null) ?: return literal
+      val held = tag.lowercase()
+      return if (held == tag) literal else values.createLiteral(literal.label, held, literal.baseDirection)
+    }
+  }
+
   /**
-   * A pod's store in [path], opened on its first use. A use holds it open; [closeIfUnusedSince] and
-   * [drop] wait for none and close it only between uses.
+   * The LmdbStore in [path], opened by [openStore] on its first use. A use holds it open:
+   * [closeIfUnusedSince] skips a store in use, and [end] waits for its uses.
    */
-  private class PodDirectory(val path: Path, private val forceSync: Boolean) {
+  private class StoreDirectory(val path: Path, private val openStore: () -> Repository) {
 
-    private val lock = ReentrantReadWriteLock()
+    /** Read by each use, written to close the store. */
+    private val uses = ReentrantReadWriteLock()
 
+    /** Written, as [ended] is, under this object's monitor. */
     @Volatile
     private var repository: Repository? = null
 
-    @Volatile
-    private var lastUse: Long = System.nanoTime()
+    private var ended = false
 
     @Volatile
-    private var dropped = false
+    var lastUse: Long = System.nanoTime()
+      private set
 
-    fun <T> use(block: (RepositoryConnection) -> T): T = lock.read {
-      check(!dropped) { "the store in $path was dropped" }
-      lastUse = System.nanoTime()
+    val isOpen: Boolean get() = repository != null
+
+    fun <T> use(block: (RepositoryConnection) -> T): T = uses.read {
       try {
-        open().connection.use(block)
+        connect().use(block)
       } finally {
         lastUse = System.nanoTime()
       }
     }
 
     fun closeIfUnusedSince(since: Long) {
-      if (repository == null || lastUse - since > 0 || !lock.writeLock().tryLock()) return
+      if (!uses.writeLock().tryLock()) return
       try {
-        if (lastUse - since <= 0) close()
+        if (lastUse - since <= 0) shutDown()
       } finally {
-        lock.writeLock().unlock()
+        uses.writeLock().unlock()
       }
     }
 
-    fun drop() = lock.write {
-      dropped = true
-      close()
+    /**
+     * Closes the store for good: a use after it fails. The uses under way get [timeout] to end, and
+     * RDF4J then cancels what they still run.
+     */
+    fun end(timeout: Duration) {
+      synchronized(this) { ended = true }
+      val over = uses.writeLock().tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS)
+      try {
+        if (!over) logger.warn { "The store in $path is still in use after the time it had to end, and closes now" }
+        shutDown()
+      } finally {
+        if (over) uses.writeLock().unlock()
+      }
     }
 
-    /** The store, opened here. A directory that is gone is not made again: [create] makes it. */
-    private fun open(): Repository = repository ?: synchronized(this) {
-      repository ?: run {
-        check(Files.isDirectory(path)) { "the store in $path is gone" }
+    /**
+     * A connection to the store, opened here if it is not. Never while [shutDown] runs: RDF4J opens a
+     * repository again that is asked for a connection after its shutdown.
+     */
+    private fun connect(): RepositoryConnection = synchronized(this) {
+      check(!ended) { "the store in $path was dropped, or the server is stopping" }
+      val open = repository ?: run {
         logger.debug { "Opening the store in $path" }
-        lmdbRepository(path, perPodSettings(forceSync)).also { repository = it }
+        openStore().also { repository = it }
       }
+      open.connection
     }
 
-    private fun close() = synchronized(this) {
+    private fun shutDown() = synchronized(this) {
       repository?.let {
         logger.debug { "Closing the store in $path" }
         it.shutDown()
@@ -254,86 +327,74 @@ class LmdbGraphStores(config: LmdbGraphStoreConfig) : PodGraphStores, AutoClosea
     }
   }
 
-  /** One store in [path] for every pod. */
-  private class Shared(path: Path, config: LmdbGraphStoreConfig) : Partitioned {
-
-    private val repository = lmdbRepository(Files.createDirectories(path), sharedSettings(config))
-
-    override fun forPod(pod: PodRef): PodGraphStore = object : ConnectionGraphStore(pod) {
-      override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
-    }
-
-    override fun create(pod: PodRef) = Unit
-
-    override fun drop(pod: PodRef) {
-      repository.connection.use { conn ->
-        val journal = ConnectionGraphStore.journalGraph(pod)
-        val graphs = conn.contextIDs.use { ids ->
-          ids.filterIsInstance<IRI>().filter { it == journal || ContextPathRules.isContextOf("${pod.uri}/", it.stringValue()) }
-        }
-        // `clear()` without a graph clears the whole store.
-        if (graphs.isNotEmpty()) conn.clear(*graphs.toTypedArray())
-      }
-    }
-
-    override fun close() = repository.shutDown()
-  }
-
   private companion object {
 
     private val logger = KotlinLogging.logger {}
-
-    /** The file in the data directory that its instance locks. */
-    const val LOCK_FILE = "sempods-graph-store.lock"
-
-    /** The file in the data directory that records its partition. */
-    const val PARTITION_FILE = "sempods-graph-store.properties"
 
     /** What a dropped pod's directory is renamed to start with: no pod name starts with a dot. */
     const val DROPPED = ".dropped-"
 
     /** The longest the idle closer waits between two looks, whatever the idle timeout. */
-    const val IDLE_CHECK_MAX_MILLIS = 60_000L
+    val IDLE_CHECK_MAX: Duration = Duration.ofMinutes(1)
+
+    /** What [close] without a timeout gives the uses under way. */
+    val CLOSE_WAIT: Duration = Duration.ofSeconds(10)
+
+    /** What a drop gives the reads of the pod under way. It holds the pod's write block meanwhile. */
+    val DROP_WAIT: Duration = Duration.ofSeconds(5)
 
     /** `cspo` reads and clears a context without scanning the store. */
     const val INDEXES = "spoc,posc,cspo"
 
-    fun lmdbRepository(path: Path, settings: LmdbStoreConfig): Repository =
-      SailRepository(LmdbStore(path.toFile(), settings)).apply { init() }
+    /**
+     * The values a pod's own store caches. RDF4J sizes the cache for one store per JVM, by default up
+     * to a sixteenth of the heap; this is the least it takes on a small heap.
+     */
+    const val POD_VALUE_CACHE = 4 * 1024
 
-    /** A pod's own store: its maps start at RDF4J's size and grow as it fills. */
-    fun perPodSettings(forceSync: Boolean): LmdbStoreConfig =
-      LmdbStoreConfig().setTripleIndexes(INDEXES).setForceSync(forceSync)
+    /**
+     * The size each of the two maps of a pod's own store starts with, 1 GiB. A map is address space:
+     * the file takes what the store holds. RDF4J starts at 10 MiB, and growing a map stops every
+     * access to the store until its reads are over.
+     */
+    const val POD_MAP_BYTES = 1L shl 30
 
-    /** The store every pod shares: maps of a fixed size, so a write never waits for another pod's read. */
-    fun sharedSettings(config: LmdbGraphStoreConfig): LmdbStoreConfig = LmdbStoreConfig()
-      .setTripleIndexes(INDEXES)
-      .setForceSync(config.forceSync)
-      .setAutoGrow(false)
-      .setTripleDBSize(config.sharedTripleMapBytes)
-      .setValueDBSize(config.sharedValueMapBytes)
+    /** How long a pod's store that must grow waits for its reads, before it cuts them off. */
+    val POD_GROWTH_WAIT: Duration = Duration.ofSeconds(5)
 
-    /** Writes [partition] to a new data directory, and fails where [data] records another. */
-    fun recordPartition(data: Path, partition: Partition) {
-      val file = data.resolve(PARTITION_FILE)
-      if (Files.exists(file)) {
-        val recorded = Properties().apply { Files.newInputStream(file).use(::load) }.getProperty(PARTITION_KEY)
-        check(recorded == partition.key) {
-          "$data holds stores partitioned '$recorded', and this server is configured '${partition.key}'. " +
-            "Changing the partition moves every pod to a new data directory."
-        }
-        return
-      }
-      val held = Partition.entries.map { data.resolve(it.directory) }.filter(Files::exists)
-      check(held.isEmpty()) { "$data holds stores in $held but does not record their partition in $PARTITION_FILE" }
-      val written = Files.createTempFile(data, PARTITION_FILE, ".tmp")
-      Files.newOutputStream(written).use { out ->
-        Properties().apply { setProperty(PARTITION_KEY, partition.key) }.store(out, "How the sempods graph stores in this directory are partitioned")
-      }
-      Files.move(written, file, StandardCopyOption.ATOMIC_MOVE)
+    val values: SimpleValueFactory = SimpleValueFactory.getInstance()
+
+    /** The store in [path], opened with what every store shares and what [settings] adds. */
+    fun lmdbRepository(path: Path, config: LmdbGraphStoreConfig, settings: LmdbStoreConfig.() -> Unit): Repository {
+      val all = LmdbStoreConfig().setTripleIndexes(INDEXES).setForceSync(config.forceSync).apply(settings)
+      return SailRepository(LmdbStore(path.toFile(), all)).apply { init() }
     }
 
-    const val PARTITION_KEY = "partition"
+    /**
+     * Makes [data] where it is not there, open to the server's own account alone: the files in it hold
+     * every pod's statements. A directory that is there keeps its permissions.
+     */
+    fun createDataDirectory(data: Path) {
+      data.parent?.let(Files::createDirectories)
+      if ("posix" in data.fileSystem.supportedFileAttributeViews()) {
+        Files.createDirectories(data, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+      } else {
+        Files.createDirectories(data)
+      }
+    }
+
+    /**
+     * The directory of [partition]'s stores below [data], made on the first start. Its name records
+     * the partition: this fails where [data] holds another's.
+     */
+    fun storesDirectory(data: Path, partition: Partition): Path {
+      val other = Partition.entries.firstOrNull { it != partition && isDirectory(data.resolve(it.directory)) }
+      check(other == null) {
+        "$data holds stores partitioned $other, and this server is configured $partition. " +
+          "Changing the partition moves every pod to a new data directory."
+      }
+      return Files.createDirectories(data.resolve(partition.directory))
+    }
 
     @OptIn(ExperimentalPathApi::class)
     fun deleteTree(path: Path) = path.deleteRecursively()

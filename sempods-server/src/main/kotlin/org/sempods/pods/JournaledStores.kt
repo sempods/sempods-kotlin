@@ -71,6 +71,16 @@ internal class JournaledStores @Inject constructor(
   }
 
   /**
+   * Drops the store an earlier pod left under [pod]'s name, which no pod has: one that applied
+   * records.
+   */
+  fun dropLeftBehind(pod: PodRef) {
+    if (stores.forPod(pod)?.applied() == null) return
+    logger.warn { "Dropping the store left under '${pod.name}': no pod has the name" }
+    stores.drop(pod)
+  }
+
+  /**
    * [store] as the journal writes it, brought to the head; `null` for the in-memory store and a pod
    * that is gone.
    */

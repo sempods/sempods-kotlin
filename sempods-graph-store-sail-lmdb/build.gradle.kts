@@ -16,6 +16,7 @@ dependencies {
   // implementation libs
   implementation(libs.guice)
   implementation(libs.bundles.logging)
+  implementation(libs.rdf4jModel)
   implementation(libs.rdf4jModelApi)
   implementation(libs.rdf4jRepositoryApi)
   implementation(libs.rdf4jSailApi)
@@ -27,7 +28,6 @@ dependencies {
   testImplementation(testFixtures(project(":sempods-server")))
   testImplementation(libs.bundles.test)
   testImplementation(libs.junitJupiterParams)
-  testImplementation(libs.rdf4jModel)
   testImplementation(libs.rdf4jQuery)
   // The end-to-end suite: a pod server composed with this module, driven as a host and an
   // application drive it.
@@ -39,7 +39,6 @@ dependencies {
   testImplementation(libs.okhttp)
   // The connector the server's requests come in on, which the suite stops as the deployment does.
   testImplementation(libs.jettyServer)
-  // The journal's head, read where the pod server keeps it.
+  // The database client, which the suite closes as the deployment does.
   testImplementation(libs.mongodb)
-  testImplementation(libs.bson)
 }

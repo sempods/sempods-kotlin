@@ -9,7 +9,6 @@ import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.model.vocabulary.RDF
 import org.eclipse.rdf4j.model.vocabulary.RDFS
 import org.eclipse.rdf4j.repository.Repository
-import org.eclipse.rdf4j.repository.RepositoryConnection
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.inferencer.fc.SchemaCachingRDFSInferencer
 import org.eclipse.rdf4j.sail.memory.MemoryStore
@@ -25,7 +24,6 @@ import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.RdfResourceBackupDao
 import org.sempods.pods.mongo.persist.toPodId
 import org.sempods.pods.store.PodGraphStoresTestImpl
-import org.sempods.pods.store.impls.rdf4j.ConnectionGraphStore
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
@@ -84,11 +82,7 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
   private fun backendOver(repository: Repository) = object : PodGraphStores {
     override fun forPod(pod: PodRef): PodGraphStore = PodGraphStoresTestImpl.storeOver(pod, repository)
     override fun create(pod: PodRef) = Unit
-    override fun drop(pod: PodRef) {
-      repository.connection.use { conn ->
-        conn.clear(*(contextsOf(conn, pod) + ConnectionGraphStore.journalGraph(pod)).toTypedArray())
-      }
-    }
+    override fun drop(pod: PodRef) = PodGraphStoresTestImpl.storeOver(pod, repository).clearPod()
   }
 
   private val name = Values.iri("https://schema.org/name")
@@ -135,9 +129,6 @@ class KeptStoreJournalTest : SempodsIntegrationTest() {
     journal.records(pod.pid, after = -1, upTo = Long.MAX_VALUE).complete.map { it.sequence }
 
   private fun applied(pod: PodRef): Long? = backend.forPod(pod).applied()
-
-  private fun contextsOf(conn: RepositoryConnection, pod: PodRef): List<IRI> =
-    conn.contextIDs.use { ids -> ids.filterIsInstance<IRI>().filter { it.stringValue().startsWith("${pod.uri}/") } }
 
   @Test
   fun `the first write starts the chain at the store's state, and the journal keeps the records from the store's on`() {

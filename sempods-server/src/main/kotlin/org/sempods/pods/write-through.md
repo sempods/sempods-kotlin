@@ -144,8 +144,7 @@ A caller that still holds a store the cache dropped goes on in the store loaded 
 same pod. A closed Sail would open again empty.
 
 `PodJournalFaultTest` makes each of these fail as a crash or a lost answer would, and
-`KeptStoreJournalTest` does so over a kept store. `LmdbGraphStoreEndToEndTest` fails the apply in
-a running server and restarts it on the same LMDB directory.
+`KeptStoreJournalTest` does so over a kept store.
 
 ### Resource boundary — no blank nodes, RFC 3987 IRIs only
 

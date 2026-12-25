@@ -41,7 +41,9 @@ class AdminPodsEndpointTest {
 
   private val sempodsFacade = mockk<SempodsFacade>()
   private val podDao = mockk<PodDao>()
-  private val podGraphStores = mockk<PodGraphStores>(relaxUnitFun = true)
+  private val podGraphStores = mockk<PodGraphStores>(relaxUnitFun = true) {
+    every { forPod(any()) } returns null
+  }
   private val provisioning = mockk<PodServiceClientProvisioning>(relaxed = true) {
     every { acceptsManagementClient(any()) } returns true
   }
@@ -164,6 +166,19 @@ class AdminPodsEndpointTest {
 
     verify { provisioning.discardManagement(match { it.ref.name == "alice" }) }
     verify { podGraphStores.drop(match { it.name == "alice" }) }
+    verify(exactly = 0) { podDao.insert(name = any(), owner = any(), id = any(), serviceClientEpoch = any()) }
+  }
+
+  @Test
+  fun `a name whose store applied records is refused, and nothing is staged or dropped`() {
+    every { sempodsFacade.existsPod("alice") } returns false
+    every { podGraphStores.forPod(match { it.name == "alice" }) } returns mockk { every { applied() } returns 0L }
+
+    assertEquals(409, create(managementClient = "did:web:manager.example"))
+
+    verify(exactly = 0) { podGraphStores.create(any()) }
+    verify(exactly = 0) { podGraphStores.drop(any()) }
+    verify(exactly = 0) { provisioning.provisionManagement(any(), any(), any(), any(), any(), any()) }
     verify(exactly = 0) { podDao.insert(name = any(), owner = any(), id = any(), serviceClientEpoch = any()) }
   }
 

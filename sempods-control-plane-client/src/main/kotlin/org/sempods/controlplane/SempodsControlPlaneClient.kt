@@ -84,6 +84,9 @@ class SempodsControlPlaneClient(
    * stored owner. The distinction is returned rather than thrown because the caller has to act on
    * it — a caller that treats "already exists" as success would go on to compensate away somebody
    * else's pod.
+   *
+   * A `409`, arriving as a `SempodsStatusException`, creates nothing: the store of an earlier pod of
+   * that name is still there. [deletePod] without an owner removes it, with the statements in it.
    */
   @Throws(IOException::class)
   fun createPod(podName: String, ownerEmail: String): SempodsResponse<CreatePodResult> =
@@ -179,9 +182,10 @@ class SempodsControlPlaneClient(
    * `DELETE {server}/_system/admin/pods/{pod}` — idempotent, 204 for a pod that was never there.
    *
    * **204 is the only answer listed**, because it is the only one the route has without an owner:
-   * deleting an unknown pod is a no-op that answers 204 like any other removal. A 200 therefore means something else
-   * answered — a proxy, or a server whose contract has drifted — and reading it as a removal that
-   * happened is how a caller comes to believe a pod is gone that is still there.
+   * deleting an unknown pod answers 204 like any other removal, and removes the store an earlier pod
+   * may have left under the name. A 200 therefore means something else answered — a proxy, or a
+   * server whose contract has drifted — and reading it as a removal that happened is how a caller
+   * comes to believe a pod is gone that is still there.
    *
    * Deletes pod-side state only. Callers holding their own per-pod rows (a stored credential, say)
    * clean those up themselves.

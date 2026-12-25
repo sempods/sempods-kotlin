@@ -51,7 +51,7 @@ class PodGraphStoresTestImpl(val real: PodGraphStores, private val stateful: Boo
   companion object {
 
     /** [pod]'s store in [repository], which may hold other pods as well. */
-    fun storeOver(pod: PodRef, repository: Repository): PodGraphStore = object : ConnectionGraphStore(pod) {
+    fun storeOver(pod: PodRef, repository: Repository): ConnectionGraphStore = object : ConnectionGraphStore(pod) {
       override fun <T> withConnection(block: (RepositoryConnection) -> T): T = repository.connection.use(block)
     }
   }

@@ -131,6 +131,26 @@ class SempodsFacadeDeletionTest {
   }
 
   @Test
+  fun `a delete by a name no pod has drops the store that applied records, and no other`() {
+    row = null
+    val dropped = mutableListOf<String>()
+    stores = {
+      object : PodGraphStores {
+        override fun forPod(pod: PodRef): PodGraphStore = mockk { every { applied() } returns if (pod.name == "left") 3L else null }
+        override fun create(pod: PodRef) = Unit
+        override fun drop(pod: PodRef) {
+          dropped += pod.name
+        }
+      }
+    }
+    every { podDao.fetchByName(any()) } returns null
+
+    listOf("left", "empty", "../no-pod-name").forEach(facade::deletePod)
+
+    assertEquals(listOf("left"), dropped)
+  }
+
+  @Test
   fun `the store is dropped in the pod's write block, so a store that resolves the pod by name finds this one`() {
     val inBlock = mutableListOf<Boolean>()
     stores = {

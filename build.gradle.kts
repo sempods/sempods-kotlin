@@ -394,7 +394,6 @@ subprojects {
     "sempods-server" to "its seams take a Kotlin lambda — the graph store's SPARQL reads, the " +
       "media store's `iterate` — and every caller of them is Kotlin",
     "sempods-media-s3" to "it implements one of those seams",
-    "sempods-graph-store-sail-lmdb" to "it implements one of those seams",
     "sempods-commons" to "the helpers that scope work take a Kotlin lambda, `TraceContextHolder.with` " +
       "and `LoggingCtx.withLabels` among them",
     "sempods-auth-core" to "`OneTimeStore`, `RefreshTokenStore` and `BrowserSignIn` take a Kotlin lambda",

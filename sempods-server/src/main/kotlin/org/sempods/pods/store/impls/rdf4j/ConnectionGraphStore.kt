@@ -67,25 +67,24 @@ import java.net.SocketTimeoutException
  *
  * A change to a graph that is not the pod's context is refused before the store is asked. An
  * [apply] is one `SNAPSHOT` transaction on the connection, which also moves the sequence the store
- * applied: the statement `<{pod}/_system/journal> rdf:value n` in the graph of that IRI
- * ([journalGraph]), outside the pod's contexts, so no read sees it. Inside the transaction the store
- * is asked which statements of a delta it holds, so the receipt is net against the store: over
- * SPARQL text, one query per 500 statements. The change goes out when the transaction commits, over
- * SPARQL 1.1 Protocol as one update request; there the sequence is read before the request, so two
- * writers of the pod could both apply on top of it, which one writer per pod rules out
+ * applied: the statement `<{pod}/_system/journal> rdf:value n` in the graph of that IRI, outside the
+ * pod's contexts, so no read sees it. Inside the transaction the store is asked which statements of
+ * a delta it holds, so the receipt is net against the store: over SPARQL text, one query per 500
+ * statements. The change goes out when the transaction commits, over SPARQL 1.1 Protocol as one
+ * update request; there the sequence is read before the request, so two writers of the pod could
+ * both apply on top of it, which one writer per pod rules out
  * ([#534](https://github.com/sempods/sempods-kotlin/issues/534)). A [PodGraphStores] over a
- * repository that holds many pods clears that graph with the pod's contexts when it drops the pod.
+ * repository that holds many pods drops one with [clearPod].
  *
  * The contract holds where the store hides a request from its readers until it is applied whole,
  * reads what was last written to it, and has a commit on disk when it returns, while other
  * connections read. A store that applies a write later, or answers reads from a replica that lags,
  * does not meet it, and neither does RDF4J's NativeStore: it keeps a commit in memory until no
- * connection reads, and a crash in between loses records the journal deleted. LmdbStore meets it. A store that holds a
- * literal in another form than it was written, as TDB2 holds `"01"^^xsd:integer` as `"1"`, meets
- * it where a subclass names that form in [stored]. Over SPARQL 1.1
- * Protocol the endpoint also answers with the statements written to it alone: RDF4J's client
- * cannot ask it to leave out statements it infers, and a change would take one of those for a
- * statement it holds.
+ * connection reads, and a crash in between loses records the journal deleted. LmdbStore meets it. A
+ * store that holds a literal in another form than it was written, as TDB2 holds `"01"^^xsd:integer`
+ * as `"1"`, meets it where a subclass names that form in [stored]. Over SPARQL 1.1 Protocol the
+ * endpoint also answers with the statements written to it alone: RDF4J's client cannot ask it to
+ * leave out statements it infers, and a change would take one of those for a statement it holds.
  */
 abstract class ConnectionGraphStore private constructor(
   /** `{pod}/`, or `null` where the connection holds this pod alone under contexts of any shape. */
@@ -114,8 +113,9 @@ abstract class ConnectionGraphStore private constructor(
 
   /**
    * [literal] in the form the store holds it, the form a read returns after it was written:
-   * [literal] itself where the store keeps each literal as written, which RDF4J's stores do. [net]
-   * and [apply] check and answer each statement in this form.
+   * [literal] itself where the store keeps each literal as written, as RDF4J's MemoryStore does. Its
+   * LmdbStore holds a language tag in lower case. [net] and [apply] check and answer each statement
+   * in this form.
    */
   protected open fun stored(literal: Literal): Literal = literal
 
@@ -201,6 +201,16 @@ abstract class ConnectionGraphStore private constructor(
     }
     if (receipt.changed) conn.commit() else conn.rollback()
     receipt
+  }
+
+  /**
+   * Clears the pod's contexts and the sequence this store applied, in one step: what a
+   * [PodGraphStores] over a repository that holds many pods does to drop a pod.
+   */
+  fun clearPod() = withConnection { conn ->
+    val graphs = podContexts(conn).ofPod() + listOfNotNull(journal?.takeIf { conn.sequenceIn(it) != null })
+    // `clear()` without a graph clears the whole connection.
+    if (graphs.isNotEmpty()) conn.clear(*graphs.toTypedArray())
   }
 
   /** The sequence held in [graph], or `null` where it holds none. */
@@ -363,7 +373,8 @@ abstract class ConnectionGraphStore private constructor(
   }
 
   private fun Statement.inStoredForm(): Statement = when (val o = `object`) {
-    is Literal -> stored(o).let { if (it == o) this else values.createStatement(subject, predicate, it, context) }
+    // By identity: two literals that differ in the case of their language tag are equal.
+    is Literal -> stored(o).let { if (it === o) this else values.createStatement(subject, predicate, it, context) }
     else -> this
   }
 
@@ -485,16 +496,9 @@ abstract class ConnectionGraphStore private constructor(
     query.bindings.forEach { (name, value) -> setBinding(name, value) }
   }
 
-  companion object {
+  private companion object {
 
-    /**
-     * The graph that holds the sequence [pod]'s store applied, outside its contexts. A
-     * [PodGraphStores] over a repository that holds many pods clears it when it drops the pod.
-     */
-    @JvmStatic
-    fun journalGraph(pod: PodRef): IRI = values.createIRI("${pod.uri}/$JOURNAL_PATH")
-
-    /** [journalGraph]'s path below the pod. */
+    /** The path below the pod of the graph that holds the sequence, outside the pod's contexts. */
     private const val JOURNAL_PATH = "_system/journal"
 
     /** Where a read that reaches no graph runs: never written, so a query answers as over an empty store. */

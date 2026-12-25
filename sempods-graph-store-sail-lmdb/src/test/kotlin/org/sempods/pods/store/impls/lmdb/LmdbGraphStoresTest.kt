@@ -4,26 +4,31 @@ import org.eclipse.rdf4j.model.util.Values
 import org.eclipse.rdf4j.repository.sail.SailRepository
 import org.eclipse.rdf4j.sail.lmdb.LmdbStore
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
-import org.junit.jupiter.api.Test
-import org.sempods.SempodsUriBuilder
 import org.sempods.pods.store.impls.lmdb.LmdbGraphStoreConfig.Partition
-import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
 import org.sempods.spec.PodRef
+import java.net.URI
 import java.nio.file.AccessDeniedException
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Duration
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.deleteExisting
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readAttributes
+import kotlin.io.path.readText
+import kotlin.system.exitProcess
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -33,39 +38,44 @@ import kotlin.test.assertTrue
 
 /**
  * What [LmdbGraphStores] promises beyond the graph store contract: its stores outlive the process
- * that wrote them, the data directory keeps its partition, and a pod's store frees its directory
- * when it is idle or dropped.
+ * that wrote them, the data directory keeps its partition and one instance at a time, a pod's store
+ * frees its directory when it is idle, one too many or dropped, and closing ends every use.
  */
 class LmdbGraphStoresTest {
 
-  private val data = Files.createTempDirectory("lmdb-graph-stores")
+  @TempDir
+  lateinit var data: Path
+
   private val opened = mutableListOf<LmdbGraphStores>()
 
-  private val name = Values.iri("https://schema.org/name")
-
-  @OptIn(ExperimentalPathApi::class)
   @AfterEach
   fun close() {
     opened.forEach(LmdbGraphStores::close)
-    data.deleteRecursively()
   }
 
-  private fun open(partition: Partition, idleTimeout: Duration = Duration.ofMinutes(10)) =
-    LmdbGraphStores(LmdbGraphStoreConfig(data, partition, idleTimeout = idleTimeout)).also(opened::add)
+  private fun open(config: LmdbGraphStoreConfig) = storesIn(config).also(opened::add)
 
-  private fun context(pod: PodRef) = Values.iri("${pod.uri}/${SempodsUriBuilder.CONTEXT_PATH_PREFIX}main")
+  private fun open(partition: Partition) = open(LmdbGraphStoreConfig(data, partition))
 
-  private fun PodGraphStore.write(pod: PodRef, value: String) = assertNotNull(
-    apply((applied() ?: -1) + 1, GraphChange.Delta(context(pod), added = listOf(Values.getValueFactory().createStatement(Values.iri("${pod.uri}/a"), name, Values.literal(value))), removed = emptyList())),
-  )
+  /** Adds [name] to the names of [pod]'s resource `a`. */
+  private fun PodGraphStore.write(pod: PodRef, name: String) =
+    assertNotNull(apply((applied() ?: -1) + 1, naming(pod, mapOf("a" to name))))
 
   private fun PodGraphStore.names(pod: PodRef): Set<String> =
     resource(Values.iri("${pod.uri}/a"), GraphScope.AllContexts).mapTo(HashSet()) { it.`object`.stringValue() }
 
+  private fun directoryOf(pod: PodRef): Path = data.resolve("pods").resolve(pod.name)
+
+  /** Whether [pod]'s store is closed: LmdbStore locks its directory while it is open. */
+  private fun isClosed(pod: PodRef): Boolean =
+    runCatching { SailRepository(LmdbStore(directoryOf(pod).toFile())).apply { init() }.shutDown() }.isSuccess
+
+  private fun hundredNames(pod: PodRef) = naming(pod, (0 until 100).associate { "r$it" to "name $it" })
+
   @ParameterizedTest
   @EnumSource(Partition::class)
   fun `a store started again on its directory holds the statements and the sequence it applied`(partition: Partition) {
-    val pod = newPodRef()
+    val pod = podRef()
     val first = open(partition)
     first.create(pod)
     first.forPod(pod)!!.write(pod, "one")
@@ -80,17 +90,10 @@ class LmdbGraphStoresTest {
 
   @Test
   fun `a write past the shared store's maps fails, leaves the store at its sequence, and applies once they are larger`() {
-    val pod = newPodRef()
-    val small = LmdbGraphStoreConfig(data, Partition.SHARED, sharedTripleMapBytes = SMALL_MAP, sharedValueMapBytes = SMALL_MAP)
-    val stores = LmdbGraphStores(small).also(opened::add)
+    val pod = podRef()
+    val stores = open(LmdbGraphStoreConfig(data, Partition.SHARED, sharedTripleMapBytes = SMALL_MAP, sharedValueMapBytes = SMALL_MAP))
     stores.forPod(pod)!!.write(pod, "before")
-    val large = GraphChange.Delta(
-      context(pod),
-      added = (0 until 20_000).map { i ->
-        Values.getValueFactory().createStatement(Values.iri("${pod.uri}/r$i"), name, Values.literal("name $i ${"x".repeat(200)}"))
-      },
-      removed = emptyList(),
-    )
+    val large = naming(pod, (0 until 2_000).associate { i -> "r$i" to "name $i ${"x".repeat(1_000)}" })
 
     val full = assertNotNull(runCatching { stores.forPod(pod)!!.apply(1, large) }.exceptionOrNull(), "the write fits $SMALL_MAP bytes")
     // What an operator finds in the log, under the pod layer's "did not apply it".
@@ -110,7 +113,7 @@ class LmdbGraphStoresTest {
 
     val refused = assertFailsWith<IllegalStateException> { open(Partition.SHARED) }
 
-    assertTrue("per-pod" in refused.message!!, refused.message)
+    assertTrue("PER_POD" in refused.message!!, refused.message)
     open(Partition.PER_POD)
   }
 
@@ -126,16 +129,139 @@ class LmdbGraphStoresTest {
   }
 
   @Test
-  fun `a data directory that holds stores without its partition is refused`() {
-    Files.createDirectories(data.resolve("pods"))
-
+  fun `a second instance refused in this process leaves the directory locked for others`() {
+    open(Partition.PER_POD)
     assertFailsWith<IllegalStateException> { open(Partition.PER_POD) }
+
+    val output = Files.createTempFile("second-server", ".log")
+    val other = startJava(SecondServer::class.java, data.toString(), output = output)
+
+    assertTrue(other.waitFor(60, TimeUnit.SECONDS), "the other process did not end")
+    assertEquals(SecondServer.REFUSED, other.exitValue(), output.readText())
+    output.deleteExisting()
+  }
+
+  /** Starts on the data directory another process holds. */
+  internal object SecondServer {
+
+    const val REFUSED = 43
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+      val refused = runCatching { storesIn(LmdbGraphStoreConfig(Path.of(args[0]))) }.exceptionOrNull()
+      println(refused ?: "opened the directory")
+      exitProcess(if (refused is IllegalStateException && "in use" in refused.message.orEmpty()) REFUSED else 0)
+    }
+  }
+
+  @Test
+  fun `a data directory made here is open to its owner alone, and one that is there keeps its permissions`() {
+    assumeTrue("posix" in FileSystems.getDefault().supportedFileAttributeViews())
+    val made = data.resolve("parent").resolve("graphs")
+    open(LmdbGraphStoreConfig(made))
+    assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(made)))
+
+    val there = Files.createDirectory(data.resolve("there"))
+    Files.setPosixFilePermissions(there, PosixFilePermissions.fromString("rwxr-x---"))
+    open(LmdbGraphStoreConfig(there))
+    assertEquals("rwxr-x---", PosixFilePermissions.toString(Files.getPosixFilePermissions(there)))
+  }
+
+  @ParameterizedTest
+  @EnumSource(Partition::class)
+  fun `closed stores refuse every use, and the next instance on the directory serves both pods`(partition: Partition) {
+    val used = podRef()
+    val unused = podRef()
+    open(partition).use { stores ->
+      listOf(used, unused).forEach { pod ->
+        stores.create(pod)
+        stores.forPod(pod)!!.write(pod, "held")
+      }
+    }
+    val stores = open(partition)
+    val handedOut = stores.forPod(used)!!
+    assertEquals(0L, handedOut.applied())
+
+    stores.close()
+
+    assertFailsWith<IllegalStateException> { handedOut.applied() }
+    assertFailsWith<IllegalStateException> { stores.forPod(used)!!.applied() }
+    assertFailsWith<IllegalStateException>("a pod not used since the start") { stores.forPod(unused)!!.applied() }
+    assertFailsWith<IllegalStateException> { stores.drop(used) }
+    val next = open(partition)
+    listOf(used, unused).forEach { pod -> assertEquals(setOf("held"), next.forPod(pod)!!.names(pod)) }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Partition::class)
+  fun `closing cuts off a read that outlasts its time`(partition: Partition) {
+    val stores = open(partition)
+    val pod = podRef()
+    stores.create(pod)
+    stores.forPod(pod)!!.apply(0, hundredNames(pod))
+    val read = OpenRead(stores.forPod(pod)!!)
+
+    assertTimeoutPreemptively(Duration.ofSeconds(30)) { stores.close(Duration.ofMillis(100)) }
+
+    assertFailsWith<ExecutionException> { read.finish() }
+    assertEquals(0L, open(partition).forPod(pod)!!.applied())
+  }
+
+  @Test
+  fun `a drop cuts off a read that does not end`() {
+    val stores = open(Partition.PER_POD)
+    val pod = podRef()
+    stores.create(pod)
+    stores.forPod(pod)!!.apply(0, hundredNames(pod))
+    val read = OpenRead(stores.forPod(pod)!!)
+
+    assertTimeoutPreemptively(Duration.ofSeconds(30)) { stores.drop(pod) }
+
+    assertFailsWith<ExecutionException> { read.finish() }
+    assertFalse(Files.exists(directoryOf(pod)))
+  }
+
+  @Test
+  fun `a pod's store takes 100,000 statements while a read of it stays open`() {
+    val stores = open(Partition.PER_POD)
+    val pod = podRef()
+    stores.create(pod)
+    val store = stores.forPod(pod)!!
+    store.apply(0, naming(pod, (0 until 4_000).associate { "r$it" to "name $it" }))
+    val read = OpenRead(store)
+
+    // More statements than RDF4J's own start size holds: growing waits for the read, and then cuts it off.
+    for (sequence in 1L..10L) {
+      store.apply(sequence, naming(pod, (0 until 10_000).associate { "r$sequence-$it" to "name $sequence $it" }))
+    }
+
+    assertEquals(4_000, read.finish(), "the read ends on the state it began with")
+  }
+
+  @Test
+  fun `opening one store more than the most closes the longest unused, and none in use`() {
+    val stores = open(LmdbGraphStoreConfig(data, maxOpenStores = 2))
+    val pods = List(4) { podRef() }
+    val (inUse, longestUnused, second, third) = pods
+    listOf(inUse, longestUnused).forEach(stores::create)
+    stores.forPod(inUse)!!.apply(0, hundredNames(inUse))
+    stores.forPod(longestUnused)!!.write(longestUnused, "held")
+    val read = OpenRead(stores.forPod(inUse)!!)
+
+    stores.create(second)
+    assertTrue(isClosed(longestUnused))
+    stores.create(third)
+
+    assertTrue(isClosed(second))
+    assertFalse(isClosed(third))
+    assertEquals(100, read.finish(), "the store in use stayed open, though it was opened first")
+    assertEquals(setOf("held"), stores.forPod(longestUnused)!!.names(longestUnused), "a closed store opens again")
   }
 
   @Test
   fun `a pod's store is there once created, and gone once dropped`() {
     val stores = open(Partition.PER_POD)
-    val pod = newPodRef()
+    val pod = podRef()
     assertNull(stores.forPod(pod))
 
     stores.create(pod)
@@ -154,7 +280,7 @@ class LmdbGraphStoresTest {
   fun `a drop that cannot look at the pod's directory fails, and leaves its store`() {
     assumeTrue("posix" in FileSystems.getDefault().supportedFileAttributeViews())
     val stores = open(Partition.PER_POD)
-    val pod = newPodRef()
+    val pod = podRef()
     stores.create(pod)
     stores.forPod(pod)!!.write(pod, "kept")
     val pods = data.resolve("pods")
@@ -175,7 +301,6 @@ class LmdbGraphStoresTest {
   @Test
   fun `a drop that stopped half way is deleted on the next start`() {
     val left = Files.createDirectories(data.resolve("pods").resolve(".dropped-pod-a-1").resolve("inner"))
-    Files.writeString(data.resolve("sempods-graph-store.properties"), "partition=per-pod\n")
 
     open(Partition.PER_POD)
 
@@ -184,16 +309,33 @@ class LmdbGraphStoresTest {
   }
 
   @Test
+  fun `what a drop left behind and nobody can delete does not stop the start`() {
+    assumeTrue("posix" in FileSystems.getDefault().supportedFileAttributeViews())
+    val pod = podRef()
+    open(Partition.PER_POD).use { it.create(pod) }
+    val left = Files.createDirectories(data.resolve("pods").resolve(".dropped-pod-a-1").resolve("inner"))
+    Files.createFile(left.resolve("data.mdb"))
+    Files.setPosixFilePermissions(left, PosixFilePermissions.fromString("r-x------"))
+    try {
+      assumeTrue(runCatching { Files.createFile(left.resolve("probe")) }.isFailure, "the process writes any directory")
+
+      assertNotNull(open(Partition.PER_POD).forPod(pod))
+
+      assertTrue(Files.exists(left))
+    } finally {
+      Files.setPosixFilePermissions(left, PosixFilePermissions.fromString("rwx------"))
+    }
+  }
+
+  @Test
   fun `an idle store frees its directory, and opens again on its next use`() {
-    val stores = open(Partition.PER_POD, idleTimeout = Duration.ofMillis(50))
-    val pod = newPodRef()
+    val stores = open(LmdbGraphStoreConfig(data, idleTimeout = Duration.ofMillis(50)))
+    val pod = podRef()
     stores.create(pod)
     stores.forPod(pod)!!.write(pod, "before")
-    val directory = data.resolve("pods").resolve(pod.name)
 
-    // LmdbStore locks its directory while it is open: another store opens it once ours closed.
     val deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos()
-    while (runCatching { SailRepository(LmdbStore(directory.toFile())).apply { init() }.shutDown() }.isFailure) {
+    while (!isClosed(pod)) {
       assertTrue(System.nanoTime() < deadline, "the idle store still holds its directory")
       Thread.sleep(20)
     }
@@ -202,18 +344,18 @@ class LmdbGraphStoresTest {
     assertEquals(setOf("before", "after"), stores.forPod(pod)!!.names(pod))
   }
 
-  private companion object {
-    /** Room for a store and a few statements, not for 20,000 long literals. */
-    const val SMALL_MAP = 1L shl 20
-  }
-
   @Test
   fun `a name that is no pod name reaches no directory`() {
     val stores = open(Partition.PER_POD)
 
     assertFailsWith<IllegalArgumentException> {
-      stores.create(PodRef(uri = java.net.URI("https://pods.test/x"), name = "../outside", owner = "https://id.test/owner"))
+      stores.create(PodRef(uri = URI("https://pods.test/x"), name = "../outside", owner = "https://id.test/owner"))
     }
     assertEquals(emptyList(), data.resolve("pods").listDirectoryEntries())
+  }
+
+  private companion object {
+    /** Room for a store and a few statements, not for 2,000 literals of 1,000 characters. */
+    const val SMALL_MAP = 1L shl 20
   }
 }
