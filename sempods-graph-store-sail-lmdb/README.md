@@ -72,8 +72,10 @@ still open then fails.
 The shared store does not grow: it keeps the two map sizes it was opened with. A write it has no
 room for is already decided in the pod's journal, so its client is told that it succeeded. The log
 shows `MDB_MAP_FULL: Environment mapsize limit reached` under the pod server's "did not apply it".
-From then on every request to that pod fails, reads included, because the server applies the write
-before it answers. Other pods still answer reads, and each fails the same way once it writes.
+From then on every request that needs the pod's store answers `503` with `Retry-After`, reads
+included, until the store has applied the write
+([`write-through.md`](../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#when-the-store-is-not-at-the-head)).
+Other pods still answer reads, and each ends the same way once it writes.
 
 To make room, raise `sharedTripleMapBytes` or `sharedValueMapBytes`, or both, and restart. The pod's
 next request applies the write. The maps are address space, not disk: the files grow only with what
@@ -88,8 +90,10 @@ The data directory needs a backup of its own. The journal in MongoDB cannot rest
 deletes the records a store has applied, but for the last.
 
 Stop the server, copy the data directory and dump MongoDB, then start it. Restore both from the same
-backup. A pod whose store is ahead of its journal, or more than one record behind, still answers
-reads and refuses every write (`INCONSISTENT_HEAD` or `GAP` in the log).
+backup. A pod whose store does not match its journal answers `503` to reads and writes until it is
+repaired ([Ways out](../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#ways-out)).
+The log names why: `INCONSISTENT_HEAD` where the store is ahead, `GAP` where it is more than one
+record behind, `STATE_MISMATCH` where it holds an earlier pod's statements.
 
 ## A pod created over an old store
 

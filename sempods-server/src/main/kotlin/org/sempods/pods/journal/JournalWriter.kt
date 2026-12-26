@@ -23,8 +23,8 @@ internal interface JournaledStore {
   /** The sequence of the last record this store applied (R3), `-1` where it applied none. */
   val sequence: Long
 
-  /** Why this store refuses writes although it stands at the head, or `null` where it takes them. */
-  val writeRefusal: String? get() = null
+  /** What bringing this store to the head found wrong. */
+  val recoveryFindings: List<RecoveryFinding>
 
   /**
    * Whether the store loses its statements on restart. The restart base then follows it, and the
@@ -42,8 +42,12 @@ internal interface JournaledStore {
   /** [resource]'s statements in [context], as this store holds them now. */
   fun statementsOf(resource: IRI, context: IRI): Model
 
-  /** Applies [record] on top of [sequence]; a record at or below it changes nothing (R3). */
-  fun applyRecord(record: ChangeRecord)
+  /**
+   * Applies [record] on top of [sequence]; a record at or below it changes nothing (R3). [live] is a
+   * commit's own apply, which fails unless the store changes exactly as the record says (R2). A
+   * replay is not live: the head's hash checks the state it reaches.
+   */
+  fun applyRecord(record: ChangeRecord, live: Boolean)
 
   /** The hash of every statement the store holds now. */
   fun state(): StateHash
@@ -53,6 +57,11 @@ internal interface JournaledStore {
    * and loads again, a kept store replays the records after its [sequence].
    */
   fun discard()
+
+  /** Fails with [PodStoreUnavailableException.damaged] where a finding refuses the pod's requests. */
+  fun requireServing() {
+    recoveryFindings.firstOrNull { it.kind.refusesRequests }?.let { throw PodStoreUnavailableException.damaged(it) }
+  }
 }
 
 /**
@@ -87,7 +96,7 @@ internal class JournalWriter @Inject constructor(
   /** Decides [change] in [store]'s journal and applies it, and answers what it changed. */
   fun commit(store: JournaledStore, change: GraphChange): CommitReceipt {
     val pod = store.podId
-    store.writeRefusal?.let { error("the store of $pod refuses writes until its finding is resolved: $it") }
+    store.requireServing()
     val current = journal.head(pod)
     if (current == null) {
       check(!store.volatile) { "the journal of $pod has not started; its store was loaded without it" }
@@ -95,7 +104,7 @@ internal class JournalWriter @Inject constructor(
     } else {
       check(current.writer == writer) { "$writer no longer writes $pod: the head names ${current.writer} (R1)" }
       check(store.sequence == current.sequence) {
-        "the store of $pod is at ${store.sequence} while its head is at ${current.sequence}; it refuses writes until it is brought to the head"
+        "the store of $pod is at ${store.sequence} while its head is at ${current.sequence}; it takes no write until it is brought to the head"
       }
     }
     val net = store.changeOf(change) ?: return CommitReceipt.unchanged()
@@ -135,7 +144,7 @@ internal class JournalWriter @Inject constructor(
     }
     val applied = try {
       faults.beforeApply(record)
-      store.applyRecord(record)
+      store.applyRecord(record, live = true)
       true
     } catch (e: Exception) {
       logger.error(e) { "Record ${record.sequence} of $pod is decided but its store did not apply it; it is brought to the head again" }
@@ -163,13 +172,18 @@ internal class JournalWriter @Inject constructor(
   /**
    * Starts the chain of a kept store's pod at the state the store holds, and has the store apply
    * record 0. A store whose statements no journal wrote takes them as the state the chain starts at.
+   * Where the store cannot apply record 0, it is behind the head, and the write is not decided.
    */
   private fun start(store: JournaledStore): PodHead {
     val pod = store.podId
     val head = journal.start(pod, store.state(), writer, newWriteId())
     val start = journal.records(pod, after = -1, upTo = 0).complete.single()
-    faults.beforeApply(start)
-    store.applyRecord(start)
+    try {
+      faults.beforeApply(start)
+      store.applyRecord(start, live = true)
+    } catch (e: Exception) {
+      throw PodStoreUnavailableException.behind(pod, start.sequence, e)
+    }
     return head
   }
 

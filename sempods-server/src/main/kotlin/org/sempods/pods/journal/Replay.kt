@@ -1,33 +1,27 @@
 package org.sempods.pods.journal
 
-import org.sempods.pods.PodId
-
 /** What [replay] reached: the records it applied, in order, and what it found wrong. */
 internal class Replay(val replayed: List<ChangeRecord>, val findings: List<RecoveryFinding>) {
 
-  /** Whether a finding refuses writes. */
-  val refusesWrites: Boolean get() = findings.any { it.kind.refusesWrites }
+  /** Whether a finding refuses the pod's requests. */
+  val refusesRequests: Boolean get() = findings.any { it.kind.refusesRequests }
 }
 
 /**
- * Brings a store that applied [pod]'s records up to [from] to [head]: applies each record after
- * [from] up to the head with [apply], each only with all its parts (R6), then checks the state the
- * store reached, [state], against the head's hash (`write-through.md` §"Recovery").
+ * Brings [store] to [head]: applies each record after the last it applied up to the head, each only
+ * with all its parts (R6), then checks the state it reached against the head's hash
+ * (`write-through.md` §"Recovery"). A store that fails to apply a record ends it with
+ * [PodStoreUnavailableException.behind], and the next replay goes on from the record before.
  *
  * It stops at a gap below the head, or at a record with a part missing. Where the store reaches the
  * head without replaying, the record at the head must still be there: a reader behind it needs it.
  */
-internal fun PodJournal.replay(
-  pod: PodId,
-  head: PodHead,
-  from: Long,
-  apply: (ChangeRecord) -> Unit,
-  state: () -> StateHash,
-): Replay {
+internal fun PodJournal.replay(store: JournaledStore, head: PodHead): Replay {
+  val pod = store.podId
   val findings = mutableListOf<RecoveryFinding>()
   val replayed = mutableListOf<ChangeRecord>()
-  var at = from
-  val read = records(pod, after = from, upTo = head.sequence)
+  var at = store.sequence
+  val read = records(pod, after = at, upTo = head.sequence)
   for (record in read.complete) {
     if (record.sequence != at + 1) {
       findings += RecoveryFinding(
@@ -36,7 +30,11 @@ internal fun PodJournal.replay(
       )
       break
     }
-    apply(record)
+    try {
+      store.applyRecord(record, live = false)
+    } catch (e: Exception) {
+      throw PodStoreUnavailableException.behind(pod, record.sequence, e)
+    }
     at = record.sequence
     replayed += record
   }
@@ -70,7 +68,7 @@ internal fun PodJournal.replay(
     }
   }
   if (at == head.sequence) {
-    val reached = state()
+    val reached = store.state()
     if (reached != head.state) {
       findings += RecoveryFinding(
         RecoveryFinding.Kind.STATE_MISMATCH, pod, head.sequence,

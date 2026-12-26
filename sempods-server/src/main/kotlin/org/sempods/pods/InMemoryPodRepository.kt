@@ -53,12 +53,10 @@ internal class InMemoryPodRepository(
 
   override val volatile: Boolean = true
 
-  /** What the load of this store found wrong; a finding of a kind that refuses writes stops them. */
+  /** What the load of this store found wrong. */
   @Volatile
-  internal var recoveryFindings: List<RecoveryFinding> = emptyList()
-
-  override val writeRefusal: String?
-    get() = recoveryFindings.firstOrNull { it.kind.refusesWrites }?.toString()
+  override var recoveryFindings: List<RecoveryFinding> = emptyList()
+    internal set
 
   /** Set once the cache dropped this store; a caller still holding it goes on in its [successor]. */
   @Volatile
@@ -66,11 +64,13 @@ internal class InMemoryPodRepository(
 
   /**
    * The store to serve from instead of this one, once it is closed: the one loaded after it. A
-   * closed Sail would open again empty, and answer a read or a commit from no data.
+   * closed Sail would open again empty, and answer a read or a commit from no data. Where the load of
+   * that one ended with a finding that refuses requests, so does this one.
    */
   private fun replacement(): InMemoryPodRepository? {
     if (!closed) return null
-    return checkNotNull(successor()) { "the store of pod $podName was closed, and no store of the same pod replaced it" }
+    val next = checkNotNull(successor()) { "the store of pod $podName was closed, and no store of the same pod replaced it" }
+    return next.also { it.requireServing() }
   }
 
   override fun <T> withConnection(block: (RepositoryConnection) -> T): T {
@@ -116,14 +116,8 @@ internal class InMemoryPodRepository(
     }
   }
 
-  override fun applyRecord(record: ChangeRecord) = applyRecord(record, live = true)
-
-  /**
-   * Applies [record] as [applyRecord] does. [live] is a commit's own apply: the store must change
-   * exactly as the record says. A replay at load is not live: the rows it started from may already
-   * hold part of the record.
-   */
-  internal fun applyRecord(record: ChangeRecord, live: Boolean): Unit = writeLock.withLock {
+  /** The rows a replay starts from may already hold part of [record], so only a [live] apply is checked. */
+  override fun applyRecord(record: ChangeRecord, live: Boolean): Unit = writeLock.withLock {
     if (record.sequence <= sequence) return
     check(record.sequence == sequence + 1) { "pod $podName applied $sequence and cannot apply ${record.sequence}" }
     when (val c = record.change) {

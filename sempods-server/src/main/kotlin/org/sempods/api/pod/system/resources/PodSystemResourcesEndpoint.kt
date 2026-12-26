@@ -1,6 +1,5 @@
 package org.sempods.api.pod.system.resources
 
-import org.sempods.pods.PodFacade
 import org.sempods.api.PodBaseEndpoint
 import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.container.ContainerRequestContext
@@ -170,8 +169,8 @@ class PodSystemResourcesEndpoint @Inject constructor(
     //  `(pod, subject, predicate, context)` so the audit stream stays readable when an
     //  agent loops a batch insert.
     val auditResult = when (result.outcome) {
-      PodFacade.SlotAddOutcome.CREATED -> "created"
-      PodFacade.SlotAddOutcome.ALREADY_PRESENT -> "already_present"
+      PodSlotWriteService.SlotAddOutcome.CREATED -> "created"
+      PodSlotWriteService.SlotAddOutcome.ALREADY_PRESENT -> "already_present"
     }
     logSlotAudit("add", pod, subjectUri, predicateUri, contextUri, credentials, result = auditResult)
     val postWriteTag = result.tag
@@ -182,7 +181,7 @@ class PodSystemResourcesEndpoint @Inject constructor(
     // that layer has to re-derive — and `sempods-mcp-core`'s executor deliberately does not know
     // route-by-route what a status means.
     return when (result.outcome) {
-      PodFacade.SlotAddOutcome.CREATED -> {
+      PodSlotWriteService.SlotAddOutcome.CREATED -> {
         val addedValue = result.addedValue
         val created = Response.status(201).tag(postWriteTag).entity(outcomeBody("created")).type(MediaType.APPLICATION_JSON)
         if (addedValue is IRI) {
@@ -194,7 +193,7 @@ class PodSystemResourcesEndpoint @Inject constructor(
         }
       }
 
-      PodFacade.SlotAddOutcome.ALREADY_PRESENT -> Response.status(200)
+      PodSlotWriteService.SlotAddOutcome.ALREADY_PRESENT -> Response.status(200)
         .tag(postWriteTag)
         .entity(outcomeBody("already_present"))
         .type(MediaType.APPLICATION_JSON)

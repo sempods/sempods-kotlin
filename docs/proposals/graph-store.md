@@ -356,8 +356,9 @@ initial contents. Every live write uses the regular commit path.
 - How much history should a deployment retain beyond the positions needed for recovery
   and registered consumers ([#533](https://github.com/sempods/sempods-kotlin/issues/533))?
 - What evidence distinguishes irreparable loss from a temporarily unavailable copy, and which
-  deployment policy may accept it? What may the pod serve until then
-  ([#143](https://github.com/sempods/sempods-kotlin/issues/143))?
+  deployment policy may accept it ([#143](https://github.com/sempods/sempods-kotlin/issues/143))?
+  Until then the pod answers `503`
+  ([`write-through.md`](../../sempods-server/src/main/kotlin/org/sempods/pods/write-through.md#when-the-store-is-not-at-the-head)).
 - Can a previously active pod use the import path? How would its existing consumers and
   receipts survive a replacement of its data
   ([#573](https://github.com/sempods/sempods-kotlin/issues/573))?

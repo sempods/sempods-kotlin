@@ -151,7 +151,7 @@ class InMemoryPodRepositoryApplyTest {
     listOf(fewer, other).forEach { removed ->
       val record = ChangeRecord(repo.podId, repo.sequence + 1, "write-bad", Instant.now(), StateHash.EMPTY, ChangeRecord.Change.ContextRemoved(ctx, removed))
 
-      assertFailsWith<IllegalStateException> { repo.applyRecord(record) }
+      assertFailsWith<IllegalStateException> { repo.applyRecord(record, live = true) }
 
       assertEquals(setOf(typed, named), repo.statementsOf(iri, ctx).withoutContext(), "the context is as it was")
     }
@@ -161,7 +161,7 @@ class InMemoryPodRepositoryApplyTest {
   private fun InMemoryPodRepository.commitApplied(change: GraphChange): CommitReceipt {
     val net = changeOf(change) ?: return CommitReceipt.unchanged()
     val record = ChangeRecord(podId, sequence + 1, "write-${sequence + 1}", Instant.now(), StateHash.EMPTY, net)
-    applyRecord(record)
+    applyRecord(record, live = true)
     return CommitReceipt(record.added, record.removed)
   }
 

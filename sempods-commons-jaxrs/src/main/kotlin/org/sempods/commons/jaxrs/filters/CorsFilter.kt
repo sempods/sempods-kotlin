@@ -123,6 +123,8 @@ open class CorsFilter(
         "MCP-Session-Id",
         "ETag",
         "Location",
+        // How long to wait after a `429` or a `503`.
+        "Retry-After",
         // `TraceContextFilter` echoes the trace it used. Without exposure a browser client
         // cannot read it back, which is the one case where the echo is worth anything: the
         // caller learns which trace to quote in a bug report.

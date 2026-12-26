@@ -1,6 +1,7 @@
 package org.sempods.pods
 
 import com.google.inject.Inject
+import io.github.oshai.kotlinlogging.KotlinLogging
 import org.bson.types.ObjectId
 import org.sempods.commons.jaxrs.errors.ApiErrors
 import org.sempods.commons.jaxrs.errors.ApiException
@@ -12,6 +13,7 @@ import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.objectId
 import org.sempods.pods.mongo.persist.toPodId
+import org.sempods.pods.store.spi.CommitReceipt
 import org.sempods.pods.store.spi.GraphChange
 import org.sempods.pods.store.spi.GraphScope
 import org.sempods.pods.store.spi.PodGraphStore
@@ -57,22 +59,22 @@ class PodFacade @Inject internal constructor(
   /**
    * Runs [block] as [pod]'s write block: no other write to the pod runs until it returns
    * ([PodWriteBlocks]). Read the state a write decides on, check its preconditions and write it in
-   * the same block; a tag the response echoes is read in it too, after the write.
+   * the same block.
    */
   internal fun <T> writeBlock(pod: PodRef, block: () -> T): T = writeBlocks.run(pod.name, block)
 
   /**
    * Commits the delta that turns [current] into [target], both [subject]'s statements in [context],
-   * and moves the pod's `lastModifiedAt` when the store changed. Called inside [pod]'s write block,
-   * with [current] read in it.
+   * and moves the pod's `lastModifiedAt` when the store changed. Answers what the store changed.
+   * Called inside [pod]'s write block, with [current] read in it.
    *
    * What the write adds must keep the resource boundary ([ResourceBoundary]); what it removes need
    * not, so a statement stored before a rule can always be removed.
    */
-  private fun write(pod: PodRef, subject: IRI, context: IRI, current: Model, target: Model): Boolean {
+  private fun write(pod: PodRef, subject: IRI, context: IRI, current: Model, target: Model): CommitReceipt {
     val delta = netDelta(context, current = current, target = target)
     ResourceBoundary.requireWithinBoundary(subject, delta.added)
-    if (delta.isEmpty()) return false
+    if (delta.isEmpty()) return CommitReceipt.unchanged()
     requireWritableContext(pod, context, adding = !delta.added.isEmpty())
     return commit(pod, delta)
   }
@@ -103,13 +105,12 @@ class PodFacade @Inject internal constructor(
     }
 
   /** Commits [change] to [pod]'s store and moves the pod's `lastModifiedAt` when the store changed. */
-  private fun commit(pod: PodRef, change: GraphChange): Boolean {
+  private fun commit(pod: PodRef, change: GraphChange): CommitReceipt {
     val receipt = stores.commit(pod, change) ?: throw ApiErrors.throwNotFoundError("pod", pod.name)
-    val changed = receipt.changed
-    if (changed) {
+    if (receipt.changed) {
       podDao.updateLastModifiedAt(pod.name)
     }
-    return changed
+    return receipt
   }
 
   /**
@@ -151,7 +152,7 @@ class PodFacade @Inject internal constructor(
   ): Boolean = writeBlock(pod) {
     val subject = resourceUri.toIri()
     val context = contextUri.toIri()
-    write(pod, subject, context, current = resourceIn(pod, subject, context), target = LinkedHashModel())
+    write(pod, subject, context, current = resourceIn(pod, subject, context), target = LinkedHashModel()).changed
   }
 
   /**
@@ -354,7 +355,7 @@ class PodFacade @Inject internal constructor(
     val target = replacementModel.asSequence()
       .filter { it.subject == subject }
       .mapTo(LinkedHashModel()) { values.createStatement(subject, it.predicate, it.`object`, context) }
-    write(pod, subject, context, current = resourceIn(pod, subject, context), target = target)
+    write(pod, subject, context, current = resourceIn(pod, subject, context), target = target).changed
   }
 
   /**
@@ -370,10 +371,33 @@ class PodFacade @Inject internal constructor(
   // -- LOD-CRUD System layer: slot-granular operations --
 
   /**
-   * Outcome of [addSlotValue] — distinguishes the two RDF set-semantics cases the
-   * System-layer HTTP `POST` needs to translate to `201 Created` vs. `200 OK`.
+   * What a slot write did: whether the store [changed], and the [slot]'s statements in the context
+   * after it.
    */
-  enum class SlotAddOutcome { CREATED, ALREADY_PRESENT }
+  internal class SlotWrite(val changed: Boolean, val slot: Model)
+
+  /**
+   * [write] for the slot `(subject, predicate)`, which is read again after it: the store may spell a
+   * value another way than the receipt does. RDF4J's MemoryStore holds `"Red"@en-gb` as the
+   * `"Red"@en-GB` it holds elsewhere.
+   *
+   * A write whose store failed to apply it happened, and is answered as one, whatever the read fails
+   * with. The slot then comes from [current] and the receipt.
+   */
+  private fun writeSlot(pod: PodRef, subject: IRI, predicate: IRI, context: IRI, current: Model, target: Model): SlotWrite {
+    val receipt = write(pod, subject, context, current = current, target = target)
+    if (!receipt.changed) return SlotWrite(changed = false, slot = current)
+    val slot = try {
+      slotIn(pod, subject, predicate, context)
+    } catch (e: Exception) {
+      logger.warn(e) { "Pod '${pod.name}' cannot read the slot it wrote; its tag comes from the write's receipt" }
+      LinkedHashModel(current).apply {
+        removeAll(receipt.removed)
+        addAll(receipt.added)
+      }
+    }
+    return SlotWrite(changed = true, slot = slot)
+  }
 
   /**
    * Return the slot model — all statements `(subject, predicate, *)` filtered by [contexts]
@@ -400,7 +424,7 @@ class PodFacade @Inject internal constructor(
   /**
    * Replace all statements `(subject, predicate, *)` in [contextUri] with [newSlotStatements].
    * Other predicates of the subject in this context AND every statement of the subject in
-   * other contexts remain untouched. Returns `true` if the store was modified.
+   * other contexts remain untouched.
    */
   internal fun replaceSlot(
     pod: PodRef,
@@ -408,17 +432,17 @@ class PodFacade @Inject internal constructor(
     predicateUri: URI,
     contextUri: URI,
     newSlotStatements: Collection<Value>,
-  ): Boolean = writeBlock(pod) {
+  ): SlotWrite = writeBlock(pod) {
     val subject = subjectUri.toIri()
     val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
     val target = newSlotStatements.mapTo(LinkedHashModel()) { values.createStatement(subject, predicate, it, context) }
-    write(pod, subject, context, current = slotIn(pod, subject, predicate, context), target = target)
+    writeSlot(pod, subject, predicate, context, current = slotIn(pod, subject, predicate, context), target = target)
   }
 
   /**
    * Add one value to the slot `(subject, predicate)` in [contextUri]. Idempotent: if the
-   * exact statement already exists, returns [SlotAddOutcome.ALREADY_PRESENT] and does not
+   * exact statement already exists, [SlotWrite.changed] is `false` and the write does not
    * touch the store (RDF set semantics; see sempods-spec `spec/core/lod-crud.md` §5 §"Acknowledged deviations" 3).
    * The same where the store answers that the commit changed nothing, as a store that normalises a
    * value it already holds in another spelling does.
@@ -429,19 +453,19 @@ class PodFacade @Inject internal constructor(
     predicateUri: URI,
     contextUri: URI,
     value: Value,
-  ): SlotAddOutcome = writeBlock(pod) {
+  ): SlotWrite = writeBlock(pod) {
     val subject = subjectUri.toIri()
     val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
     val current = slotIn(pod, subject, predicate, context)
     val target = LinkedHashModel(current).apply { add(subject, predicate, value, context) }
-    if (write(pod, subject, context, current = current, target = target)) SlotAddOutcome.CREATED else SlotAddOutcome.ALREADY_PRESENT
+    writeSlot(pod, subject, predicate, context, current = current, target = target)
   }
 
   /**
    * Remove exactly the triple `(subject, predicate, target)` in [contextUri]. Only IRI
-   * targets are addressable from the System layer's edge URL. Returns `true` if the edge
-   * existed and was removed; `false` if it was already absent. Both outcomes are success
+   * targets are addressable from the System layer's edge URL. [SlotWrite.changed] is `true` if the
+   * edge existed and was removed; `false` if it was already absent. Both outcomes are success
    * for the HTTP and MCP callers — they map to `outcome=removed|already_absent` (HTTP:
    * `200 OK` with that outcome in the JSON body per RFC 9110 §9.3.5; MCP: the tool
    * result's `outcome` field), never `404`.
@@ -452,19 +476,19 @@ class PodFacade @Inject internal constructor(
     predicateUri: URI,
     contextUri: URI,
     targetIri: IRI,
-  ): Boolean = writeBlock(pod) {
+  ): SlotWrite = writeBlock(pod) {
     val subject = subjectUri.toIri()
     val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
     val current = slotIn(pod, subject, predicate, context)
     val target = LinkedHashModel(current).apply { remove(subject, predicate, targetIri, context) }
-    write(pod, subject, context, current = current, target = target)
+    writeSlot(pod, subject, predicate, context, current = current, target = target)
   }
 
   /**
    * Remove every statement `(subject, predicate, *)` in [contextUri]. Other predicates of the
-   * subject and statements in other contexts remain untouched. Returns `true` if anything was
-   * removed; `false` if the slot was already empty. Both outcomes are success for the HTTP
+   * subject and statements in other contexts remain untouched. [SlotWrite.changed] is `true` if
+   * anything was removed; `false` if the slot was already empty. Both outcomes are success for the HTTP
    * and MCP callers — they map to `204` / `outcome=cleared|already_empty`, never `404`.
    */
   internal fun clearSlot(
@@ -472,11 +496,12 @@ class PodFacade @Inject internal constructor(
     subjectUri: URI,
     predicateUri: URI,
     contextUri: URI,
-  ): Boolean = writeBlock(pod) {
+  ): SlotWrite = writeBlock(pod) {
     val subject = subjectUri.toIri()
+    val predicate = predicateUri.toIri()
     val context = contextUri.toIri()
-    val current = slotIn(pod, subject, predicateUri.toIri(), context)
-    write(pod, subject, context, current = current, target = LinkedHashModel())
+    val current = slotIn(pod, subject, predicate, context)
+    writeSlot(pod, subject, predicate, context, current = current, target = LinkedHashModel())
   }
 
   companion object {
@@ -484,6 +509,8 @@ class PodFacade @Inject internal constructor(
     private const val CONTEXT_NOT_REGISTERED = "pod.context.not-registered"
 
     private val values = SimpleValueFactory.getInstance()
+
+    private val logger = KotlinLogging.logger {}
   }
 }
 

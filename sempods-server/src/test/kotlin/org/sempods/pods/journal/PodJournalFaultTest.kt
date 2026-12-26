@@ -179,7 +179,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     val before = store.statementsNow()
     val rowsBefore = rows.fetchAllByPod(pod.id!!).map { it.nquads }
 
-    store.applyRecord(record)
+    store.applyRecord(record, live = true)
     base.apply(record)
 
     assertEquals(before, store.statementsNow())
@@ -275,7 +275,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(RecoveryFinding.Kind.GAP, finding.kind)
     assertEquals(pod.pid, finding.pod)
     assertEquals(2L, finding.sequence)
-    assertFailsWith<IllegalStateException>("a store below its head refuses writes") { add(restarted, named(pod, "d", "D")) }
+    assertFailsWith<PodStoreUnavailableException>("a store below its head takes no write") { add(restarted, named(pod, "d", "D")) }
   }
 
   @Test
@@ -430,7 +430,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a row deleted from the restart base is reported against the hash, and the store refuses writes`() {
+  fun `a row deleted from the restart base is reported against the hash, and the store takes no write`() {
     val pod = newPod()
     val store = start().store(pod)
     add(store, named(pod, "a", "A"))
@@ -443,9 +443,9 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, finding.kind)
     assertEquals(pod.pid, finding.pod)
     assertEquals(2L, finding.sequence)
-    assertEquals(named(pod, "b", "B").toModel(), damaged.statementsNow(), "the store serves the state it reached")
+    assertEquals(named(pod, "b", "B").toModel(), damaged.statementsNow(), "the load took the row that is left")
     // Writing the lost resource again would count its quads into the head's hash a second time.
-    assertFailsWith<IllegalStateException> { add(damaged, named(pod, "a", "A")) }
+    assertFailsWith<PodStoreUnavailableException> { add(damaged, named(pod, "a", "A")) }
     assertEquals(2L, journal.head(pod.pid)?.sequence, "the refused write took no number")
     assertEquals(RecoveryFinding.Kind.STATE_MISMATCH, start().store(pod).recoveryFindings.single().kind)
   }
@@ -508,7 +508,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(pod.pid, finding.pod)
     assertTrue(journal.head(pod.pid) == null, "the load must leave the missing head for recovery")
     assertEquals(2L, base.checkpoint(pod.pid))
-    assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
+    assertFailsWith<PodStoreUnavailableException> { add(loaded, named(pod, "c", "C")) }
   }
 
   @Test
@@ -523,7 +523,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     db.getCollection(SempodsCollections.JOURNAL_CHECKPOINTS).deleteMany(Filters.eq("podId", pod.id))
 
     val loaded = start().store(pod)
-    assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
+    assertFailsWith<PodStoreUnavailableException> { add(loaded, named(pod, "c", "C")) }
 
     assertEquals(ids, recordsOf(pod).map { it.writeId }, "the decided record must survive")
     assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, loaded.recoveryFindings.single().kind)
@@ -548,7 +548,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(2L, base.checkpoint(pod.pid))
     assertEquals(1L, journal.head(pod.pid)?.sequence)
     assertEquals(RecoveryFinding.Kind.INCONSISTENT_HEAD, loaded.recoveryFindings.single().kind)
-    assertFailsWith<IllegalStateException> { add(loaded, named(pod, "c", "C")) }
+    assertFailsWith<PodStoreUnavailableException> { add(loaded, named(pod, "c", "C")) }
   }
 
   @Test
@@ -582,7 +582,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a held store forwards refusal after a lost tail as well as reads`() {
+  fun `a held store refuses reads and writes after the load that replaced it lost its tail`() {
     val pod = newPod()
     add(start().store(pod), named(pod, "a", "A"))
     val cache = start()
@@ -591,8 +591,8 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     cache.invalidate(pod.name)
     deleteRecord(pod, 1)
     assertEquals(RecoveryFinding.Kind.LOST_TAIL, cache.store(pod).recoveryFindings.single().kind)
-    assertEquals(named(pod, "a", "A").toModel(), held.statementsNow())
-    assertFailsWith<IllegalStateException> { add(held, named(pod, "b", "B")) }
+    assertFailsWith<PodStoreUnavailableException> { held.statementsNow() }
+    assertFailsWith<PodStoreUnavailableException> { add(held, named(pod, "b", "B")) }
     assertEquals(1L, journal.head(pod.pid)?.sequence)
   }
 
@@ -678,7 +678,7 @@ class PodJournalFaultTest : SempodsIntegrationTest() {
     assertEquals(1L, finding.sequence)
     assertEquals(0L, restarted.sequence, "the replay does not apply the record")
     assertEquals(0L, splitBase.checkpoint(pod.pid), "the restart base does not pass it either")
-    assertFailsWith<IllegalStateException> { add(restarted, named(pod, "a", "A")) }
+    assertFailsWith<PodStoreUnavailableException> { add(restarted, named(pod, "a", "A")) }
   }
 
   @Test

@@ -45,7 +45,8 @@ open class ApiException constructor(
     logAsError = logAsError,
   )
 
-  fun buildResponse(): Response {
+  /** The response this error answers with. A subclass adds the headers its status needs. */
+  open fun buildResponse(): Response {
 
     val renderedErrors = errors.map { error ->
 

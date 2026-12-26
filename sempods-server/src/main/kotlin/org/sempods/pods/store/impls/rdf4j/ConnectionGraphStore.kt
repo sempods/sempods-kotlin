@@ -113,9 +113,9 @@ abstract class ConnectionGraphStore private constructor(
 
   /**
    * [literal] in the form the store holds it, the form a read returns after it was written:
-   * [literal] itself where the store keeps each literal as written, as RDF4J's MemoryStore does. Its
-   * LmdbStore holds a language tag in lower case. [net] and [apply] check and answer each statement
-   * in this form.
+   * [literal] itself where the store keeps each literal as written. RDF4J's MemoryStore does, but for
+   * a language tag it already holds in another case: it keeps the first spelling. LmdbStore holds a
+   * language tag in lower case. [net] and [apply] check and answer each statement in this form.
    */
   protected open fun stored(literal: Literal): Literal = literal
 
