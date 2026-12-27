@@ -123,7 +123,8 @@ its own.
 A third choice, "Edit without reading", grants `write` alone: the app adds, replaces and deletes
 content and reads none of it, not even its own. The page says so. It appears where the app holds
 that already, so that confirming an unchanged page keeps it, and where the person can write the
-context and not read it. The owner's console can
+context and not read it. Someone with `read` and `write**` gives both: under "Read and edit",
+"Advanced" then offers sub-contexts "Edit without reading". The owner's console can
 [set such a grant](service-clients.md#managing-grants) for a person.
 
 Where the pod serves [grant management](service-clients.md#managing-grants), the dialog explains

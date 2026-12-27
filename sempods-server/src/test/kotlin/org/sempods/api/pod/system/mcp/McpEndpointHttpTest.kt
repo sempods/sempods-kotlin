@@ -1,6 +1,7 @@
 package org.sempods.api.pod.system.mcp
 
 import com.google.inject.Inject
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.json.JsonMappers
@@ -2435,6 +2436,22 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(emptyList<Any>(), writable("$family#read**"))
     assertEquals<List<Any?>>(listOf(notes), writable("$notes#write", "$family#manage**"))
     assertEquals<List<Any?>>(listOf(family, trip), writable("$family#write**"))
+  }
+
+  @Test
+  fun `tools call authorize acknowledges a bearer that reads every context of a pod that has none yet`() {
+    // `SPS-MCP-011`, `SPS-GRANT-033`: the grant reaches a context before it is registered.
+    val pod = sempodsTestFactory.newPod(createPublicContext = false)
+    val namespace = GrantReach("${sempodsUriBuilder.buildPodUri(pod.name)}/").namespace
+    fun authorize(permission: String) =
+      authorizeCall(pod, mintScopedToken(pod.name, listOf("$namespace#$permission"), webId = "https://id.test/${TestUtil.randomId()}"))
+    assertEquals(emptyList(), podFacade.getContexts(pod.name).toList())
+
+    val reader = authorize("read**")
+
+    assertEquals(200, reader.statusCode, reader.responseBody)
+    assertEquals(emptyList<Any>(), toolPayload(reader.responseBody)["writable_contexts"])
+    assertEquals(401, authorize("manage**").statusCode, "managing every context reads none")
   }
 
   @Test

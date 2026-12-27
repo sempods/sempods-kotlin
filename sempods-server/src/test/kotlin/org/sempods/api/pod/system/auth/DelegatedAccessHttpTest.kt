@@ -390,6 +390,19 @@ class DelegatedAccessHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a person who reads an area and writes it and below shares the writing together with the reading`() {
+    val owned = ownedPod(createPublicContext = false)
+    val notes = owned.context("notes")
+    val bob = webIdUriDeriver.deriveFromEmail(sempodsTestFactory.newOwner().email)
+    podGrantsFacade.addWebIdGrants(owned.pod.toHostedPod(sempodsUriBuilder), bob, listOf("$notes#read", "$notes#write**"), grantedBy = owned.webId)
+
+    val response = flow.authorize(owned.pod, flow.register(owned.pod), signIn(owned.pod.name, bob).cookie)
+
+    val choices = Regex("""data-choice="(\w+)"""").findAll(response.responseBody).map { it.groupValues[1] }.toSet()
+    assertEquals(setOf("none", "READ", "WRITE", "WRITE_BLIND_SUBTREE"), choices)
+  }
+
+  @Test
   fun `reading every context is shown apart from the rows, and an ordinary confirmation keeps it`() {
     val owned = ownedPod()
     val notes = owned.context("notes")

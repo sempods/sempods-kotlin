@@ -221,10 +221,14 @@
       byId("inherited").textContent = via && via + ". " + text("inherited");
       if (byId("publicNote")) byId("publicNote").hidden = !row.public;
       byId("dataChoice").hidden = !row.select;
-      byId("advanced").hidden = row.public || (!row.check && sub.length < 2);
+      // A single reach needs no choice, unless it goes below: the page never grants that unsaid.
+      const below = sub.value.endsWith("SUBTREE");
+      const oneReach = sub.length < 2 && !below;
+      byId("advanced").hidden = row.public || (!row.check && oneReach);
+      if (below) byId("advanced").open = true;
       manage.parentElement.hidden = !row.check;
       only.parentElement.hidden = !row.select || !manage.checked;
-      byId("subareas").hidden = sub.length < 2 || only.checked;
+      byId("subareas").hidden = oneReach || only.checked;
       byId("drop").hidden = !row.was && !row.active;
       byId("drop").textContent = text(!row.active ? "keep" : row.was ? "remove" : "removeNew");
       byId("apply").textContent = text(row.was || row.active ? "apply" : "include");

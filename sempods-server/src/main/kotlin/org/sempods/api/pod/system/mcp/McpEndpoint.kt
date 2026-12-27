@@ -863,8 +863,9 @@ class McpEndpoint @Inject internal constructor(
    *   recover without waiting for token expiry; or they are `public-read`, which reaches the public
    *   contexts every visitor reads, or `manage**`, which reads and writes nothing, or both.
    *
-   * A caller the deployment identified without an app carries no grants to ask, so what it can see
-   * decides.
+   * The grants decide, not the contexts they reach now: `read**` on the namespace of a pod without
+   * contexts reads each one created later (`SPS-GRANT-033`). A caller the deployment identified
+   * without an app carries no grants to ask, so what it can see decides.
    *
    * Used by the `authorize` tool's tools/list description (to phrase the
    * hint correctly) and its tools/call branch (to decide whether to throw
@@ -872,10 +873,8 @@ class McpEndpoint @Inject internal constructor(
    */
   private fun needsOAuthUpgrade(credentials: SempodsCredentials): Boolean {
     if (!credentials.authenticated) return true
-    val permissions = credentials.oauthScopes.mapNotNull(ScopePermission::ofGrant)
-    val reads = credentials.restrictedContexts.orEmpty().isNotEmpty() &&
-      (credentials.oauthClientId == null || permissions.any { it.reads })
-    return !reads && permissions.none { it.writes }
+    if (credentials.oauthClientId == null && credentials.restrictedContexts.orEmpty().isNotEmpty()) return false
+    return credentials.oauthScopes.mapNotNull(ScopePermission::ofGrant).none { it.reads || it.writes }
   }
 
   /**

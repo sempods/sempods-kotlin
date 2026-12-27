@@ -46,8 +46,8 @@ internal class ConsentSelection @Inject constructor(
    * person always decides their own data topology.
    *
    * Writing what the recipient cannot read ([DataChoice.readable]) is offered only where the person
-   * cannot delegate the reading with it, or the recipient holds such a choice already. Everyone else
-   * is offered "Read and edit".
+   * can delegate no more reading with it, or the recipient holds such a choice already. Someone with
+   * `read` and `write**` is offered `read` with `write**`, and not `write**` alone.
    *
    * A row a subtree grant of the recipient reaches from above names that anchor in
    * [PodConsentContext.reachedVia]. Its own choice stays the grant anchored there: the recipient
@@ -331,11 +331,12 @@ internal enum class DataChoice(val permissions: List<ScopePermission>) {
   BLIND_SUBTREE(listOf(ScopePermission.writeSubtree)),
   ;
 
-  /** This choice with everything it writes readable too: itself, unless it writes further than it reads. */
+  /** This choice with the next step of the reading it lacks: itself, unless it writes further than it reads. */
   val readable: DataChoice
     get() = when (this) {
-      WRITE_BLIND_SUBTREE, BLIND_SUBTREE -> WRITE_SUBTREE
       BLIND -> WRITE
+      BLIND_SUBTREE -> WRITE_BLIND_SUBTREE
+      WRITE_BLIND_SUBTREE -> WRITE_SUBTREE
       else -> this
     }
 

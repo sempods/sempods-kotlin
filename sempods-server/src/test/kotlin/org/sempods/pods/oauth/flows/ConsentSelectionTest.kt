@@ -42,8 +42,26 @@ internal class ConsentSelectionTest : PodBrowserFlowTest() {
     assertEquals(listOf(DataChoice.BLIND), choices(row(person = listOf("write"))))
     assertEquals(listOf(DataChoice.BLIND, DataChoice.BLIND_SUBTREE), choices(row(person = listOf("write**"))))
     assertEquals(listOf(DataChoice.READ, DataChoice.WRITE), choices(row(person = listOf("read", "write"))))
-    assertTrue(DataChoice.WRITE_BLIND_SUBTREE in choices(row(person = listOf("read", "write**"))))
+    assertEquals(
+      listOf(DataChoice.READ, DataChoice.WRITE, DataChoice.WRITE_BLIND_SUBTREE),
+      choices(row(person = listOf("read", "write**"))),
+      "what they read here goes with the writing",
+    )
     assertEquals(emptyList(), choices(row(person = listOf("manage**"))), "managing gives no data access to pass on")
+  }
+
+  @Test
+  fun `a choice that reaches below is offered beside the same choice for the context alone`() {
+    // The editor names a choice by what it gives on the context, and asks for the reach next to it.
+    val here = mapOf(ScopePermission.readSubtree to ScopePermission.read, ScopePermission.writeSubtree to ScopePermission.write)
+    for (held in DataChoice.entries) {
+      val offered = choices(row(person = held.permissions.map { it.value }))
+
+      for (choice in offered) {
+        val alone = DataChoice.of(choice.permissions.mapTo(mutableSetOf()) { here[it] ?: it })
+        assertTrue(alone in offered, "holding $held: $choice without $alone")
+      }
+    }
   }
 
   @Test
