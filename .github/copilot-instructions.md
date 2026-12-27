@@ -36,7 +36,7 @@ A change that breaks one of these is declined however well it is implemented. Er
 deterministic HTTP codes; prefer an explicit spec plus a conformance test over clever query
 rewriting.
 
-A **grant** is durable server-side policy on a context (`<context-iri>#read|write|manage`) and never
+A **grant** is durable server-side policy on a context (`<context-iri>#read|read**|write|write**|manage**`) and never
 travels in a token. A **scope** is an OAuth scope and does. Parts of the code still say "scope"
 where "grant" is meant.
 

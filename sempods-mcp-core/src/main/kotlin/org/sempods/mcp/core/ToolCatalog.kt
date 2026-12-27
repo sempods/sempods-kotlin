@@ -258,8 +258,10 @@ class ToolCatalog private constructor(val variant: ToolVariant) {
       readTool(
         "list_contexts",
         "Return the contexts (named graphs) $scopeOwner can see, with the permission level on each. " +
+          "None of `read`, `write` and `manage` implies another. " +
           "An entry with `manage` alone administers the context and reads or writes nothing; do not " +
-          "reauthorize for data because of it. Call this FIRST before write tools — a `context_iri` returned here is the only valid value " +
+          "reauthorize for data because of it. One with `write` and no `read` takes writes, and every " +
+          "read of it comes back empty. Call this FIRST before write tools — a `context_iri` returned here is the only valid value " +
           "for ANY write tool: `create_resource` / `update_resource` / `delete_resource` AND the " +
           "property-value tools `add_property_value` / `set_property_values` / `remove_property_value` / " +
           "`clear_property_values`. Results are grouped$perPod." +

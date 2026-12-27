@@ -1,14 +1,15 @@
 <th:block th:fragment="selection" xmlns:th="http://www.thymeleaf.org">
   <div id="overview">
     <div class="body">
-      <section class="term" th:if="${managesAll or held}" id="prior">
+      <section class="term" th:if="${managesAll or readsAll or held}" id="prior">
         <svg aria-hidden="true"><use href="#sliders"/></svg>
         <div>
-          <h2 th:insert="~{consent-ui :: t(${held ? 'serviceHeld' : (service ? 'serviceManages' : 'appManages')})}"></h2>
+          <h2 th:if="${managesAll or held}" th:insert="~{consent-ui :: t(${held ? 'serviceHeld' : (service ? 'serviceManages' : 'appManages')})}"></h2>
           <p th:if="${contextLifecycle and managesAll}" th:insert="~{consent-ui :: t(${service ? 'serviceLifecycle' : 'appLifecycle'})}"></p>
           <p th:if="${othersAccess and managesAll}" th:insert="~{consent-ui :: t(${service ? 'areaService' : 'areaApp'})}"></p>
           <p th:if="${held}"><span th:replace="~{consent-ui :: t('serviceLimited')}"></span></p>
-          <p><span th:replace="~{consent-ui :: t('keepsManagement')}"></span></p>
+          <h2 th:if="${readsAll}" th:insert="~{consent-ui :: t(${service ? 'serviceReads' : 'appReads'})}"></h2>
+          <p th:insert="~{consent-ui :: t(${readsAll ? 'keepsAll' : 'keepsManagement'})}"></p>
         </div>
       </section>
       <!-- These are the only successful grant controls. The editor commits to them on Apply. -->
@@ -27,7 +28,7 @@
             </select>
           </label>
           <label class="choice" th:if="${ctx.manageOffered}">
-            <input type="checkbox" name="scope" th:value="${ctx.uri + '#manage'}" th:checked="${ctx.manageGranted}"/>
+            <input type="checkbox" name="scope" th:value="${ctx.manageGrant}" th:checked="${ctx.manageGranted}"/>
             <span th:replace="~{consent-ui :: t('manageArea')}"></span>
           </label>
         </div>
@@ -45,7 +46,7 @@
       </section>
       <section id="existing" class="group" hidden><h2><span th:replace="~{consent-ui :: t('already')}"></span></h2><div class="box"></div></section>
       <section id="selected" class="group" hidden><h2><span th:replace="~{consent-ui :: t('selected')}"></span></h2><div class="box"></div></section>
-      <p class="sub" id="needsArea" role="status" th:if="${publicReadAvailable and beforePublication and !managesAll}"
+      <p class="sub" id="needsArea" role="status" th:if="${publicReadAvailable and beforePublication and !managesAll and !readsAll}"
          th:insert="~{consent-ui :: t('needsArea')}"></p>
       <button id="pick" type="button" class="link add inline" hidden>
         <svg aria-hidden="true"><use href="#add"/></svg> <span th:replace="~{consent-ui :: t(${contexts.isEmpty() and !publicReadAvailable ? 'create' : 'add'})}"></span>
@@ -57,13 +58,12 @@
         <p><span th:replace="~{consent-ui :: t('noRead')}"></span></p>
       </div>
       <th:block th:unless="${service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
-      <p class="sub pad" th:if="${managesAll or held}" id="dataRemoved" hidden>
-        <span th:replace="~{consent-ui :: t('onlyManagement')}"></span>
-      </p>
+      <p class="sub pad" th:if="${managesAll or readsAll or held}" id="dataRemoved" hidden
+         th:insert="~{consent-ui :: t(${readsAll ? 'onlyAll' : 'onlyManagement'})}"></p>
       <p class="sub bad pad" id="last" hidden th:insert="~{consent-ui :: t(${service ? 'lastService' : 'lastApp'})}"></p>
       <button type="submit" class="link quiet" th:if="${disconnectAvailable}" id="disconnectBtn"
               name="action" value="disconnect" formnovalidate
-              th:insert="~{consent-ui :: t(${managesAll ? 'disconnectAll' : 'disconnect'})}"></button>
+              th:insert="~{consent-ui :: t(${managesAll or readsAll ? 'disconnectAll' : 'disconnect'})}"></button>
     </div>
     <footer>
       <button th:replace="~{consent-ui :: cancel}"></button>
@@ -111,7 +111,7 @@
           <option value="" data-choice="none"></option>
           <option th:each="choice : ${choices}" th:attr="data-choice=${choice.name()},data-perms=${choice.suffixes}"></option>
         </select>
-        <input type="checkbox" name="new_context_scope" data-perms="manage"/>
+        <input type="checkbox" name="new_context_scope" th:attr="data-perms=${managePermission}"/>
       </div>
     </template>
   </th:block>
@@ -133,6 +133,9 @@
         <label class="choice"><input type="radio" name="access" value="READ"/> <span th:replace="~{consent-ui :: t('READ')}"></span></label>
         <label class="choice"><input type="radio" name="access" value="WRITE"/>
           <span><span th:replace="~{consent-ui :: t('WRITE')}"></span> <span class="note"><span th:replace="~{consent-ui :: t('editNote')}"></span></span></span>
+        </label>
+        <label class="choice"><input type="radio" name="access" value="BLIND"/>
+          <span><span th:replace="~{consent-ui :: t('BLIND')}"></span> <span class="note"><span th:replace="~{consent-ui :: t('blindNote')}"></span></span></span>
         </label>
       </fieldset>
       <details id="advanced" class="pad">
@@ -181,6 +184,9 @@
     <span th:replace="~{consent-ui :: t('READ_SUBTREE')}"></span>
     <span th:replace="~{consent-ui :: t('WRITE_READ_SUBTREE')}"></span>
     <span th:replace="~{consent-ui :: t('WRITE_SUBTREE')}"></span>
+    <span th:replace="~{consent-ui :: t('WRITE_BLIND_SUBTREE')}"></span>
+    <span th:replace="~{consent-ui :: t('BLIND')}"></span>
+    <span th:replace="~{consent-ui :: t('BLIND_SUBTREE')}"></span>
     <span th:replace="~{consent-ui :: t('keep')}"></span>
     <span th:replace="~{consent-ui :: t('remove')}"></span>
     <span th:replace="~{consent-ui :: t('removeNew')}"></span>

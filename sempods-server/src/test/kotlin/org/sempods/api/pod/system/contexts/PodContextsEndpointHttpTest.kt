@@ -209,7 +209,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
     // Type names belong to the control plane: a root is created by provisioning, not here.
     assertEquals(400, put("apps/example").statusCode)
-    // Below a root is the app's own business, which its `#manage` scope covers anyway.
+    // Below a root is the app's own business, which its `#manage**` scope covers anyway.
     assertEquals(201, put("apps/example/tasks").statusCode)
     // `users` is reserved for the guest case and has no producer yet.
     val reserved = put("users/alice/notes")
@@ -367,7 +367,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("${contextUri(pod.name, "apps/notes")}#manage"),
+      scopes = setOf("${contextUri(pod.name, "apps/notes")}#manage**"),
       label = "notes-app",
     )
 
@@ -404,7 +404,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("${contextUri(pod.name, "apps/notes")}#manage", survivingScope),
+      scopes = setOf("${contextUri(pod.name, "apps/notes")}#manage**", survivingScope),
       label = "notes-app",
     )
 
@@ -459,7 +459,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
     val answers = listOf(alone, withHidden).map { pod ->
       createContextViaDao(checkNotNull(pod.id), pod.name, "apps/notes")
-      val manager = mintDelegatedToken(pod.name, listOf("${contextUri(pod.name, "apps/notes")}#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+      val manager = mintDelegatedToken(pod.name, listOf("${contextUri(pod.name, "apps/notes")}#manage**"), webId = "https://id.test/${TestUtil.randomId()}")
       val deleted = http.prepareDelete(contextManageUrl(pod.name, "apps/notes"))
         .addHeader("Authorization", "Bearer $manager")
         .execute()
@@ -485,7 +485,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val appRoot = contextUri(pod.name, "apps/notes")
     // Root registered; service client creates a slash-delimited descendant under it.
     createContextViaDao(podId = podId, podName = pod.name, contextPath = "apps/notes")
-    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage"))
+    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage**"))
     val events = contextUri(pod.name, "apps/notes/events")
 
     val created = podAs(pod.name, bearer = serviceToken).contexts().create(events, SempodsContextCreate.fields().withLabel("Events"))
@@ -500,7 +500,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod()
     val podId = checkNotNull(pod.id)
     val appRoot = contextUri(pod.name, "apps/notes")
-    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage"))
+    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage**"))
 
     val response = http.preparePut(contextManageUrl(pod.name, "apps/other/tasks"))
       .addHeader("Content-Type", "application/json")
@@ -518,7 +518,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val appRoot = contextUri(pod.name, "apps/notes")
     createContextViaDao(podId = podId, podName = pod.name, contextPath = "apps/notes")
     createContextViaDao(podId = podId, podName = pod.name, contextPath = "apps/notes/events")
-    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage"))
+    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage**"))
 
     val deleted = podAs(pod.name, bearer = serviceToken).contexts().delete(contextUri(pod.name, "apps/notes/events"))
 
@@ -534,7 +534,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod()
     val podId = checkNotNull(pod.id)
     val appRoot = contextUri(pod.name, "apps/notes")
-    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage"))
+    val serviceToken = mintServiceToken(pod, setOf("$appRoot#manage**"))
 
     // Context does not exist; an out-of-sandbox caller must see 403, not 404.
     val response = http.prepareDelete(contextManageUrl(pod.name, "apps/other/tasks"))
@@ -598,14 +598,14 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `an app the owner delegated a manage root reaches that root and nothing beside it`() {
-    // A delegated app, both sides of the line: approved `apps/notely#manage` by the owner, it
+    // A delegated app, both sides of the line: approved `apps/notely#manage**` by the owner, it
     // manages below that root and nowhere else, although its token names the owner.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
     createContextViaDao(checkNotNull(pod.id), pod.name, "apps/notely")
     createContextViaDao(checkNotNull(pod.id), pod.name, "contacts")
-    val appToken = mintScopedToken(pod.name, listOf("${contextUri(pod.name, "apps/notely")}#manage"), webId = ownerWebId)
+    val appToken = mintScopedToken(pod.name, listOf("${contextUri(pod.name, "apps/notely")}#manage**"), webId = ownerWebId)
 
     fun put(path: String) = http.preparePut(contextManageUrl(pod.name, path))
       .addHeader("Content-Type", "application/json")
@@ -674,8 +674,8 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `a contexts authority lists the registry and reaches no data`() {
-    // What it may create and delete is every registered context, and nothing in them. The catalogue
-    // says `manage` alone, which SPS-CTX-034 would widen to read and write: sempods-spec#114.
+    // What it may create and delete is every registered context, and nothing in them, so the
+    // catalogue says `manage` alone (`SPS-CTX-034`).
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
@@ -795,7 +795,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val name = "contact-${TestUtil.randomId()}"
     val privateEvent = sempodsTestFactory.seedEvent(pod = pod.name, context = contacts, name = name)
     val publicEvent = sempodsTestFactory.seedEvent(pod = pod.name, context = sempodsTestFactory.publicContextUri(pod.name), name = name)
-    val writer = mintScopedToken(pod.name, listOf("$contacts#write"), webId = ownerWebId)
+    val writer = mintScopedToken(pod.name, listOf("$contacts#read", "$contacts#write"), webId = ownerWebId)
     val uploaded = uploadMedia(pod.name, contacts, writer)
     val mediaId = checkNotNull(objectMapper.readTree(uploaded.responseBody).path("id").stringValue()) { uploaded.responseBody }
     val token = mintContextsManagerToken(pod.name, ownerWebId)
@@ -870,8 +870,8 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `a delegated app's catalogue and reads end at its subtree root, though its token names the owner`() {
-    // Both sides of the line a delegated subtree root rests on: approved `apps/notely#write**` and
-    // `apps/notely#manage`, the app sees and reads that root and its descendants with every right,
+    // Both sides of the line a delegated subtree root rests on: approved the three rights on
+    // `apps/notely` and below, the app sees and reads that root and its descendants with every right,
     // and nothing beside them. The owner's own authority, beside it, manages everything and reads
     // nothing.
     val ownerUser = sempodsTestFactory.newOwner()
@@ -884,7 +884,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val drafts = contextUri(pod.name, "apps/notely/drafts")
     val draft = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(drafts), name = "draft-${TestUtil.randomId()}")
     val contact = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(contextUri(pod.name, "contacts")), name = "contact-${TestUtil.randomId()}")
-    val app = mintScopedToken(pod.name, listOf("$root#write**", "$root#manage"), webId = ownerWebId)
+    val app = mintScopedToken(pod.name, listOf("$root#read**", "$root#write**", "$root#manage**"), webId = ownerWebId)
 
     val json = listedByJson(pod.name, app)
     assertEquals(setOf(root, drafts), json.contexts.map { it.contextIri }.toSet())
@@ -1002,10 +1002,9 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a subtree grant lists every registered descendant, and manage alone lists them as manageable only`() {
-    // `<R>#write**` reaches every registered `<R>/...` with read and write; `<R>#manage` reaches the
-    // same contexts and administers them without their data (`SPS-GRANT-009`, `SPS-CTX-034`).
-    // Sibling-prefix contexts (`<R>-private`) stay out of both.
+  fun `a subtree grant lists every registered descendant with that right alone`() {
+    // `<R>#write**` and `<R>#manage**` reach every registered `<R>/...`, the first to write there, the
+    // second to administer it (`SPS-GRANT-006`, `SPS-CTX-034`). Neither reads. Sibling-prefix contexts (`<R>-private`) stay out of both.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val podId = checkNotNull(pod.id)
@@ -1034,12 +1033,12 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val writes = listed("write**")
     assertEquals(reached, writes.contexts.map { it.contextIri }.toSet(), "a sibling-prefix context stays out")
     writes.contexts.forEach { entry ->
-      assertEquals(listOf("read", "write"), entry.permissions.sorted(), entry.contextIri)
+      assertEquals(listOf("write"), entry.permissions, entry.contextIri)
       assertEquals("grant", entry.source, entry.contextIri)
     }
     assertEquals(reached, writes.writableContexts.toSet())
 
-    val manages = listed("manage")
+    val manages = listed("manage**")
     assertEquals(reached, manages.contexts.map { it.contextIri }.toSet(), "a sibling-prefix context stays out")
     manages.contexts.forEach { entry ->
       assertEquals(listOf("manage"), entry.permissions, entry.contextIri)

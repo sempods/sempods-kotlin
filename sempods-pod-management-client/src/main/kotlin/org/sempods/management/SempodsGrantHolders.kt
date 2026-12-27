@@ -61,7 +61,7 @@ class SempodsGrantPerson private constructor(
   /**
    * What the person can do on the context, as the context catalogue reports it: `read` where a grant
    * of theirs reads it, `write` where one writes it, `manage` where one administers it
-   * (`SPS-GRANT-009`), in declaration order. `manage` implies neither of the others.
+   * (`SPS-GRANT-009`), in declaration order. None implies another.
    */
   val permissions: Set<SempodsPermission> = permissionSet(permissions)
 
@@ -72,10 +72,10 @@ class SempodsGrantPerson private constructor(
   val delegations: List<SempodsGrantApp> = Collections.unmodifiableList(delegations.toList())
 
   /**
-   * Whether the person reaches the context's data, through a grant of theirs or an app acting for
-   * them. `false` for someone who only manages it, whom [SempodsContextHolderCounts.managers] counts.
+   * Whether the person reaches the context's data, to read or to write it, through a grant of theirs
+   * or an app acting for them. `false` for someone who only manages it, whom [SempodsContextHolderCounts.managers] counts.
    */
-  val reachesData: Boolean get() = SempodsPermission.READ in permissions || delegations.any { it.reachesData }
+  val reachesData: Boolean get() = reachData(permissions) || delegations.any { it.reachesData }
 
   override fun equals(other: Any?): Boolean =
     other is SempodsGrantPerson && other.webId == webId && other.permissions == permissions && other.grants == grants &&
@@ -113,8 +113,8 @@ class SempodsGrantApp private constructor(
   /** Its grants that reach the context, each with where it is anchored. */
   val grants: List<SempodsReachingGrant> = Collections.unmodifiableList(grants.toList())
 
-  /** Whether the app reaches the context's data; `false` where it only manages it. */
-  val reachesData: Boolean get() = SempodsPermission.READ in permissions
+  /** Whether the app reaches the context's data, to read or to write it; `false` where it only manages it. */
+  val reachesData: Boolean get() = reachData(permissions)
 
   override fun equals(other: Any?): Boolean =
     other is SempodsGrantApp && other.clientId == clientId && other.clientName == clientName && other.permissions == permissions &&
@@ -158,8 +158,11 @@ class SempodsGrantService private constructor(
   /** Its grants that reach the context, each with where it is anchored. */
   val grants: List<SempodsReachingGrant> = Collections.unmodifiableList(grants.toList())
 
-  /** Whether the service reaches the context's data; `false` where it only manages it, or reaches nothing. */
-  val reachesData: Boolean get() = SempodsPermission.READ in permissions
+  /**
+   * Whether the service reaches the context's data, to read or to write it; `false` where it only
+   * manages it, or reaches nothing.
+   */
+  val reachesData: Boolean get() = reachData(permissions)
 
   override fun equals(other: Any?): Boolean =
     other is SempodsGrantService && other.clientId == clientId && other.clientName == clientName && other.permissions == permissions &&
@@ -193,9 +196,9 @@ class SempodsReachingGrant private constructor(
   /** The permission the grant names. */
   val permission: SempodsGrantPermission,
   /**
-   * The ancestor whose subtree grant (`read**`, `write**`, `manage`) this is — the context namespace
-   * `{pod}/_system/contexts` for a `manage` reaching every context — and null for a grant anchored at
-   * the context itself.
+   * The ancestor whose subtree grant (`read**`, `write**`, `manage**`) this is — the context namespace
+   * `{pod}/_system/contexts` for a `read**` or `manage**` reaching every context — and null for a grant
+   * anchored at the context itself.
    */
   val inheritedFrom: String?,
 ) {
@@ -218,7 +221,7 @@ class SempodsReachingGrant private constructor(
 }
 
 /**
- * How many of each group reach one context's data, as [SempodsPodGrants.counts] reads them, and
+ * How many of each group reach one context's data, to read or to write it, as [SempodsPodGrants.counts] reads them, and
  * apart from them [managers]: how many only manage it. Inherited grants count.
  */
 class SempodsContextHolderCounts private constructor(
@@ -253,7 +256,7 @@ class SempodsContextHolderCounts private constructor(
   }
 }
 
-/** How many of each group only manage one context: `manage` reaches it, and nothing that reads it does. */
+/** How many of each group only manage one context: `manage**` reaches it, and nothing that reads or writes it does. */
 class SempodsManagerCounts private constructor(
   /** People other than the owner. */
   val people: Int,
@@ -276,6 +279,10 @@ class SempodsManagerCounts private constructor(
     internal fun of(people: Int, apps: Int, services: Int) = SempodsManagerCounts(people, apps, services)
   }
 }
+
+/** Whether [permissions] read or write; managing alone reaches no data. */
+private fun reachData(permissions: Set<SempodsPermission>): Boolean =
+  SempodsPermission.READ in permissions || SempodsPermission.WRITE in permissions
 
 /** An unmodifiable copy of [permissions] in [SempodsPermission]'s order; `EnumSet.copyOf` refuses an empty collection. */
 private fun permissionSet(permissions: Collection<SempodsPermission>): Set<SempodsPermission> =

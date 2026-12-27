@@ -35,8 +35,8 @@ import java.time.Instant
  * Read in one pass: the registry, both grant levels, the management authorities, the registrations
  * and the refresh rows, each once, however many contexts the pod has. [snapshot] answers every
  * context from that pass. Only registered contexts are answered, and the context namespace, where
- * a `manage` reaching every context is anchored; the context-deletion sweep removes grants naming
- * others.
+ * the `read**` and `manage**` reaching every context are anchored; the context-deletion sweep removes
+ * grants naming others.
  */
 class PodGrantHolders @Inject internal constructor(
   private val podContextsDao: PodContextsDao,
@@ -256,8 +256,8 @@ internal class GrantHoldersSnapshot(
 
   /**
    * Who holds grants reaching [contextUri]; `null` where no such context is registered. The context
-   * namespace is answered too: a `manage` reaching every context is anchored there and withdrawn
-   * there, and no other grant reaches it.
+   * namespace is answered too: a `read**` or `manage**` reaching every context is anchored there and
+   * withdrawn there, and no other grant reaches it.
    */
   fun on(contextUri: String): ContextHolders? {
     if (contextUri !in contexts && contextUri != reach.namespace) return null
@@ -281,7 +281,8 @@ internal class GrantHoldersSnapshot(
 
   /**
    * How many of each group reach every registered context, ascending by context: those reaching its
-   * data, and apart from them those that only manage it ([ContextHolderCounts.managers]). A service
+   * data, to read or to write it, and apart from them those that only manage it
+   * ([ContextHolderCounts.managers]). A service
    * whose tokens reach no data ([ServiceHolder.reachesData]) is in neither.
    */
   fun counts(): List<ContextHolderCounts> = contexts.filter(within).map { contextUri ->
@@ -289,15 +290,15 @@ internal class GrantHoldersSnapshot(
     val people = holders.people.map { person -> person.grants + person.delegations.flatMap { it.grants } }
     val ownerApps = holders.ownerApps.map { it.grants }
     val services = holders.services.filter { it.reachesData }.map { it.grants }
-    fun count(readsData: Boolean) = HolderCounts(
-      people = people.count { it.readsData() == readsData },
-      ownerApps = ownerApps.count { it.readsData() == readsData },
-      services = services.count { it.readsData() == readsData },
+    fun count(ofData: Boolean) = HolderCounts(
+      people = people.count { it.reachData() == ofData },
+      ownerApps = ownerApps.count { it.reachData() == ofData },
+      services = services.count { it.reachData() == ofData },
     )
-    ContextHolderCounts(contextUri = contextUri, data = count(readsData = true), managers = count(readsData = false))
+    ContextHolderCounts(contextUri = contextUri, data = count(ofData = true), managers = count(ofData = false))
   }
 
-  private fun List<ReachingGrant>.readsData(): Boolean = any { it.permission.reads }
+  private fun List<ReachingGrant>.reachData(): Boolean = any { it.permission.reachesData }
 
   private fun HeldApp.on(contextUri: String): AppHolder? =
     reaching(grants, contextUri).takeIf { it.isNotEmpty() }?.let { AppHolder(clientId, name, it, lastUsedAt) }
@@ -387,7 +388,7 @@ internal data class ServiceHolder(
   val reachesData: Boolean,
 )
 
-/** How many of each group reach one context's [data], and [managers]: how many only manage it. */
+/** How many of each group read or write one context's [data], and [managers]: how many only manage it. */
 internal data class ContextHolderCounts(
   val contextUri: String,
   val data: HolderCounts,

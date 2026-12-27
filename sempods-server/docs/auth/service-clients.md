@@ -39,16 +39,16 @@ and activates a provisional registration. An empty selection clears those grants
 registration active. Cancelling leaves the registration and its grants unchanged.
 
 For [management of all areas](oauth.md#managing-all-areas), open the service consent URL with
-`authority=manage-areas`. This adds the namespace grant on its own and keeps the service's other
-grants. An ordinary selection leaves the namespace grant in place. Both changes apply to tokens
+`authority=manage-areas`. This adds `manage**` on the context namespace on its own and keeps the
+service's other grants. An ordinary selection leaves what the service holds there in place. Both changes apply to tokens
 already issued. The separate [pod management authority](#managing-a-pod-as-a-service) can also
 manage other people's grants and changes what the service's tokens can do.
 
 For a worker that creates its own child
 contexts, she can create `apps/notes-sync` and grant it
-`https://pods.example/alice/_system/contexts/apps/notes-sync#write**`, which reads and writes that
-subtree, and `#manage` on the same context, which creates and deletes contexts in it and reads
-nothing.
+`https://pods.example/alice/_system/contexts/apps/notes-sync#read**` and `#write**`, which read and
+write that subtree, and `#manage**`, which creates and deletes contexts in it. None of the three
+implies another.
 
 The consent URL proposes no contexts. A service name is self-declared: Alice should compare the
 client ID on the consent screen with the one her program shows.
@@ -231,7 +231,7 @@ revokes an app entirely. The routes take one of two bearers:
 
 | Bearer | What it manages |
 |---|---|
-| An application holding `manage`: the owner delegates `{pod}/_system/contexts#manage` in the [consent dialog](oauth.md#authorize-flow-overview) as the whole pod, or someone delegates `manage` on a subtree. A service whose own grants include `manage` takes the same row | The grants anchored at or below that anchor. An application also sets a person's there; a service sets none |
+| An application holding `manage**`: the owner delegates `{pod}/_system/contexts#manage**` in the [consent dialog](oauth.md#managing-all-areas) as the whole pod, or someone delegates `manage**` on a subtree. A service whose own grants include `manage**` takes the same row | The grants anchored at or below that anchor. An application also sets a person's there; a service sets none |
 | A service holding the [management authority](#managing-a-pod-as-a-service), whose token carries `grants:manage`. An authorization request naming that scope is refused `invalid_scope` | Every grant. It also sets a person's |
 
 The routes are experimental and specific to this implementation:
@@ -253,25 +253,26 @@ Context IRIs, WebIDs and client identifiers are path segments in base64url witho
 | `DELETE /_system/auth/grants/apps/{clientId}` | Revoke the owner's app on every context, with its refresh tokens |
 | `DELETE /_system/auth/grants/people/{webId}/apps/{clientId}` | Revoke the person's app on every context, with its refresh tokens; keep their own grants and other apps |
 
-`{context}` may also be the context namespace `{pod}/_system/contexts`, where a `manage` reaching
-every context is anchored. It answers like a context: its holders are those managing every
-context, a withdrawal there ends that `manage` and keeps the holder's other grants, and a set there
-gives a person `manage` alone. The counts leave it out.
+`{context}` may also be the context namespace `{pod}/_system/contexts`, where a `read**` or
+`manage**` reaching every context is anchored (`SPS-GRANT-005`). It answers like a context: its
+holders are those reading or managing every context, a withdrawal there ends those grants and keeps
+the holder's others, and a set there gives a person `read**`, `manage**` or both. The counts leave
+it out.
 
-A `manage` holder lists, counts and withdraws only the grants anchored within its `manage`. Bob's
-console holds `family/kids#manage`. It lists Dan's `family/kids#read` and not Carol's
+A `manage**` holder lists, counts and withdraws only the grants anchored within its reach. Bob's
+console holds `family/kids#manage**`. It lists Dan's `family/kids#read` and not Carol's
 `family#write**`, which reaches `family/kids` from above. On `family`, on the context
 namespace and on every other context it is answered `403`, whether that context exists or not.
-Only `manage` on the namespace reaches the grants anchored there. The owner's console withdraws its
+Only `manage**` on the namespace reaches the grants anchored there. The owner's console withdraws its
 own delegation with `DELETE …/grants/{namespace}/apps/{its clientId}`, and Bob's console its own
 with `DELETE …/grants/{family/kids}/people/{Bob}/apps/{its clientId}`.
 
-The delegation holds while the person behind it holds that `manage`. Once Alice no longer owns the
+The delegation holds while the person behind it holds that `manage**`. Once Alice no longer owns the
 pod, her console is answered `403`, and the [context catalogue](oauth.md#managing-contexts) shows it
-no `manage`. The stored delegation is not narrowed, though: if Alice is given `manage` later, her
+no `manage`. The stored delegation is not narrowed, though: if Alice is given `manage**` later, her
 console reaches it again without a new consent, which `SPS-GRANT-019` rules out
 ([#527](https://github.com/sempods/sempods-kotlin/issues/527)). Once Bob's
-`family/kids#manage` is withdrawn, his console is answered `403`.
+`family/kids#manage**` is withdrawn, his console is answered `403`.
 
 The answer for one context groups its holders by person. An app acting for a person is listed under
 them, because withdrawing the person withdraws it too. The owner holds no grants of their own, so
@@ -303,17 +304,18 @@ Only explicit grants are listed. A public context is readable by anyone, and wit
 leaves that as it is.
 
 `grants` are the grants reaching the context, each with one of the five permissions `read`,
-`read**`, `write`, `write**` and `manage`. `permissions` is what the holder can do with them, as the
-[context catalogue](oauth.md#managing-contexts) reports it: `write` implies `read`, and `manage`
-implies neither. A grant with `inherited_from` is a subtree grant on that ancestor — the context
-namespace `{pod}/_system/contexts` for a `manage` reaching every context. Here Bob's `notes#write**`
+`read**`, `write`, `write**` and `manage**`. `permissions` is what the holder can do with them, as the
+[context catalogue](oauth.md#managing-contexts) reports it: `read`, `write` and `manage`, none of
+which implies another. A grant with `inherited_from` is a subtree grant on that ancestor — the context
+namespace `{pod}/_system/contexts` for one reaching every context. Here Bob's `notes#write**`
 reaches `notes/work`; withdrawing Bob on `notes/work` removes his `read` there and leaves
 `notes#write**` standing. Where only an inherited grant reaches the context, the pod answers `409`
 with `inherited_from`: withdraw it on the ancestor, which ends it on every context it covers.
 
-A holder whose `permissions` are `["manage"]` administers the context and reaches none of its data.
-The counts leave such holders out and count them in `managers`, so a console can show who reads a
-context apart from who only manages it. A service holding the management authority is listed with
+A holder whose `permissions` are `["write"]` changes the context's data and reads none of it. It
+counts as reaching the data, so a console that says who reads a context looks for `read`. A holder
+whose `permissions` are `["manage"]` administers the context and reaches none of its data: the counts
+leave it out and count it in `managers`. A service holding the management authority is listed with
 its grants and empty `permissions`, and counted nowhere:
 
 <!-- doc-example: illustrative; answer shape checked against PodGrantManagementRoutes and PodGrantsEndpointHttpTest -->
@@ -353,17 +355,17 @@ them, and the consent they gave, as the consent page's "Disconnect app" does. Th
 reaches none of those grants, its refresh token is answered `invalid_grant`, a consent page rendered
 before cannot hand the access back, and the app asks for consent again to come back. An access token
 carrying `public-read` still reads the public contexts until it expires, as a request without a token
-does. Revoking Bob's app leaves Carol's delegation to it. A bearer revokes an app when its `manage`
+does. Revoking Bob's app leaves Carol's delegation to it. A bearer revokes an app when its `manage**`
 reaches every grant the app holds. Refresh tokens and a feature scope such as `public-read` belong to
 no context and end with those grants. An authority to manage the pod reaches every context, so an
-app holding one takes `manage` on every context, and so does an app holding nothing anchored at a
+app holding one takes `manage**` on every context, and so does an app holding nothing anchored at a
 context, such as one with refresh tokens alone. An authority counts from its approval: revoking the
 app before it exchanges the code ends the authority, and the exchange is refused. The owner may have
 approved such an authority under any WebID linked to theirs: what the app holds under that WebID is
-the owner's too, and the reach is checked against it. Bob's console, holding `family/kids#manage`, revokes Dan's app that holds
+the owner's too, and the reach is checked against it. Bob's console, holding `family/kids#manage**`, revokes Dan's app that holds
 `family/kids#read` alone, its refresh tokens included. It is answered `403` for an app that also
 holds `notes#read` or an authority to manage the pod, and withdraws that app's grants on
-`family/kids` instead; only `manage` on every context ends the authority.
+`family/kids` instead; only `manage**` on every context ends the authority.
 
 Setting a person's grants replaces their direct grants on that one context, with any of the five
 permissions. Alice's console gives Bob read and write on `notes`:
@@ -373,24 +375,25 @@ permissions. Alice's console gives Bob read and write on `notes`:
 PUT /alice/_system/auth/grants/aHR0cHM6Ly9wb2RzLmV4YW1wbGUvYWxpY2UvX3N5c3RlbS9jb250ZXh0cy9ub3Rlcw/people/aHR0cHM6Ly9pZC5leGFtcGxlL2JvYg
 Content-Type: application/json
 
-{"permissions": ["write"]}
+{"permissions": ["read", "write"]}
 ```
 
-The answer is Bob's entry as the listing shows it. A later `{"permissions": ["read"]}` also takes
+The answer is Bob's entry as the listing shows it. `["write"]` alone lets Bob add, replace and delete
+notes without reading any (`SPS-GRANT-009`). A later `{"permissions": ["read"]}` also takes
 `write` from the apps acting for Bob there; a wider set gives those apps nothing until Bob delegates
 it in his own consent. A subtree grant from an ancestor stays as it is. The person is named by an
 absolute `http` or `https` WebID, and not the owner's. No version is checked: two consoles setting
 Bob's grants on `notes` at the same moment can leave him both sets, and the next set replaces them.
 Apps and services are not granted here.
 
-An application sets within its `manage`, as the [consent for `manage`](oauth.md#authorize-flow-overview)
-tells the person. Bob's console holds `family/kids#manage`, and gives Dan `read**` on `family/kids`
+An application sets within its `manage**`, as the [consent for it](oauth.md#authorize-flow-overview)
+tells the person. Bob's console holds `family/kids#manage**`, and gives Dan `read**` on `family/kids`
 and Carol `write` on `family/kids/school`; on `family`, on `notes` and on the context namespace it
 is answered `403`. The answer leaves out what is anchored above its reach, such as Carol's
-`family#write**`. Bob's console can give Bob himself `manage` and `write**` on `family/kids`; the
-console keeps only its `manage`. A set without `manage` ends Bob's `manage` there, and the console's
-with it. A service whose own grants include `manage` is answered `403` here. Provisioning
-and the owner's grants give it that `manage` with no text saying it may give others access, so the
+`family#write**`. Bob's console can give Bob himself `manage**` and `write**` on `family/kids`; the
+console keeps only its `manage**`. A set without `manage**` ends Bob's there, and the console's
+with it. A service whose own grants include `manage**` is answered `403` here. Provisioning
+and the owner's grants give it that `manage**` with no text saying it may give others access, so the
 pod counts its set as a change that needs the owner's approval, and a service has no person who
 could give one.
 
@@ -402,9 +405,9 @@ same consent URL then offers "Allow again".
 |---|---|
 | `200` | Set; the person's entry |
 | `204` | Withdrawn or revoked |
-| `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission, or on the context namespace another permission than `manage` alone |
-| `403` | A bearer whose `manage` does not reach the context, or no longer stands; a revocation where one of the app's grants, or its authority to manage the pod, lies outside that `manage`; a set by a service holding `manage`; the authority after a change of owner, or a set under an authority approved before it could share |
-| `404` | No such context, or the holder reaches nothing there that the bearer's `manage` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names. A revocation of an app holding nothing within that reach, or of an app of the owner's under `people` |
+| `400` | A segment that is not base64url, `If-Match` other than one strong `ETag`, or a set naming the owner, a WebID that is no `http(s)` IRI, no permission or an unknown one such as `manage`, or on the context namespace another than `read**` and `manage**` |
+| `403` | A bearer whose `manage**` does not reach the context, or no longer stands; a revocation where one of the app's grants, or its authority to manage the pod, lies outside that `manage**`; a set by a service holding `manage**`; the authority after a change of owner, or a set under an authority approved before it could share |
+| `404` | No such context, or the holder reaches nothing there that the bearer's `manage**` reaches. A service holding nothing within that reach is `404` whatever `If-Match` names. A revocation of an app holding nothing within that reach, or of an app of the owner's under `people` |
 | `409` | Only an inherited grant reaches the context; `inherited_from` names the ancestors |
 | `412` | The service's grants changed since that `grants_version` |
 | `428` | Withdrawing a service without `If-Match` |
@@ -449,7 +452,7 @@ service currently holds.
 | `428` | `PUT …/grants` without `If-Match` |
 | `400` | `If-Match` other than one strong `ETag` from a read, such as `*`, a list or a weak tag |
 | `400` | A body other than a JSON array of strings |
-| `400` | A scope a service cannot hold: `public-read` or another feature scope, an OIDC scope, a context above the context namespace or a permission other than `manage` on it (`SPS-AUTH-014`), or a context not registered on the pod |
+| `400` | A scope a service cannot hold: `public-read` or another feature scope, an OIDC scope, an IRI above the context namespace, a permission other than `read**` and `manage**` on it (`SPS-GRANT-005`), or a context not registered on the pod |
 | `412` | The grants changed since that `ETag`; read and review them before retrying |
 | `403` | Rotating or removing an operator-provisioned registration |
 | `404` | No such registration |

@@ -45,16 +45,16 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `a stored client reads back field for field, and clientIds are pod-scoped`() {
-    val created = create("notes-app", setOf("$eventsRoot#manage"), label = "notes-app")
+    val created = create("notes-app", setOf("$eventsRoot#manage**"), label = "notes-app")
     create("reader-app", setOf("$notesRoot#read"))
-    create("notes-app", setOf("$eventsRoot#manage"), podId = otherPodId)
+    create("notes-app", setOf("$eventsRoot#manage**"), podId = otherPodId)
 
     val read = assertNotNull(serviceClientDao.findByClientId(probePodId, "notes-app"))
     assertEquals(created.id, read.id, "create must return the id it stored under — the CAS delete filters on it")
     assertEquals(probePodId, read.podId)
     assertEquals("notes-app", read.clientId)
     assertEquals(SECRET_HASH, read.secretHash, "the bcrypt hash every token exchange is checked against")
-    assertEquals(setOf("$eventsRoot#manage"), read.scopes)
+    assertEquals(setOf("$eventsRoot#manage**"), read.scopes)
     assertEquals("notes-app", read.label)
     assertEquals(CREATED_AT, read.createdAt)
     assertNull(read.lastUsedAt, "a client that never authenticated carries no lastUsedAt")
@@ -72,7 +72,7 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
     // Two rotations that read the same secret: the first write lands, and the second — still
     // holding the hash the first replaced — writes nothing, so it cannot answer a secret that the
     // store no longer holds.
-    create("notes-app", setOf("$eventsRoot#manage"))
+    create("notes-app", setOf("$eventsRoot#manage**"))
 
     assertTrue(serviceClientDao.replaceSecretHash(probePodId, "notes-app", SECRET_HASH, "first"))
     assertFalse(serviceClientDao.replaceSecretHash(probePodId, "notes-app", SECRET_HASH, "second"))
@@ -93,7 +93,7 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `touchLastUsed bumps the row it finds and reports the one it does not`() {
-    create("notes-app", setOf("$eventsRoot#manage"))
+    create("notes-app", setOf("$eventsRoot#manage**"))
 
     assertTrue(serviceClientDao.touchLastUsed(probePodId, "notes-app", CREATED_AT.plusSeconds(60)))
     assertEquals(
@@ -129,10 +129,10 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `the context cascade strips scopes and leaves the registrations it empties`() {
-    create("only-events", setOf("$eventsRoot#manage"))
-    create("also-notes", setOf("$eventsRoot#read", "$notesRoot#manage"))
-    create("untouched", setOf("$notesRoot#manage"))
-    create("other-pod", setOf("$eventsRoot#manage"), podId = otherPodId)
+    create("only-events", setOf("$eventsRoot#manage**"))
+    create("also-notes", setOf("$eventsRoot#read", "$notesRoot#manage**"))
+    create("untouched", setOf("$notesRoot#manage**"))
+    create("other-pod", setOf("$eventsRoot#manage**"), podId = otherPodId)
 
     assertEquals(2L, serviceClientDao.revokeByContextScope(probePodId, eventsRoot), "two lost a scope")
 
@@ -144,12 +144,12 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
       ).scopes,
     )
     assertEquals(
-      setOf("$notesRoot#manage"),
+      setOf("$notesRoot#manage**"),
       assertNotNull(serviceClientDao.findByClientId(probePodId, "also-notes")).scopes,
       "a client keeping scopes elsewhere survives, minus the anchored ones",
     )
     assertEquals(
-      setOf("$notesRoot#manage"),
+      setOf("$notesRoot#manage**"),
       assertNotNull(serviceClientDao.findByClientId(probePodId, "untouched")).scopes,
     )
     assertNotNull(
@@ -172,11 +172,11 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `delete is conditional on the id the caller observed`() {
-    val first = create("notes-app", setOf("$eventsRoot#manage"))
+    val first = create("notes-app", setOf("$eventsRoot#manage**"))
     // The interleaving the compare-and-swap exists for: another caller replaced the row, so the
     // id the first caller observed is no longer the one on disk and its delete must remove nothing.
     serviceClientDao.delete(probePodId, "notes-app")
-    val second = create("notes-app", setOf("$eventsRoot#manage"))
+    val second = create("notes-app", setOf("$eventsRoot#manage**"))
 
     assertFalse(serviceClientDao.delete(probePodId, "notes-app", expectedId = first.id))
     assertNotNull(serviceClientDao.findByClientId(probePodId, "notes-app"))
@@ -186,9 +186,9 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `deleteByPod removes exactly the pod's rows`() {
-    create("notes-app", setOf("$eventsRoot#manage"))
+    create("notes-app", setOf("$eventsRoot#manage**"))
     create("reader-app", setOf("$notesRoot#read"))
-    create("notes-app", setOf("$eventsRoot#manage"), podId = otherPodId)
+    create("notes-app", setOf("$eventsRoot#manage**"), podId = otherPodId)
 
     // The pod-deletion cascade in `SempodsFacade`.
     assertEquals(2L, serviceClientDao.deleteByPod(probePodId), "deleteMany, not deleteOne")
@@ -202,15 +202,15 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `every write to the grants moves the version by one, and nothing else moves it`() {
-    val id = checkNotNull(create("notes-app", setOf("$eventsRoot#manage")).id)
+    val id = checkNotNull(create("notes-app", setOf("$eventsRoot#manage**")).id)
     create("elsewhere", setOf("$notesRoot#read"))
-    create("notes-app", setOf("$eventsRoot#manage"), podId = otherPodId)
+    create("notes-app", setOf("$eventsRoot#manage**"), podId = otherPodId)
     fun version() = assertNotNull(serviceClientDao.findByClientId(probePodId, "notes-app")).grantsVersion
 
     assertEquals(0L, version(), "a new row has never had its grants written")
     assertFalse(rawRow(probePodId, "notes-app").containsKey(PodServiceClientDboFields.grantsVersion), "absent spells 0")
 
-    assertTrue(serviceClientDao.replaceScopes(probePodId, "notes-app", id, 0L, setOf("$notesRoot#read", "$eventsRoot#manage"), changedBy = OWNER))
+    assertTrue(serviceClientDao.replaceScopes(probePodId, "notes-app", id, 0L, setOf("$notesRoot#read", "$eventsRoot#manage**"), changedBy = OWNER))
     assertEquals(1L, version(), "a replace")
     serviceClientDao.dropScopes(probePodId, "notes-app", id, setOf("$notesRoot#read"))
     assertEquals(2L, version(), "the server's drop after a write")
@@ -237,7 +237,7 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
         .append(PodServiceClientDboFields.podId, probePodId)
         .append(PodServiceClientDboFields.clientId, "legacy")
         .append(PodServiceClientDboFields.secretHash, SECRET_HASH)
-        .append(PodServiceClientDboFields.scopes, listOf("$eventsRoot#manage"))
+        .append(PodServiceClientDboFields.scopes, listOf("$eventsRoot#manage**"))
         .append(PodServiceClientDboFields.createdAt, java.util.Date.from(CREATED_AT)),
     )
     assertEquals(0L, assertNotNull(serviceClientDao.findByClientId(probePodId, "legacy")).grantsVersion)
@@ -259,22 +259,22 @@ class PodServiceClientDaoTest : SempodsIntegrationTest() {
 
   @Test
   fun `a replace and a bound drop leave a registration re-created under the same clientId alone`() {
-    val first = checkNotNull(create("notes-app", setOf("$eventsRoot#manage")).id)
+    val first = checkNotNull(create("notes-app", setOf("$eventsRoot#manage**")).id)
     serviceClientDao.delete(probePodId, "notes-app")
-    create("notes-app", setOf("$eventsRoot#manage"))
+    create("notes-app", setOf("$eventsRoot#manage**"))
 
     assertFalse(serviceClientDao.replaceScopes(probePodId, "notes-app", first, 0L, emptySet(), changedBy = OWNER))
     assertFalse(serviceClientDao.exists(probePodId, "notes-app", first))
-    assertFalse(serviceClientDao.dropScopes(probePodId, "notes-app", first, setOf("$eventsRoot#manage")))
+    assertFalse(serviceClientDao.dropScopes(probePodId, "notes-app", first, setOf("$eventsRoot#manage**")))
 
     val current = assertNotNull(serviceClientDao.findByClientId(probePodId, "notes-app"))
-    assertEquals(setOf("$eventsRoot#manage"), current.scopes)
+    assertEquals(setOf("$eventsRoot#manage**"), current.scopes)
     assertEquals(0L, current.grantsVersion)
   }
 
   @Test
   fun `a new row keeps the declared order, and a replace appends the fields it adds`() {
-    val id = checkNotNull(create("notes-app", setOf("$eventsRoot#manage"), label = "notes").id)
+    val id = checkNotNull(create("notes-app", setOf("$eventsRoot#manage**"), label = "notes").id)
     val inserted = listOf("_id", "podId", "clientId", "secretHash", "scopes", "label", "createdAt")
     assertEquals(inserted, rawRow(probePodId, "notes-app").keys.toList())
 

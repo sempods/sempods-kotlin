@@ -86,13 +86,13 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
       """{"context_iri":"$work",""" +
         """"people":[{"web_id":"https://id.example/bob","permissions":["read","write","manage"],""" +
         """"grants":[{"permission":"read","inherited_from":null},{"permission":"write**","inherited_from":"$notes"},""" +
-        """{"permission":"manage","inherited_from":"https://pods.example/alice/_system/contexts"}],""" +
+        """{"permission":"manage**","inherited_from":"https://pods.example/alice/_system/contexts"}],""" +
         """"delegations":[{"client_id":"dyn:notes","client_name":"Notes","permissions":["read"],""" +
         """"grants":[{"permission":"read","inherited_from":null}],"last_used_at":"2026-11-26T09:14:00Z"}]}],""" +
-        """"apps":[{"client_id":"did:web:app.example","permissions":["read","write"],"grants":[{"permission":"write","inherited_from":null}]}],""" +
+        """"apps":[{"client_id":"did:web:app.example","permissions":["write"],"grants":[{"permission":"write","inherited_from":null}]}],""" +
         """"services":[{"client_id":"svc:1","client_name":"Notes Sync","permissions":["read"],""" +
         """"grants":[{"permission":"read","inherited_from":null}],"last_used_at":"2026-11-25T08:00:00Z","grants_version":3},""" +
-        """{"client_id":"svc:2","permissions":["manage"],"grants":[{"permission":"manage","inherited_from":"$notes"}],""" +
+        """{"client_id":"svc:2","permissions":["manage"],"grants":[{"permission":"manage**","inherited_from":"$notes"}],""" +
         """"grants_version":1}]}""",
     )
 
@@ -104,7 +104,7 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
     assertTrue(bob.grants[0].isDirect)
     assertEquals(SempodsGrantPermission.WRITE_SUBTREE, bob.grants[1].permission)
     assertEquals(notes, bob.grants[1].inheritedFrom)
-    assertEquals(SempodsGrantPermission.MANAGE, bob.grants[2].permission)
+    assertEquals(SempodsGrantPermission.MANAGE_SUBTREE, bob.grants[2].permission)
     assertTrue(bob.reachesData)
     val notesApp = bob.delegations.single()
     assertEquals("Notes", notesApp.clientName)
@@ -112,6 +112,8 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
     val ownerApp = holders.apps.single()
     assertNull(ownerApp.clientName)
     assertNull(ownerApp.lastUsedAt, "an absent member is no recorded use")
+    assertEquals(setOf(SempodsPermission.WRITE), ownerApp.permissions)
+    assertTrue(ownerApp.reachesData, "writing without reading reaches the data too")
     assertEquals(3L, holders.services[0].grantsVersion)
     assertTrue(holders.services[0].reachesData)
     assertFalse(holders.services[1].reachesData, "a service that only manages the context")
@@ -191,13 +193,13 @@ class SempodsPodGrantsHttpTest : MockPodTest() {
         """{"permission":"write","inherited_from":null}],"delegations":[]}""",
     )
 
-    val person = checkNotNull(grants.setPerson(notes, bob, setOf(SempodsGrantPermission.MANAGE, SempodsGrantPermission.READ_SUBTREE)).body)
+    val person = checkNotNull(grants.setPerson(notes, bob, setOf(SempodsGrantPermission.MANAGE_SUBTREE, SempodsGrantPermission.READ_SUBTREE)).body)
 
     assertEquals(bob, person.webId)
     assertEquals(setOf(SempodsPermission.READ, SempodsPermission.WRITE), person.permissions)
     val sent = server.retrieveRecordedRequests(request()).single()
     assertEquals("PUT", sent.method.value)
-    assertEquals("""{"permissions":["read**","manage"]}""", sent.bodyAsString.filterNot(Char::isWhitespace), "MockServer re-indents a JSON body")
+    assertEquals("""{"permissions":["read**","manage**"]}""", sent.bodyAsString.filterNot(Char::isWhitespace), "MockServer re-indents a JSON body")
     assertThrows<IllegalArgumentException> { grants.setPerson(notes, bob, emptySet()) }
   }
 

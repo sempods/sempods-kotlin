@@ -164,18 +164,18 @@ class GrantStorePodAuthorizerTest {
     // `oauthRawScopes` is what a surface reports as "what the client was granted", so it must not
     // grow as the pod owner registers descendants; `oauthScopes` is what authorization keys off.
     every { resolver.resolve(podId, any(), podBaseUrl) } returns ResolvedContextAccess(
-      rawContextScopes = setOf("${ctx("tasks")}#manage"),
-      effectiveScopes = setOf("${ctx("tasks")}#manage", "${ctx("tasks/today")}#read"),
+      rawContextScopes = setOf("${ctx("tasks")}#manage**"),
+      effectiveScopes = setOf("${ctx("tasks")}#manage**", "${ctx("tasks/today")}#read"),
       contexts = setOf(URI(ctx("tasks")), URI(ctx("tasks/today"))),
     )
 
     val credentials = authorizer.authorize(pod, userToken("public-read"))
 
     assertEquals(
-      setOf("${ctx("tasks")}#manage", "${ctx("tasks/today")}#read", "public-read"),
+      setOf("${ctx("tasks")}#manage**", "${ctx("tasks/today")}#read", "public-read"),
       credentials.oauthScopes,
     )
-    assertEquals(setOf("${ctx("tasks")}#manage", "public-read"), credentials.oauthRawScopes)
+    assertEquals(setOf("${ctx("tasks")}#manage**", "public-read"), credentials.oauthRawScopes)
   }
 
   // --- a pod that went away mid-request ----------------------------------------------------------

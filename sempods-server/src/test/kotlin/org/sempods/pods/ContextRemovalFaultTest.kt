@@ -343,7 +343,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
       .addHeader("Authorization", "Bearer $manager").addHeader("Content-Type", "application/json")
       .setBody("""{"label":"Replacement"}""").execute()
     assertEquals(201, created.statusCode, created.responseBody)
-    val writer = mintScopedToken(s.pod.name, listOf("${s.context}#write"))
+    val writer = mintScopedToken(s.pod.name, listOf("${s.context}#read", "${s.context}#write"))
     val resourceUrl = "${s.resource}?context=" + URLEncoder.encode(contextUrl, Charsets.UTF_8)
     val added = http.preparePut(resourceUrl)
       .addHeader("Authorization", "Bearer $writer").addHeader("Content-Type", "application/ld+json")
@@ -405,7 +405,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   @ValueSource(strings = ["remove", "add"])
   fun `a PATCH already admitted when the context is marked must not change its data`(operation: String) {
     val s = Seeded()
-    val writer = mintScopedToken(s.pod.name, listOf("${s.context}#write"))
+    val writer = mintScopedToken(s.pod.name, listOf("${s.context}#read", "${s.context}#write"))
     val resourceUrl = "${s.resource}?context=" + URLEncoder.encode(s.context.toString(), Charsets.UTF_8)
     val first = AtomicBoolean(true)
     val body = if (operation == "remove") """{"${RDFS.LABEL}":null}""" else """{"${RDFS.LABEL}":[{"@value":"new"}]}"""

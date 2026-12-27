@@ -22,7 +22,7 @@ import java.time.Instant
  * Store for **app-delegated** grants ([PodGrantDbo], `grants`) — what an app may do on
  * behalf of a person, keyed `(podId, appId, webId, scope)`.
  *
- * Naming: the `scope` column holds *grant strings* (`<context-iri>#read|write|manage`), which are
+ * Naming: the `scope` column holds *grant strings* (`<context-iri>#<permission>`), which are
  * not OAuth scopes — they never travel in an access token and are resolved server-side per request
  * (`SPS-GRANT-001`, `SPS-GRANT-002` and `SPS-GRANT-003` (sempods-spec)). The
  * one genuine OAuth scope that also lives here is the feature scope `public-read`, persisted so
@@ -229,7 +229,7 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
   }
 
   /**
-   * Replaces the grants for `(podId, appId, webId)` with [grants], leaving [preserve] untouched.
+   * Replaces the grants for `(podId, appId, webId)` with [grants], leaving those in [preserve] untouched.
    * The data dialog revokes individual grants omitted from the selection while preserving
    * the separately approved namespace grant.
    *
@@ -244,11 +244,11 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
     grants: Collection<String>,
     subjectUris: Collection<String>? = null,
     grantedBy: String?,
-    preserve: String? = null,
+    preserve: Collection<String> = emptySet(),
   ) {
     val subject = appFilter(podId, appId, listOf(webId))
     grantRows.deleteMany(
-      if (preserve == null) subject else Filters.and(subject, Filters.ne(PodGrantDboFields.scope, preserve)),
+      if (preserve.isEmpty()) subject else Filters.and(subject, Filters.nin(PodGrantDboFields.scope, preserve)),
     )
     addGrants(podId, appId, webId, grants, subjectUris, grantedBy)
   }
@@ -286,7 +286,7 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
      * `org.sempods.pods.grants.ScopePermission`, kept as plain strings here so the persistence
      * layer does not reach up into the grants service package.
      */
-    val CONTEXT_PERMISSIONS = listOf("read", "read**", "write", "write**", "manage")
+    val CONTEXT_PERMISSIONS = listOf("read", "read**", "write", "write**", "manage**")
 
     /** Every grant string anchored at [contextUri], one per permission. */
     fun anchoredScopes(contextUri: String): List<String> =

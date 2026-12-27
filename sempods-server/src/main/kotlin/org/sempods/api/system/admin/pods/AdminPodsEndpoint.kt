@@ -487,9 +487,9 @@ class AdminPodsEndpoint @Inject internal constructor(
 
   /**
    * Registers `clientId` as a service client on `pod`, sandboxed to its own app root: it reads and
-   * writes there and below it, and creates and deletes contexts below it
-   * (`<pod>/_system/contexts/apps/{clientId}#write**` and `#manage`). What each call writes and answers, and the
-   * idempotency through `expectedRegistrationId` and `expectedSecretId`, is
+   * writes there and below it, and creates and deletes contexts below it (`#read**`, `#write**` and
+   * `#manage**` on `<pod>/_system/contexts/apps/{clientId}`). What each call writes and answers, and
+   * the idempotency through `expectedRegistrationId` and `expectedSecretId`, is
    * `sempods-server/docs/host-provisioning.md` §"Provisioning over the admin surface".
    *
    * **Concurrency.** A `409` is not retried here, because only the caller knows whether it now
@@ -532,8 +532,9 @@ class AdminPodsEndpoint @Inject internal constructor(
       pod = pod,
       request = PodServiceClientRequest(
         clientId = clientId,
-        // `manage` reaches no data (`SPS-GRANT-009`): the service needs `write**` to use its area.
-        scopes = setOf("$rootContextUri#${ScopePermission.writeSubtree.value}", "$rootContextUri#${ScopePermission.manage.value}"),
+        // The service uses and administers its area, and no right implies another (`SPS-GRANT-009`).
+        scopes = setOf(ScopePermission.readSubtree, ScopePermission.writeSubtree, ScopePermission.manageSubtree)
+          .mapTo(linkedSetOf()) { "$rootContextUri#${it.value}" },
         label = clientId,
         expectedRegistrationId = request.expectedRegistrationId,
         expectedSecretId = request.expectedSecretId,
@@ -802,7 +803,7 @@ data class ProvisionServiceClientResponse(
    * one names it without looking, so it may since have been deleted or made public by the owner.
    * Separate from [scopes], which states what the client holds now. It is the one context
    * host-level authority creates, because it cannot create contexts any other way
-   * (the lifecycle route authorizes on the owner's `contexts:manage` authority or a `manage` grant
+   * (the lifecycle route authorizes on the owner's `contexts:manage` authority or a `manage**` grant
    * reaching the context, and an admin bearer is neither — see `PodContextLifecycleRoutes.authorize`).
    *
    * Returned on **both** results, because the caller needs it either way. Sent rather than left to

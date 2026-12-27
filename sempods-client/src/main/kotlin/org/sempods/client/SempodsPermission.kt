@@ -5,9 +5,9 @@ package org.sempods.client
  * catalogue reports it (sempods-spec `spec/core/contexts.md`, `SPS-CTX-034`). [value] is the
  * catalogue's spelling.
  *
- * The three are independent: `write` implies `read`, and `manage` implies neither — it administers
- * grants and contexts and reaches no data (`SPS-GRANT-009`). The permission a grant names, `read**`
- * and `write**` among them, is the pod-management client's `SempodsGrantPermission`.
+ * The three are independent (`SPS-GRANT-009`): a caller may write a context it cannot read, and
+ * `manage` administers grants and contexts and reaches no data. The permission a grant names, such as
+ * `read**` or `manage**`, is the pod-management client's `SempodsGrantPermission`.
  */
 enum class SempodsPermission(val value: String) {
   READ("read"),

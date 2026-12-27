@@ -72,6 +72,25 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a delegation is the intersection per permission and reach`() {
+    // sempods-spec `examples/grants/cases.yaml`, section `delegation` (`SPS-GRANT-013`, `SPS-GRANT-028`).
+    val pod = sempodsTestFactory.newPod().hosted
+    fun grants(vararg short: String) = short.mapTo(mutableSetOf()) { "${pod.baseUrl}_system/contexts${if (it.startsWith("#")) "" else "/"}$it" }
+    fun check(person: Set<String>, app: Set<String>, delegated: Set<String>) =
+      assertEquals(delegated, podGrantsFacade.delegatable(pod, held = person, wanted = app), "$person and $app")
+
+    check(grants("notes#write", "notes#read**"), grants("notes#read**", "notes#write**"), grants("notes#read**", "notes#write"))
+    check(grants("notes#write**"), grants("notes#read"), emptySet())
+    check(grants("family#manage**"), grants("family#read**", "family#write**"), emptySet())
+    check(grants("family#manage**"), grants("#manage**"), grants("family#manage**"))
+    check(grants("#read**"), grants("family#read**", "family/trip#read"), grants("family#read**", "family/trip#read"))
+    check(grants("family#manage**"), grants("family-archive#manage**"), emptySet())
+    // `SPS-GRANT-011`, `SPS-GRANT-014`: the owner holds everything, a pod without contexts included.
+    val everything = grants("#read**", "#manage**")
+    check(podGrantsFacade.resolveUserGrants(pod, listOf(pod.owner)), everything, everything)
+  }
+
+  @Test
   fun `revoking a subtree WebID grant sweeps the derived descendant app grants`() {
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()
@@ -202,15 +221,15 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `narrowing a WebID grant from write to read narrows the app's write to read`() {
+  fun `narrowing a WebID grant from read and write to read takes the app's write`() {
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()
     val ctx = contextUri(pod.name, "reports")
     createContext(pod, "reports")
 
-    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$ctx#write"), grantedBy = null)
-    assertEquals(303, consent(pod, webId, listOf("$ctx#write")).statusCode)
-    assertEquals(setOf("$ctx#write"), appGrants(pod, webId))
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$ctx#read", "$ctx#write"), grantedBy = null)
+    assertEquals(303, consent(pod, webId, listOf("$ctx#read", "$ctx#write")).statusCode)
+    assertEquals(setOf("$ctx#read", "$ctx#write"), appGrants(pod, webId))
 
     podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$ctx#read"), grantedBy = null)
 
@@ -225,36 +244,36 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
     val work = contextUri(pod.name, "notes/work")
     listOf("notes", "notes/work", "diary").forEach { createContext(pod, it) }
 
-    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$notes#write**"), grantedBy = null)
-    assertEquals(303, consent(pod, webId, listOf("$notes#write**")).statusCode)
-    assertEquals(setOf("$notes#write**"), appGrants(pod, webId))
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$notes#read**", "$notes#write**"), grantedBy = null)
+    assertEquals(303, consent(pod, webId, listOf("$notes#read**", "$notes#write**")).statusCode)
+    assertEquals(setOf("$notes#read**", "$notes#write**"), appGrants(pod, webId))
 
     podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#write", "$notes#read**"), grantedBy = null)
 
     assertEquals(setOf("$notes#write", "$notes#read**"), appGrants(pod, webId))
 
     // A wider grant later gives the app nothing it was not given.
-    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#write**", "$work#manage"), grantedBy = null)
+    podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**", "$notes#write**", "$work#manage**"), grantedBy = null)
     assertEquals(setOf("$notes#write", "$notes#read**"), appGrants(pod, webId))
 
-    // `notes#write` narrows to `notes#read`, which the kept `notes#read**` includes: it is not written.
+    // Nothing of `notes#write` is left: a `read**` backs no write.
     podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**"), grantedBy = null)
     assertEquals(setOf("$notes#read**"), appGrants(pod, webId))
   }
 
   @Test
-  fun `narrowing keeps a replacement anchored below another one`() {
-    // `SPS-GRANT-017`: a delegation on a child context outlives the deletion of its parent, so the
-    // narrowed `notes/work#read**` stays beside `notes#read**`.
+  fun `narrowing keeps a grant anchored below what another one narrows to`() {
+    // `SPS-GRANT-017`: a delegation on a child context outlives the deletion of its parent, so
+    // `notes/work#read**` stays beside `notes#read**`.
     val pod = sempodsTestFactory.newPod()
     val webId = newPerson()
-    val notes = contextUri(pod.name, "notes")
-    val work = contextUri(pod.name, "notes/work")
-    listOf("notes", "notes/work").forEach { createContext(pod, it) }
+    val notes = contextUri(pod.name, "_system/contexts/notes")
+    val work = contextUri(pod.name, "_system/contexts/notes/work")
+    listOf("notes", "notes/work").forEach { createContext(pod, "_system/contexts/$it") }
 
-    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf("$notes#write**"), grantedBy = null)
-    assertEquals(303, consent(pod, webId, listOf("$notes#write**", "$work#write**")).statusCode)
-    assertEquals(setOf("$notes#write**", "$work#write**"), appGrants(pod, webId))
+    val everything = GrantReach(pod.hosted.baseUrl).readAll
+    podWebIdGrantsDao.addGrants(checkNotNull(pod.id), webId, listOf(everything), grantedBy = null)
+    podGrantsDao.addGrants(checkNotNull(pod.id), testClientId, webId, listOf(everything, "$work#read**"), grantedBy = null)
 
     podGrantsFacade.replaceWebIdGrants(pod.hosted, webId, listOf("$notes#read**"), grantedBy = null)
 

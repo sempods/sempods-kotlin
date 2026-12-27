@@ -97,7 +97,7 @@ internal class ServiceGrantReplaceTest : PodBrowserFlowTest() {
     // An operator's identifier outlives its registration: removed with the pod's other rows and
     // provisioned again, it names a new registration somebody may still hold a replace for.
     val owned = Owned()
-    val sandbox = "${sempodsUriBuilder.buildContext(owned.pod.name, "apps/notes-app")}#manage"
+    val sandbox = "${sempodsUriBuilder.buildContext(owned.pod.name, "apps/notes-app")}#manage**"
     val first = assertIs<PodServiceClientResult.Provisioned>(
       provisioning.provision(owned.pod, PodServiceClientRequest("notes-app", setOf(sandbox), null, null, null)),
     ).registration

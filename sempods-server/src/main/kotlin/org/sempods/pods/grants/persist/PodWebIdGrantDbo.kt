@@ -21,7 +21,7 @@ import java.time.Instant
  * reach an app that already consented — [org.sempods.pods.grants.PodGrantsFacade] cascades the
  * change into [PodGrantDbo]. Never write this store directly.
  *
- * [scope] follows the grant-string grammar `<context-iri>#read|write|manage`
+ * [scope] follows the grant-string grammar `<context-iri>#<permission>`
  * (`PodScopeValidator`).
  *
  * A plain data class: the collection name, the unique index and the mapping onto a BSON document

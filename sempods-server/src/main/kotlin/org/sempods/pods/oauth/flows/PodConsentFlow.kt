@@ -245,7 +245,8 @@ class PodConsentFlow @Inject internal constructor(
       ).asResult()
     }
 
-    val namespaceGrant = GrantReach(pod.baseUrl).manageAll
+    val reach = GrantReach(pod.baseUrl)
+    val namespaceGrant = reach.manageAll
     val recipient = GrantRecipient.Delegation(
       clientId = normalizedClientId, webId = identity.webId, aliases = identity.allUris,
       part = if (manageAreas) GrantRecipient.Part.MANAGEMENT else GrantRecipient.Part.DATA,
@@ -263,14 +264,14 @@ class PodConsentFlow @Inject internal constructor(
       }
       return issue(saved.granted)
     }
-    // Even a ticket from before the split cannot introduce a namespace grant here.
-    if (namespaceGrant in rawSubmitted) {
+    // Even a ticket from before the split cannot introduce a grant on the namespace here.
+    if (rawSubmitted.any(reach.namespaceGrants::contains)) {
       return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "a grant this dialog did not offer", clientState)
     }
 
     // ── The grant selection, which every consent dialog shares ────────────
-    // A screen that did not say what `manage` lets the app do with others' access (a 0.3 page called
-    // it "Manage") posts no `manage`: the app's `manage` gives access now, without asking each time.
+    // A screen that did not say what `manage**` lets the app do with others' access posts none: the
+    // app's `manage**` gives access, without asking each time.
     val manageExplained = transaction.manageExplained
     val offer = transaction.binding
       // Creation asks the owner question again: the screen offered it to whoever owned the pod then.
@@ -286,12 +287,13 @@ class PodConsentFlow @Inject internal constructor(
         contextCreation = isOwner,
         manage = manageExplained,
       )
-    fun managesAll() = namespaceGrant in podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))
+    fun keepsNamespaceGrant() =
+      podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId)).any(reach.namespaceGrants::contains)
     val submission = ConsentSelection.Submission(rawSubmitted, form.newContexts, form.newContextScopes)
     val selection = when (val parsed = consentSelection.parse(pod, submission, offer)) {
       ConsentSelection.Parsed.Empty -> {
-        // Clearing the last data row keeps an independent namespace grant. Only disconnect ends both.
-        if (!managesAll()) {
+        // Clearing the last data row keeps an independent grant on the namespace. Only disconnect ends both.
+        if (!keepsNamespaceGrant()) {
           return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
         }
         ConsentSelection.Parsed.Selection(emptySet(), emptyList())
@@ -302,7 +304,7 @@ class PodConsentFlow @Inject internal constructor(
 
     // Refuse an unusable selection before replacing the app's previous grants.
     if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.all { it.permissions.isEmpty() } &&
-      !consentSelection.hasAccess(pod, selection.scopes) && !managesAll()
+      !consentSelection.hasAccess(pod, selection.scopes) && !keepsNamespaceGrant()
     ) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,

@@ -308,7 +308,7 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
     val clientId = registeredClientId(owned, manager)
     val namespace = "${podBase(owned)}/_system/contexts"
 
-    for (scope in listOf(PUBLIC_READ_SCOPE, "openid", "offline_access", "${podBase(owned)}#manage", "$namespace/absent#read")) {
+    for (scope in listOf(PUBLIC_READ_SCOPE, "openid", "offline_access", "${podBase(owned)}#manage**", "$namespace/absent#read")) {
       val refused = replaceGrants(owned, manager, clientId, """["$namespace/notes#read", "$scope"]""", ifMatch = "\"0\"")
       assertEquals(400, refused.statusCode, "$scope: ${refused.responseBody}")
     }
@@ -317,13 +317,13 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `a replace keeps manage on every context, which the service consent gives too`() {
-    // `SPS-GRANT-011`: the namespace is no registered context, and takes `manage`. A console that
+    // `SPS-GRANT-005`: the namespace is no registered context, and takes `manage**`. A console that
     // reads a registration holding it and sends its grants back changed is not refused for it.
     val owned = ownedPod()
     val notes = owned.context("notes")
     val manager = approveManagement(owned)
     val clientId = registeredClientId(owned, manager)
-    val everyContext = "${podBase(owned)}/_system/contexts#manage"
+    val everyContext = "${podBase(owned)}/_system/contexts#manage**"
     assertEquals(200, replaceGrants(owned, manager, clientId, """["$everyContext"]""", ifMatch = "\"0\"").statusCode)
 
     val changed = replaceGrants(owned, manager, clientId, """["$everyContext", "$notes#read"]""", ifMatch = "\"1\"")
@@ -352,8 +352,8 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
     val owned = ownedPod()
     val notes = owned.context("notes")
     val existing = services.register(owned.pod)
-    val dataToken = mintScopedToken(owned.pod.name, scopes = listOf("$notes#manage"), webId = "https://id.test/someone-else")
-    val ownersApp = mintScopedToken(owned.pod.name, scopes = listOf("$notes#manage"), webId = owned.webId)
+    val dataToken = mintScopedToken(owned.pod.name, scopes = listOf("$notes#manage**"), webId = "https://id.test/someone-else")
+    val ownersApp = mintScopedToken(owned.pod.name, scopes = listOf("$notes#manage**"), webId = owned.webId)
 
     for (bearer in listOf(dataToken, ownersApp)) {
       assertInsufficientScope(owned, register(owned, bearer))
@@ -446,7 +446,7 @@ class PodServiceClientsEndpointHttpTest : SempodsIntegrationTest() {
     val owned = ownedPod()
     val notes = owned.context("notes")
     val appRoot = "${podBase(owned)}/_system/contexts/apps/backend"
-    serviceClientStore.register(owned.pod.hosted, "backend", setOf("$appRoot#manage"), label = "backend")
+    serviceClientStore.register(owned.pod.hosted, "backend", setOf("$appRoot#manage**"), label = "backend")
     val manager = approveManagement(owned)
     val owners = ownersApi(owned, manager)
 

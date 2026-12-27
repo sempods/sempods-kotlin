@@ -138,7 +138,7 @@ class PodTokenRequestHttpTest : SempodsIntegrationTest() {
     val registered = serviceClients.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("${sempodsUriBuilder.buildContext(pod.name, "apps/notes")}#manage"),
+      scopes = setOf("${sempodsUriBuilder.buildContext(pod.name, "apps/notes")}#manage**"),
       label = "notes-app",
     )
     val clientId = registered.registration.clientId

@@ -90,7 +90,7 @@ class PodServiceClientManagement @Inject internal constructor(
    *
    * Any registration on the pod, an operator-provisioned one included: its grants are the owner's.
    * Every scope has to be a context grant the owner can give, on a context registered on the pod
-   * or `manage` on the context namespace ([PodGrantsFacade.unanchored]). A scope that is not is
+   * or `read**` or `manage**` on the context namespace ([PodGrantsFacade.unanchored]). A scope that is not is
    * refused whole, before anything is written.
    *
    * An authority approved under the first consent text, which promised only to take access away,

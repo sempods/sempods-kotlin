@@ -75,7 +75,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("$appRoot#manage"),
+      scopes = setOf("$appRoot#manage**"),
       label = "notes-app",
     )
     val tokens = tokensAs(pod.name, registered.registration.clientId, registered.secret)
@@ -121,7 +121,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("${SempodsModule.config.apiBaseUrl}${pod.name}/_system/contexts/apps/notes#manage"),
+      scopes = setOf("${SempodsModule.config.apiBaseUrl}${pod.name}/_system/contexts/apps/notes#manage**"),
       label = "notes-app",
     )
 
@@ -142,7 +142,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
     podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("${SempodsModule.config.apiBaseUrl}${pod.name}/_system/contexts/apps/notes#manage"),
+      scopes = setOf("${SempodsModule.config.apiBaseUrl}${pod.name}/_system/contexts/apps/notes#manage**"),
     )
 
     val response = http.preparePost(tokenUrl(pod.name))
@@ -187,7 +187,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
       clientId = "notes-app",
-      scopes = setOf("$appRoot#manage"),
+      scopes = setOf("$appRoot#manage**"),
     )
 
     // Even requesting the exact registered scope is rejected — down-scoping is unsupported.
@@ -196,7 +196,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
       .addHeader("Authorization", basicHeader(registered.registration.clientId, registered.secret))
       .setBody(
         "grant_type=client_credentials" +
-          "&scope=${java.net.URLEncoder.encode("$appRoot#manage", "UTF-8")}",
+          "&scope=${java.net.URLEncoder.encode("$appRoot#manage**", "UTF-8")}",
       )
       .execute()
 
@@ -216,7 +216,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
       clientId = clientIdWithReserved,
-      scopes = setOf("$appRoot#manage"),
+      scopes = setOf("$appRoot#manage**"),
     )
 
     val minted = tokensAs(pod.name, clientIdWithReserved, registered.secret).clientCredentials()
@@ -270,7 +270,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `register rejects pod-root manage scope`() {
-    // `<pod-base>#manage` is not a valid context scope — the pod base is not itself
+    // `<pod-base>#manage**` is not a valid context scope — the pod base is not itself
     // a context inside the pod. The validator catches this before persistence so a
     // wildcard-shaped scope never makes it into a JWT.
     val pod = sempodsTestFactory.newPod()
@@ -279,7 +279,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
       podServiceClientStore.register(
         pod = pod.hosted,
         clientId = "bogus",
-        scopes = setOf("${podRoot}#manage"),
+        scopes = setOf("${podRoot}#manage**"),
       )
     }
     assertTrue(
@@ -309,7 +309,7 @@ class PodAuthEndpointClientCredentialsHttpTest : SempodsIntegrationTest() {
   fun `register rejects scope referring to a foreign pod`() {
     val pod = sempodsTestFactory.newPod()
     val otherPodName = "other-pod-${java.util.UUID.randomUUID().toString().take(8)}"
-    val foreignScope = "${SempodsModule.config.apiBaseUrl}${otherPodName}/_system/contexts/apps/notes#manage"
+    val foreignScope = "${SempodsModule.config.apiBaseUrl}${otherPodName}/_system/contexts/apps/notes#manage**"
     val ex = assertThrows<IllegalArgumentException> {
       podServiceClientStore.register(
         pod = pod.hosted,

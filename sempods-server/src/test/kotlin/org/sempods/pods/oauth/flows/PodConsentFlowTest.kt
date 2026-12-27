@@ -515,7 +515,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val owned = Owned()
     val managed = "notes-${randomId()}"
     val written = "photos-${randomId()}"
-    val manage = "${owned.contextUri}#manage"
+    val manage = "${owned.contextUri}#manage**"
     val binding = ConsentBinding(
       clientId = clientId, redirectUri = redirectUri, state = null, codeChallenge = challenge,
       codeChallengeMethod = "S256", offeredGrants = setOf(manage), publicReadOffered = false,
@@ -529,7 +529,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       flow.submit(owned.pod, form(csrf = page(explained = false), state = null, scopes = listOf(manage)), owned.session),
       flow.submit(
         owned.pod,
-        form(csrf = page(explained = false), state = null, newContexts = listOf(managed), newContextScopes = listOf("$managed#manage")),
+        form(csrf = page(explained = false), state = null, newContexts = listOf(managed), newContextScopes = listOf("$managed#manage**")),
         owned.session,
       ),
       // An unbound page an older node rendered says it no more.

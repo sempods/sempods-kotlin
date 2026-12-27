@@ -408,21 +408,21 @@ class PodMediaEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `write** on the root reaches media of a descendant context`() {
+  fun `read** and write** on the root reach media of a descendant context`() {
     val pod = sempodsTestFactory.newPod()
     val root = sempodsUriBuilder.buildContext(pod.name, "apps/mediaapp")
     val child = sempodsUriBuilder.buildContext(pod.name, "apps/mediaapp/inner")
     listOf(root, child).forEach {
       podContextsDao.create(checkNotNull(pod.id), it.toString(), null, null, "test")
     }
-    val subtreeToken = mintScopedToken(pod.name, listOf("$root#write**"))
+    val subtreeToken = mintScopedToken(pod.name, listOf("$root#read**", "$root#write**"))
     val content = "subtree-${randomId()}"
 
     val mediaId = mediaIdOf(upload(pod, child, subtreeToken, content = content))
     val response = httpClient.prepareGet(contentUrl(pod.name, mediaId))
       .addHeader("Authorization", "Bearer $subtreeToken").execute()
 
-    assertEquals(200, response.statusCode, "write** on the root must cascade to a descendant, as it does for resources")
+    assertEquals(200, response.statusCode, "read** on the root must cascade to a descendant, as it does for resources")
     assertEquals(content, response.responseBody)
   }
 

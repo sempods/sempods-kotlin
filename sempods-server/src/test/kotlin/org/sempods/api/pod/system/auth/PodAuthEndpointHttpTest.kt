@@ -2985,23 +2985,19 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `non-owner with a write-only WebID grant can delegate read-only access`() {
-    // A `#write` grant implies read everywhere else in the authorization layer, so a
-    // write-authority user must be able to delegate read-only (`#read`) access — not be
-    // forced to over-grant `#write`. `resolveUserGrants` therefore surfaces the implied read.
+  fun `a person who holds write alone cannot delegate a read`() {
+    // `SPS-GRANT-006`, `SPS-GRANT-013`: `write` implies no `read`, so there is none to delegate.
     val pod = sempodsTestFactory.newPod()
     val nonOwnerUser = sempodsTestFactory.newOwner()
     val nonOwnerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(nonOwnerUser.email))
 
     createContextViaDao(checkNotNull(pod.id), pod.name, "private/reports")
-    // Owner-level grant is write-only.
     podWebIdGrantsDao.addGrants(
       podId = checkNotNull(pod.id),
       webId = nonOwnerWebId,
       grants = listOf("${contextUri(pod.name, "private/reports")}#write"),
       grantedBy = "https://id.sempods.org/e/owner",
     )
-    // The app delegation requested is read-only.
     val readScope = "${contextUri(pod.name, "private/reports")}#read"
 
     val consentUrl = "${SempodsModule.config.apiBaseUrl}${pod.name}/_system/auth/authorize/consent"
@@ -3011,7 +3007,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .setBody(
         "client_id=${java.net.URLEncoder.encode(testClientId, "UTF-8")}" +
           "&redirect_uri=${java.net.URLEncoder.encode(testRedirectUri, "UTF-8")}" +
-          "&state=implied-read" +
+          "&state=no-read" +
           "&csrf=${java.net.URLEncoder.encode(signIn(pod.name, nonOwnerWebId).csrf, "UTF-8")}" +
           "&scope=${java.net.URLEncoder.encode(readScope, "UTF-8")}"
       )
@@ -3021,15 +3017,11 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(303, response.statusCode)
     val location = response.getHeader("Location")
     assertNotNull(location)
-    assertTrue(location.contains("code="), "Read-only delegation should succeed, got: $location")
-
-    // Only read was delegated — the write authority was not forced onto the app.
-    val savedGrants = podGrantsDao.fetchGrantStrings(
-      podId = checkNotNull(pod.id),
-      appId = testClientId,
-      webIds = listOf(nonOwnerWebId),
+    assertTrue("error=consent_required" in location, location)
+    assertEquals(
+      emptySet(),
+      podGrantsDao.fetchGrantStrings(podId = checkNotNull(pod.id), appId = testClientId, webIds = listOf(nonOwnerWebId)),
     )
-    assertEquals(setOf(readScope), savedGrants, "only the read scope should be delegated, got: $savedGrants")
   }
 
   @Test
@@ -3319,9 +3311,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       webIds = listOf(ownerWebId),
     )
     assertEquals(
-      setOf("$expected#write"),
+      setOf("$expected#read", "$expected#write"),
       grants.toSet(),
-      "the chosen permission must be persisted against the IRI the context actually got; `write` reads too",
+      "the chosen permissions must be persisted against the IRI the context actually got",
     )
   }
 
@@ -3362,7 +3354,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `the manage box says that it lets the app delete the context itself`() {
-    // `manage` on a context removes that context too (`PodContextLifecycleRoutes.remove`), not only
+    // `manage**` on a context removes that context too (`PodContextLifecycleRoutes.remove`), not only
     // what is below it. A box that named sub-contexts alone would undersell what the person approves.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
@@ -3378,8 +3370,8 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, page.statusCode)
     val html = page.responseBody
 
-    assertTrue("""value="${contextUri(pod.name, "public/tasks")}#manage"""" in html)
-    assertTrue("""data-perms="manage"""" in html)
+    assertTrue("""value="${contextUri(pod.name, "public/tasks")}#manage**"""" in html)
+    assertTrue("""data-perms="manage**"""" in html)
     val warning = html.substringAfter("""id="manageNotice"""").substringBefore("</div>")
     assertTrue("making this area public or deleting it with all its contents" in warning, warning)
   }
@@ -3545,9 +3537,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       webIds = listOf(ownerWebId),
     )
     assertEquals(
-      setOf("$newContextUri#write"),
+      setOf("$newContextUri#read", "$newContextUri#write"),
       savedGrants.toSet(),
-      "the write grant for the new context is persisted, and reads too",
+      "both grants for the new context are persisted",
     )
   }
 
@@ -3595,9 +3587,9 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       webIds = listOf(ownerWebId),
     )
     assertEquals(
-      setOf("$newContextUri#write"),
+      setOf("$newContextUri#read", "$newContextUri#write"),
       savedGrants.toSet(),
-      "the write grant for the new context is persisted, and reads too",
+      "both grants for the new context are persisted",
     )
 
     // Re-authorize: the consent UI selects read and write for the new context.
@@ -3611,7 +3603,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .executeSignedInAs(ownerWebId)
     assertEquals(200, reAuthResponse.statusCode)
     val body = reAuthResponse.responseBody
-    val selected = Regex("""<option value="${Regex.escape("$newContextUri#write")}"[^>]*\sselected\b""")
+    val selected = Regex("""<option value="${Regex.escape("$newContextUri#read $newContextUri#write")}"[^>]*\sselected\b""")
     assertTrue(
       selected.containsMatchIn(body),
       "consent UI should select read and write for the new context, but the body has no such option",
@@ -4960,7 +4952,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
     val readScope = "${contextUri(pod.name, "public/tasks")}#read"
     val issued = seedRefreshToken(pod, scopes = setOf(readScope))
 
-    val unknownScope = "${contextUri(pod.name, "public/tasks")}#manage"
+    val unknownScope = "${contextUri(pod.name, "public/tasks")}#manage**"
     val response = postForm(
       tokenUrl(pod.name),
       "grant_type=refresh_token" +

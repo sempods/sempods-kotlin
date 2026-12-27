@@ -28,7 +28,7 @@ import java.net.URI
  * spec's optional `context-management` module in `:sempods-context-management`.
  *
  * **Why the decisions stay here.** Who may manage a context is this implementation's grant model —
- * the owner's [CONTEXTS_MANAGE_SCOPE] authority or a covering `#manage` grant — and deleting one
+ * the owner's [CONTEXTS_MANAGE_SCOPE] authority or a covering `#manage**` grant — and deleting one
  * cascades into grants, refresh tokens, media assignments and the store ([ContextRemoval]).
  * Both hold whether a route asks or not; the consent dialog creates contexts too, under the same
  * naming rules ([ContextPathRules]). So each operation runs every check itself, in the order the
@@ -58,7 +58,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    * answer nobody can read; `404` for an unknown pod; `400` for a path that cannot be a context;
    * then [caller], authenticated by the route; `403` without the authority, whether the context
    * exists or not (`SPS-CORE-018`); `400` for a name the rules refuse, on creation only
-   * (`SPS-CTX-009`, `SPS-CTX-012`, `SPS-CTX-014`); and `412` where [conditions] do not hold.
+   * (`SPS-CTX-010`, `SPS-CTX-013`, `SPS-CTX-014`); and `412` where [conditions] do not hold.
    *
    * **[conditions] are evaluated as RFC 9110 §13 says** (sempods-spec#181), against the strong
    * validator of the representation [accept] selects ([ContextRegistryResponses.tag]), so a tag
@@ -150,7 +150,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    *    authority still stands and names the pod's current owner ([PodOwnerAuthority]). It reaches
    *    every context, registered or not, and needs nothing granted — which is what lets a fresh pod
    *    get its first context from a program (`SPS-CTX-019`).
-   * 2. A `manage` grant reaching [contextUri] — on it, on an ancestor by the slash-delimited rule, or
+   * 2. A `manage**` grant reaching [contextUri] — on it, on an ancestor by the slash-delimited rule, or
    *    on the context namespace — a service client, or an app the owner or another person delegated
    *    it to, as far as that person still holds it ([PodManageReach]). It needs no write grant:
    *    replacing or deleting a context is administration, not a write into it (`SPS-CTX-019`). The
@@ -180,7 +180,7 @@ class PodContextLifecycleRoutes @Inject internal constructor(
     }
 
     throw WebApplicationException(
-      Response.status(403).entity("missing manage permission for context '$contextUri'").type("text/plain").build()
+      Response.status(403).entity("missing manage** permission for context '$contextUri'").type("text/plain").build()
     )
   }
 

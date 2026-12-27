@@ -454,10 +454,12 @@ class PodAuthorizeFlow @Inject internal constructor(
         else -> podGrantsFacade.resolveUserGrants(pod, consentedUris)
       }
       // Narrowed: a delegation the person now backs only in part keeps that part, with its reach
-      // (`SPS-GRANT-015`). What is no context grant at all is not carried over.
+      // (`SPS-GRANT-015`). One on a context that is gone is dropped: an owner, or a person holding a
+      // subtree grant above it, still backs it (`SPS-GRANT-017`). What is no context grant at all is
+      // not carried over.
       val contextGrants = existingGrants.filterTo(mutableSetOf()) {
         podScopeValidator.validate(it, pod.baseUrl) is ScopeValidationResult.Context
-      }
+      } - podGrantsFacade.unanchored(pod, existingGrants)
       val effectiveContextGrants = podGrantsFacade.narrow(pod, backing, contextGrants).result
       // The feature scopes a row may still hand back without asking anyone. Privileged ones never
       // can: a privileged authority is granted at a dialog, every time, and a stored grant that
@@ -653,8 +655,8 @@ class PodAuthorizeFlow @Inject internal constructor(
           binding,
           // The text this screen shows, which the authority it grants records.
           consentText = privilegedFeatures.singleOrNull()?.let(PrivilegedAuthorityRows::consentTextOf),
-          // The `manage` boxes say what the app does with others' access; a page that did not may
-          // post no `manage`.
+          // The management boxes say what the app does with others' access; a page that did not may
+          // post no `manage**`.
           manageExplained = true,
         ),
         webId = identity.webId,
@@ -674,6 +676,7 @@ class PodAuthorizeFlow @Inject internal constructor(
         privilegedFeatures = privilegedFeatures,
         durableSuggested = durableRequested && recordedDurable == null,
         managesAll = GrantReach(pod.baseUrl).manageAll in existingGrants,
+        readsAll = GrantReach(pod.baseUrl).readAll in existingGrants,
         contextLifecycle = served.contextLifecycle,
         manageGivesAccess = served.podManagement,
       ),

@@ -131,7 +131,7 @@ class PodManagementFromJavaTest {
   @Test
   void namesAGrantsPermissionWithItsReach() {
     assertEquals(SempodsGrantPermission.WRITE_SUBTREE, SempodsGrantPermission.of("write**"));
-    assertTrue(SempodsGrantPermission.MANAGE.getReachesSubtree());
+    assertTrue(SempodsGrantPermission.MANAGE_SUBTREE.getReachesSubtree());
   }
 
   @Test

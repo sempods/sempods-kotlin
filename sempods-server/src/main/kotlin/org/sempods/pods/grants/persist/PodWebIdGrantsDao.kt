@@ -156,7 +156,7 @@ class PodWebIdGrantsDao internal constructor(db: MongoDatabase, collectionName: 
     ).deletedCount
 
   /**
-   * The app-independent grant strings (`<context-iri>#read|write|manage`) granted to any of
+   * The app-independent grant strings (`<context-iri>#<permission>`) granted to any of
    * [webIds] on [podId]. Pass every URI the caller is known by (`identity.allUris` — the WebID
    * plus its aliases) so a grant made under one identity URI still resolves when the person
    * authenticates under an equivalent one, mirroring the owner check and [PodGrantsDao]. Empty

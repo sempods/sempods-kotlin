@@ -208,12 +208,12 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
     val projects = owned.context("projects")
     val plan = owned.context("projects/plan")
     val app = flow.register(owned.pod)
-    connect(owned, app, setOf("$projects#manage"))
+    connect(owned, app, setOf("$projects#manage**"))
 
     val response = flow.authorize(owned.pod, app, owned.cookie)
     val page = ConsentPage.of(response)
 
-    assertTrue(page.offered.containsAll(setOf("$plan#read", "$plan#write", "$plan#manage")), "${page.offered}")
+    assertTrue(page.offered.containsAll(setOf("$plan#read", "$plan#write", "$plan#manage**")), "${page.offered}")
     assertTrue(page.ticked.none { it.startsWith("$plan#") }, "the note is not a grant: ${page.ticked}")
     // The shell includes each shared fragment once; an unclosed one swallows the next.
     for (id in listOf("newContextInput", "pendingContextTemplate")) {

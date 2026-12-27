@@ -26,8 +26,8 @@ provides the services and clients.
    the whole access-control model.
 
 3. **Permissions are grants on contexts**: `<context-iri>#read` or `#write` on one context,
-   `#read**` or `#write**` on it and its sub-contexts, and `#manage`, which administers them without
-   reading.
+   `#read**` or `#write**` on it and its sub-contexts, and `#manage**`, which administers them. None
+   implies another: an app that edits notes holds `#read` and `#write`.
    A grant is durable server-side policy; it never travels inside a token. Apps acting for a
    person use Authorization Code + PKCE; services acting as themselves use Client Credentials. The
    [auth overview](docs/auth/README.md) explains both flows and their client identities.

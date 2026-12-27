@@ -197,10 +197,11 @@
       if (event.key === "Enter") { event.preventDefault(); newArea(); }
     });
 
-    // Each pair maps to exactly one server-rendered option, including write here + read below.
+    // Each pair, what applies here and what applies below, maps to exactly one server-rendered option.
     const options = {
       READ: {none: "READ", READ: "READ_SUBTREE"},
-      WRITE: {none: "WRITE", READ: "WRITE_READ_SUBTREE", WRITE: "WRITE_SUBTREE"},
+      WRITE: {none: "WRITE", READ: "WRITE_READ_SUBTREE", WRITE: "WRITE_SUBTREE", BLIND: "WRITE_BLIND_SUBTREE"},
+      BLIND: {none: "BLIND", BLIND: "BLIND_SUBTREE"},
     };
     const offered = value => Boolean(editing.select?.querySelector('[data-choice="' + value + '"]'));
     function subChoices(selected) {
@@ -239,8 +240,9 @@
       manage.checked = row.active ? row.managing : row.managed;
       only.checked = manage.checked && current === "none";
       for (const input of contents) {
-        input.parentElement.hidden = !offered(input.value);
-        input.checked = !only.checked && offered(input.value) && current.startsWith(input.value);
+        const choices = Object.values(options[input.value]);
+        input.parentElement.hidden = !choices.some(offered);
+        input.checked = !only.checked && offered(current) && choices.includes(current);
       }
       subChoices(current);
       byId("advanced").open = manage.checked || !row.select || current.endsWith("SUBTREE");

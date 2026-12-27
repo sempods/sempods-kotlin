@@ -102,9 +102,9 @@ client, callback, PKCE parameters and the grants its rows offered. For ordinary 
 
 | Submission | Result |
 |---|---|
-| Selected contexts | Replace the app's individual context grants and `public-read` for the signed-in WebID. Return a code. |
-| Empty selection with [management of all areas](#managing-all-areas) | Clear the individual grants and `public-read`. The app keeps management and receives a code. |
-| Empty selection without management of all areas, or "Disconnect app" | Disconnect the app and remove its grants and refresh tokens under [every WebID that names the person](service-clients.md#managing-grants). Return `access_denied`. |
+| Selected contexts | Replace the app's individual context grants and `public-read` for the signed-in WebID. What it holds for all areas stays. Return a code. |
+| Empty selection by an app that reads or [manages all areas](#managing-all-areas) | Clear the individual grants and `public-read`. The app keeps what it holds for all areas and receives a code. |
+| Empty selection by any other app, or "Disconnect app" | Disconnect the app and remove its grants and refresh tokens under [every WebID that names the person](service-clients.md#managing-grants). Return `access_denied`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
 | A row, a permission on a row or a privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
 | A context to create that is refused | `invalid_request`; nothing is written. |
@@ -114,13 +114,20 @@ client, callback, PKCE parameters and the grants its rows offered. For ordinary 
 [OAuth errors](../../../docs/auth/oauth-errors.md) lists each `error_description` and its recovery.
 
 The dialog shows existing grants first. "Add area" searches the remaining contexts. The owner
-can also name a new private context, which the pod creates on confirmation. Each choice starts
-with read access and can include writes. "Advanced" covers sub-contexts and the separate
-`#manage` permission. A person can grant management alone. It includes present and future
-sub-contexts and confers no read access of its own.
+can also name a new private context, which the pod creates on confirmation. Each row starts with
+"Read only", which grants `read`. "Read and edit" grants `read` and `write`. "Advanced" covers
+sub-contexts, with the `**` forms of the same grants, and the separate `#manage**`. A person can
+grant management alone. It includes present and future sub-contexts and confers no read access of
+its own.
+
+A third choice, "Edit without reading", grants `write` alone: the app adds, replaces and deletes
+content and reads none of it, not even its own. The page says so. It appears where the app holds
+that already, so that confirming an unchanged page keeps it, and where the person can write the
+context and not read it. The owner's console can
+[set such a grant](service-clients.md#managing-grants) for a person.
 
 Where the pod serves [grant management](service-clients.md#managing-grants), the dialog explains
-that an app with `#manage` can give others access that outlasts the app's own connection. A service
+that an app with `#manage**` can give others access that outlasts the app's own connection. A service
 with the same grant can see and withdraw others' access. The pod intersects the selection with
 what the person can delegate per permission and reach (`SPS-GRANT-013`, `SPS-GRANT-028`).
 [Operational limits](operations.md#consent-and-grant-updates) cover concurrent changes and rollout.
@@ -142,7 +149,7 @@ grant no access. Feature scopes select these other capabilities:
 
 Add `authority=manage-areas` to an interactive authorization request. Omit `scope` or send
 `scope=offline_access` to suggest the longer [connection lifetime](connections.md#offline_access).
-The person chooses the duration and explicitly approves `{pod}/_system/contexts#manage`. They
+The person chooses the duration and explicitly approves `{pod}/_system/contexts#manage**`. They
 must hold that reach. The screen offers no individual contexts. A data consent shows an existing
 management grant and leaves it in place. Disconnecting the app removes it.
 
@@ -316,13 +323,13 @@ served by the `:sempods-context-management` module beside the server. The sempod
 A pod without it serves the catalogue and the descriptions alone: `PUT` and `DELETE` on a context
 answer `405`, `/authorize` refuses `contexts:manage` with `invalid_scope`, and the scope is in neither
 `scopes_supported` nor `sempods_service_management_scopes`. The catalogue still reports a context a
-`#manage` grant reaches as `manageableContext` (`SPS-CTX-034`).
+`#manage**` grant reaches as `manageableContext` (`SPS-CTX-034`).
 The rest of this section describes a pod that serves it.
 
 Request `contexts:manage` through owner consent to create, replace or delete any context using
 `PUT` or `DELETE /_system/contexts/{path}`. It follows the same authority rules as service management.
-An ordinary app, including the owner's app, can only manage contexts covered by its `#manage` grants,
-while the person who delegated them still holds that `manage`
+An ordinary app, including the owner's app, can only manage contexts covered by its `#manage**` grants,
+while the person who delegated them still holds that `manage**`
 ([Managing grants](service-clients.md#managing-grants) has the case).
 For example, authority over `apps/notes` does not authorize deletion of `contacts`.
 
@@ -330,13 +337,12 @@ A service client can hold the same authority lastingly; see
 [Managing a pod as a service](service-clients.md#managing-a-pod-as-a-service).
 
 This privileged scope reads no data, but deleting a context deletes its data. The catalogue reports
-every context as `manage` alone, as for a `#manage` grant.
+every context as `manage` alone, as for a `#manage**` grant.
 
 ## Specification deviations
 
 | Behavior | Deviates from | Tracked in |
 |---|---|---|
-| A pod without [context management](#managing-contexts) may hold no registered context: creating the pod registers none, as the Context proposal's empty registry allows. Only provisioning a service client registers one, its `apps/{clientId}` root | `SPS-CTX-028` | [#499](https://github.com/sempods/sempods-kotlin/issues/499), sempods-spec#68 |
 | Pod access tokens carry no `aud` claim ([sharp edge](operations.md#sharp-edges)) | `SPS-MCP-038` | — |
 | A [`did:web` service](service-clients.md#didweb-services) registers, and the pod reads its DID document for its keys | `SPS-AUTH-003`, `SPS-AUTH-007` | [sempods-spec#154](https://github.com/sempods/sempods-spec/issues/154) |
 

@@ -43,6 +43,7 @@ import org.sempods.SempodsServerVersion
 import org.sempods.api.InvalidBearerException
 import org.sempods.api.OAuthUpgradeRequiredException
 import org.sempods.pods.grants.carriesPrivilegedFeature
+import org.sempods.pods.grants.PodContextPermissionResolver
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.SempodsCredentials
 import org.sempods.pods.oauth.PodConsentDecisionStore
@@ -96,6 +97,7 @@ class McpEndpoint @Inject internal constructor(
   private val consentDecisionStore: PodConsentDecisionStore,
   private val webIdUriDeriver: WebIdUriDeriver,
   private val podFacade: PodFacade,
+  private val contextPermissionResolver: PodContextPermissionResolver,
   private val bearerRoutes: PodBearerRoutes,
   private val served: ServedModules,
   private val config: SempodsConfig,
@@ -187,9 +189,11 @@ class McpEndpoint @Inject internal constructor(
 
       ENTRY POINT — call `list_contexts` FIRST:
       - Returns the exact `context_iri` values this session can see and the permission
-        level on each: `read` or `read+write`, and `manage` where the session administers
-        the context. `manage` reads and writes nothing, so the Contexts list above
-        leaves it out; do not reauthorize for data because of it. This is the
+        level on each: `read`, `write`, `manage`, or several of them. None implies
+        another. `manage` administers the context and reads and writes nothing, so the
+        Contexts list above leaves it out; do not reauthorize for data because of it.
+        A context with `write` and no `read` takes writes, and every read of it comes
+        back empty: do not take that for missing data. This is the
         authoritative source — some MCP clients do not surface this `instructions`
         text to the model, so `list_contexts` is the only reliable way to know which
         contexts are writable. `writable_contexts` is authoritative for BOTH the
@@ -227,7 +231,7 @@ class McpEndpoint @Inject internal constructor(
 
       WRITE TOOLS — `create_resource` / `update_resource` / `delete_resource`:
       - Require a `<context_iri>#write` grant on the target context, or `#write**` on it or
-        an ancestor.
+        an ancestor. No read grant is needed, and none follows from it.
       $writableHint
       - The `context_iri` you use when calling a write tool MUST be one of the writable
         contexts listed above. Do not invent or derive IRIs — the server rejects writes
@@ -301,6 +305,8 @@ class McpEndpoint @Inject internal constructor(
       - On mismatch the tool surfaces an `isError: true` precondition result. Re-read the
         current state and decide.
       - Omitting `if_match` is the default — writes go through unconditionally.
+      - In a context you may write and not read there is no ETag to read first. A write still
+        answers whether it created, replaced or removed something, and never what is stored.
       - `create_resource` accepts `if_none_match: "*"` for create-or-fail (fails if the
         resource already exists) instead of its default upsert.
 
@@ -694,7 +700,7 @@ class McpEndpoint @Inject internal constructor(
    */
   private fun authorizeTool(credentials: SempodsCredentials): Tool {
     val authorizedHint = if (needsOAuthUpgrade(credentials)) {
-      "You are NOT authorized for write operations on this pod. " +
+      "You are NOT authorized to read or write any private context on this pod. " +
           "Call this tool when the user wants to write data, see private contexts, " +
           "or upgrade the current anonymous/public-read-only session — the server replies " +
           "with HTTP 401 + WWW-Authenticate, which the MCP client should follow to start " +
@@ -715,7 +721,7 @@ class McpEndpoint @Inject internal constructor(
           "pod's protected-resource metadata; the MCP client is expected to " +
           "interpret this as a signal to begin its OAuth flow. " +
           "When called with a valid bearer, returns a JSON description of the " +
-          "active session (clientId, scopes count) — useful for verifying that " +
+          "active session (pod, writable_contexts) — useful for verifying that " +
           "an interactive auth flow has actually completed. " +
           "Pass `reauthorize: true` to force the OAuth flow to start again even " +
           "when the session is already authorized; use this to request additional " +
@@ -852,22 +858,25 @@ class McpEndpoint @Inject internal constructor(
    * or private-read access. Cases:
    *
    * - Anonymous (no bearer at all): `!authenticated`.
-   * - Authenticated but no visible contexts: the bearer is syntactically valid, but the
-   *   durable grants behind this slim token were revoked or cascaded away. Trigger OAuth again so
-   *   the client can recover immediately instead of waiting for token expiry.
-   * - A bearer none of whose context grants reads: it carries `public-read`, which reaches the
-   *   public contexts every visitor reads, or `manage`, which reads and writes nothing
-   *   (`SPS-MCP-011`), or both. Asked of the raw scope set, so the answer reflects what the client
-   *   was granted, not the subtree-expanded view.
+   * - A bearer whose grants let it neither read nor write a context (`SPS-MCP-011`): the durable
+   *   grants behind this slim token were revoked or cascaded away, and OAuth again lets the client
+   *   recover without waiting for token expiry; or they are `public-read`, which reaches the public
+   *   contexts every visitor reads, or `manage**`, which reads and writes nothing, or both.
+   *
+   * A caller the deployment identified without an app carries no grants to ask, so what it can see
+   * decides.
    *
    * Used by the `authorize` tool's tools/list description (to phrase the
    * hint correctly) and its tools/call branch (to decide whether to throw
    * `OAuthUpgradeRequiredException` or run the no-op acknowledgement).
    */
-  private fun needsOAuthUpgrade(credentials: SempodsCredentials): Boolean =
-    !credentials.authenticated ||
-        credentials.restrictedContexts.orEmpty().isEmpty() ||
-        (credentials.oauthClientId != null && credentials.oauthRawScopes.none { ScopePermission.ofGrant(it)?.reads == true })
+  private fun needsOAuthUpgrade(credentials: SempodsCredentials): Boolean {
+    if (!credentials.authenticated) return true
+    val permissions = credentials.oauthScopes.mapNotNull(ScopePermission::ofGrant)
+    val reads = credentials.restrictedContexts.orEmpty().isNotEmpty() &&
+      (credentials.oauthClientId == null || permissions.any { it.reads })
+    return !reads && permissions.none { it.writes }
+  }
 
   /**
    * Pre-dispatch decision for the synthetic `authorize` tool.
@@ -893,7 +902,7 @@ class McpEndpoint @Inject internal constructor(
   ): AuthorizeToolDecision {
     if (!reauthorize) {
       if (!needsOAuthUpgrade(credentials)) {
-        // Settles this caller's own challenge, such as the one a `manage`-only call left before the
+        // Settles this caller's own challenge, such as the one a `manage**`-only call left before the
         // person approved reading: left pending, it would acknowledge a later call that needs the
         // flow again, after a withdrawal. Another caller's anonymous challenge stays for its replay.
         credentials.tokenSub?.let { sub ->
@@ -901,7 +910,7 @@ class McpEndpoint @Inject internal constructor(
         }
         return AuthorizeToolDecision(startOAuthFlow = false, reauthorize = false)
       }
-      // The person may approve no more than before, such as `manage` alone: the replay after the
+      // The person may approve no more than before, such as `manage**` alone: the replay after the
       // round trip is acknowledged then, so the client does not loop (`SPS-MCP-011`, `SPS-MCP-013`).
       // Asked only of a call that would be challenged otherwise, so a client whose bearer already
       // reaches data never spends a challenge another client's replay is waiting for.
@@ -927,7 +936,7 @@ class McpEndpoint @Inject internal constructor(
    *
    * Kept apart because an anonymous challenge is keyed by the realm alone, so the first fresh token
    * on the pod consumes it ([ReauthorizeChallengeStore.record]). Every anonymous `authorize` call
-   * leaves one, since its replay may come back with `manage` alone. Under one realm, another
+   * leaves one, since its replay may come back with `manage**` alone. Under one realm, another
    * client's `reauthorize=true` would consume it and skip the consent screen that client asked for.
    * `#` keeps the second realm from meeting a pod's: a pod name is `[a-z0-9-]`.
    */
@@ -995,13 +1004,16 @@ class McpEndpoint @Inject internal constructor(
    * Idempotent acknowledgement for an `authorize` tool-call by a caller that
    * already holds context-scoped grants and did NOT pass `reauthorize=true`, and for the replay
    * after the round trip, which may still read and write nothing (`SPS-MCP-011`).
-   * Other callers who need an upgrade (anonymous, public-read-only, `manage` alone, or
+   * It names the pod and the contexts the caller may write (`SPS-MCP-030`).
+   * Other callers who need an upgrade (anonymous, public-read-only, `manage**` alone, or
    * `reauthorize=true`) never reach this path — they bail out with
    * `OAuthUpgradeRequiredException` before dispatch.
    */
   private fun executeAuthorize(credentials: SempodsCredentials): ToolCallResult {
     val body = linkedMapOf<String, Any>(
       "authorized" to true,
+      "pod" to credentials.pod.uri.toString(),
+      "writable_contexts" to contextPermissionResolver.writableContexts(credentials.oauthScopes, "${credentials.pod.uri}/"),
       "client_id" to (credentials.oauthClientId ?: ""),
       // Report the JWT-granted count, not the subtree-expanded size.
       "scopes" to credentials.oauthRawScopes.size,

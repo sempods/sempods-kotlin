@@ -46,7 +46,7 @@ class PodContextPermissionResolverTest {
 
   // --- writesContext, and what manage reaches ----------------------------------------------
 
-  /** Whether a `manage` grant among [scopes] reaches [contextUri], as [PodManageReach] asks over the grants [PodContextPermissionResolver.parse] validates. */
+  /** Whether a `manage**` grant among [scopes] reaches [contextUri], as [PodManageReach] asks over the grants [PodContextPermissionResolver.parse] validates. */
   private fun manages(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
     ManageReach(GrantReach(podBaseUrl), resolver.parse(scopes, podBaseUrl).filter { it.permission.administers }).covers(contextUri.toString())
 
@@ -60,7 +60,7 @@ class PodContextPermissionResolverTest {
 
   @Test
   fun `manage administers its anchor and descendants, and writes nothing`() {
-    val scopes = setOf("${ctx("tasks")}#manage")
+    val scopes = setOf("${ctx("tasks")}#manage**")
     assertTrue(manages(scopes, podBaseUrl, URI(ctx("tasks"))))
     assertTrue(manages(scopes, podBaseUrl, URI(ctx("tasks/today"))))
     assertFalse(resolver.writesContext(scopes, podBaseUrl, URI(ctx("tasks"))), "manage reaches no data")
@@ -78,14 +78,14 @@ class PodContextPermissionResolverTest {
   @Test
   fun `manage on the context namespace administers every context, and nothing above it reaches anything`() {
     val namespace = "${podBaseUrl.trimEnd('/')}/_system/contexts"
-    assertTrue(manages(setOf("$namespace#manage"), podBaseUrl, URI("$namespace/notes")))
-    assertTrue(manages(setOf("$namespace#manage"), podBaseUrl, URI(ctx("tasks"))), "an older shape too")
+    assertTrue(manages(setOf("$namespace#manage**"), podBaseUrl, URI("$namespace/notes")))
+    assertTrue(manages(setOf("$namespace#manage**"), podBaseUrl, URI(ctx("tasks"))), "an older shape too")
     // The end-to-end half of the validator rule: reach is decided by routing every scope string
     // through `PodScopeValidator`, so a wildcard that somehow got persisted — an older row, a hand
     // edit — still cannot act. The rule is enforced where it is read, not only where it is written.
     assertFalse(resolver.writesContext(setOf("$namespace#write**"), podBaseUrl, URI(ctx("tasks"))))
     for (root in listOf("${podBaseUrl.trimEnd('/')}/_system", podBaseUrl.trimEnd('/'))) {
-      for (permission in listOf("manage", "write**")) {
+      for (permission in listOf("manage**", "write**")) {
         assertFalse(
           manages(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))) ||
             resolver.writesContext(setOf("$root#$permission"), podBaseUrl, URI(ctx("tasks"))),
@@ -98,7 +98,7 @@ class PodContextPermissionResolverTest {
   @Test
   fun `a subtree grant does not cross a sibling-prefix boundary`() {
     assertFalse(resolver.writesContext(setOf("${ctx("tasks")}#write**"), podBaseUrl, URI(ctx("tasks-private"))))
-    assertFalse(manages(setOf("${ctx("tasks")}#manage"), podBaseUrl, URI(ctx("tasks-private"))))
+    assertFalse(manages(setOf("${ctx("tasks")}#manage**"), podBaseUrl, URI(ctx("tasks-private"))))
   }
 
   // --- expandSubtrees ---------------------------------------------------------------------
@@ -115,17 +115,17 @@ class PodContextPermissionResolverTest {
   fun `each subtree grant expands over the registered descendants to what it allows`() {
     registered("tasks", "tasks/today", "tasks-private", "notes", "notes/work", "archive", "archive/2025")
     val result = resolver.expandSubtrees(
-      setOf("${ctx("tasks")}#write**", "${ctx("notes")}#manage", "${ctx("archive")}#read**"),
+      setOf("${ctx("tasks")}#write**", "${ctx("notes")}#manage**", "${ctx("archive")}#read**"),
       podId,
       podBaseUrl,
     )
 
     for (path in listOf("tasks", "tasks/today")) {
-      assertTrue("${ctx(path)}#read" in result && "${ctx(path)}#write" in result, "write** reads and writes $path")
-      assertFalse("${ctx(path)}#manage" in result, "write** administers nothing")
+      assertTrue("${ctx(path)}#write" in result, "write** writes $path")
+      assertFalse("${ctx(path)}#read" in result || "${ctx(path)}#manage**" in result, "write** neither reads nor administers $path")
     }
     for (path in listOf("notes", "notes/work")) {
-      assertTrue("${ctx(path)}#manage" in result)
+      assertTrue("${ctx(path)}#manage**" in result)
       assertFalse("${ctx(path)}#read" in result || "${ctx(path)}#write" in result, "manage reaches no data on $path")
     }
     assertTrue("${ctx("archive/2025")}#read" in result)
@@ -145,7 +145,7 @@ class PodContextPermissionResolverTest {
   @Test
   fun `readable, writable and manageable are reported independently`() {
     registered("notes", "notes/work", "diary")
-    val raw = setOf("${ctx("notes")}#manage", "${ctx("diary")}#read")
+    val raw = setOf("${ctx("notes")}#manage**", "${ctx("diary")}#read")
     val effective = resolver.describeEffectivePermissions(
       effectiveScopes = resolver.expandSubtrees(raw, podId, podBaseUrl),
       rawScopes = raw,

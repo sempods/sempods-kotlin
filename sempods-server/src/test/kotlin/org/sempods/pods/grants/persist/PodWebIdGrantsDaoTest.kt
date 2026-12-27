@@ -163,7 +163,7 @@ class PodWebIdGrantsDaoTest : SempodsIntegrationTest() {
     podWebIdGrantsDao.addGrants(
       podId = pod.id!!,
       webId = webId,
-      grants = listOf("$ctx#read", "$ctx#write", "$ctx#manage", "$sibling#read"),
+      grants = listOf("$ctx#read", "$ctx#write", "$ctx#manage**", "$sibling#read"),
       grantedBy = null,
     )
 
