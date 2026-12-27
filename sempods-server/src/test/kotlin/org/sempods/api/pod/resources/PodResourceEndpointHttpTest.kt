@@ -1123,14 +1123,11 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `GET with write** on a context root returns statements from a slash-delimited descendant`() = withSetup {
-    // Read-side counterpart to "PUT with write** grant … descendant". A service token
-    // carrying only `<R>#write**` must reach `<R>/...` for reads too — otherwise a client
-    // can write `<R>/events/abc` and immediately get 404 on GET. See
-    // `SPS-GRANT-007` (sempods-spec).
+  fun `GET with read** on a context root returns statements from a slash-delimited descendant`() = withSetup {
+    // Read-side counterpart to "PUT with write** on a context root … descendant" (`SPS-GRANT-007`).
     val pod = sempodsTestFactory.newPod()
     val (rootContextUri, childContextUri) = registerRootAndChild(pod)
-    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#write**"))
+    val subtreeToken = mintScopedToken(pod.name, listOf("${rootContextUri}#read**", "${rootContextUri}#write**"))
     val eventUri = sempodsTestFactory.eventUri(podName = pod.name)
     val nameLiteral = "manage-descendant-read-${TestUtil.randomId()}"
     putNQuads(pod.name, subtreeToken, eventUri, childContextUri, """
@@ -1140,7 +1137,7 @@ class PodResourceEndpointHttpTest : SempodsIntegrationTest() {
 
     val read = podAs(pod.name, bearer = subtreeToken).resources().getText(eventUri.toString(), SempodsGraphFormat.N_QUADS)
 
-    assertEquals(200, read.status, "write** on '$rootContextUri' must authorize reads on descendant '$childContextUri'")
+    assertEquals(200, read.status, "read** on '$rootContextUri' must authorize reads on descendant '$childContextUri'")
     assertTrue(read.body.orEmpty().contains(nameLiteral), "the read should include the literal stored in the descendant context")
   }
 

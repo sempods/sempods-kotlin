@@ -106,7 +106,7 @@ internal class PodServiceClientManagementTest : PodBrowserFlowTest() {
   @Test
   fun `a replace reaches an operator's registration, which rotation and removal do not`() {
     val owned = Owned()
-    val sandbox = "${owned.context("apps/backup")}#manage"
+    val sandbox = "${owned.context("apps/backup")}#manage**"
     val provisioned = serviceClients.register(owned.pod, "backup", setOf(sandbox)).registration
     val manager = manager(owned)
 
@@ -140,7 +140,7 @@ internal class PodServiceClientManagementTest : PodBrowserFlowTest() {
     val service = serviceClients.registerProvisional(owned.pod, "notes", emptyList()).registration
     val namespace = owned.contextUri.substringBeforeLast('/')
 
-    for (scope in listOf("public-read", "openid", "$namespace#manage", "${owned.pod.baseUrl}#manage", "$namespace/absent#read", " ${owned.readScope}")) {
+    for (scope in listOf("public-read", "openid", "$namespace#manage**", "${owned.pod.baseUrl}#manage**", "$namespace/absent#read", " ${owned.readScope}")) {
       val result = management.replaceGrants(owned.pod, manager(owned), service.clientId, 0L, setOf(owned.readScope, scope))
       assertEquals(PodServiceClientManagementRefusal.UNGRANTABLE, assertIs<PodServiceClientManagementResult.Refused>(result).reason, scope)
     }
@@ -220,7 +220,7 @@ internal class PodServiceClientManagementTest : PodBrowserFlowTest() {
   @Test
   fun `an operator-provisioned client's grants are decided at this consent too`() {
     val owned = Owned()
-    val sandbox = "${owned.context("apps/backend")}#manage"
+    val sandbox = "${owned.context("apps/backend")}#manage**"
     val provisioned = serviceClients.register(owned.pod, "backend", setOf(sandbox)).registration
 
     val answered = confirmServiceConsent(owned, provisioned.clientId, setOf(owned.readScope))

@@ -52,7 +52,7 @@ class PodServiceClientStore @Inject constructor(
    * plaintext secret — the only moment the secret is available outside the registering caller.
    *
    * Each scope is validated against [podScopeValidator]: only well-formed context grants
-   * (`<context-iri>#` and one of `read`, `read**`, `write`, `write**`, `manage`) inside the pod's
+   * (`<context-iri>#` and one of `read`, `read**`, `write`, `write**`, `manage**`) inside the pod's
    * own namespace are accepted. OIDC scopes (`openid`, `offline_access`) and the `public-read`
    * pseudo-scope are not applicable to service clients (no person behind
    * the token, no public-anonymous use case) and are rejected. Any other malformed

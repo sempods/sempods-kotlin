@@ -98,7 +98,7 @@ class PodServiceClientProvisioningTest : SempodsStoreTest() {
   fun `an existing registration keeps its grants, whatever the caller asks for`() {
     // The owner decides a service's grants once it exists, so provisioning never writes them.
     val pod = pod()
-    val narrow = setOf("${sempodsUriBuilder.buildContext(pod.name, "apps/notes/public")}#manage")
+    val narrow = setOf("${sempodsUriBuilder.buildContext(pod.name, "apps/notes/public")}#manage**")
     val first = provisioned(provision(pod, scopes = narrow))
 
     assertEquals(
@@ -130,7 +130,7 @@ class PodServiceClientProvisioningTest : SempodsStoreTest() {
     sempodsTestFactory.newPod(createPublicContext = false).toHostedPod(sempodsUriBuilder)
 
   private fun manageScope(pod: HostedPod) =
-    "${sempodsUriBuilder.buildContext(pod.name, "apps/$CLIENT_ID")}#manage"
+    "${sempodsUriBuilder.buildContext(pod.name, "apps/$CLIENT_ID")}#manage**"
 
   private fun provision(
     pod: HostedPod,

@@ -245,7 +245,7 @@ class ControlPlaneFromJavaTest {
   void readsAMintedRegistration() throws IOException {
     status = 200;
     body = "{\"result\":\"provisioned\",\"clientId\":\"notes-app\",\"registrationId\":\"r1\",\"secretId\":\"s1\","
-        + "\"scopes\":[\"https://pods.example/alice/_system/contexts/apps/notes#manage\"],"
+        + "\"scopes\":[\"https://pods.example/alice/_system/contexts/apps/notes#manage**\"],"
         + "\"contextRoot\":\"https://pods.example/alice/_system/contexts/apps/notes\","
         + "\"secret\":\"sc_secret\"}";
 
@@ -262,7 +262,7 @@ class ControlPlaneFromJavaTest {
         "https://pods.example/alice/_system/contexts/apps/notes",
         minted.getContextRoot().toString());
     assertEquals(
-        Set.of("https://pods.example/alice/_system/contexts/apps/notes#manage"),
+        Set.of("https://pods.example/alice/_system/contexts/apps/notes#manage**"),
         minted.getScopes());
     assertTrue(paths.get(0).endsWith("/_system/admin/pods/alice/service-clients/notes-app"), paths.get(0));
   }

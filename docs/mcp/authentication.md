@@ -1,7 +1,7 @@
 # MCP authentication — how this implementation realises it (IST)
 
 **The contract is [`spec/modules/mcp.md`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md)**: the three authentication modes
-([`SPS-MCP-005`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-005) to [`SPS-MCP-008`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-008)), the bearer challenge
+([`SPS-MCP-005`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-005) to [`SPS-MCP-007`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-007)), the bearer challenge
 ([`SPS-MCP-009`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-009)), the `authorize` tool and its `reauthorize` argument
 ([`SPS-MCP-010`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-010) to [`SPS-MCP-014`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-014),
 [`SPS-MCP-029`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-029)), and registration dedup
@@ -30,16 +30,18 @@ asks for something that needs more than public-read.
                                  │  reauthorize=false   │  reauthorize=true
 ─────────────────────────────────┼──────────────────────┼──────────────────────────
  anonymous, or a bearer with no  │  401 + WWW-Auth      │  401 + WWW-Auth
- context grant that reads        │  (replay challenge   │  (replay challenge
- (public-read, manage)           │   recorded)          │   recorded)
- bearer reading a context        │  no-op JSON ack      │  401 + WWW-Auth
-                                 │                      │  (refresh tokens revoked,
+ grant that reads or writes a    │  (replay challenge   │  (replay challenge
+ context (public-read, manage**) │   recorded)          │   recorded)
+ bearer reading or writing       │  no-op JSON ack      │  401 + WWW-Auth
+ a context                       │                      │  (refresh tokens revoked,
                                  │                      │   replay challenge recorded)
 ```
 
-`public-read` reaches only what every visitor reads, and `manage` reads and
-writes nothing, so neither counts as reading a context
+`public-read` reaches only what every visitor reads, and `manage**` reads and
+writes nothing, so neither counts
 ([`SPS-MCP-011`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-011)).
+A bearer holding `inbox#write` alone is acknowledged: it can do its work, and
+asking again would not make it read.
 
 The 401 carries `WWW-Authenticate: Bearer
 resource_metadata="<…/.well-known/oauth-protected-resource>"`; the MCP
@@ -56,11 +58,11 @@ verify a client picked up the trigger.
 `reauthorize=true` is used to *extend* an existing grant (request more
 contexts) without losing the current session. The challenge of a
 `reauthorize=false` call is recorded too: the person may approve no more
-than before, such as `manage` alone, and the replay then still reads
-nothing. It is recorded apart from the `reauthorize=true` challenges, and
+than before, such as `manage**` alone, and the replay then still reads
+and writes nothing. It is recorded apart from the `reauthorize=true` challenges, and
 only a call that would be challenged otherwise consumes it, so a plain
 call never answers another client's explicit reauthorization. A plain
-call acknowledged because its bearer reads a context drops the caller's
+call acknowledged because its bearer reads or writes a context drops the caller's
 own pending challenge, so it cannot acknowledge a later call that needs
 the flow again. Two
 near-indistinguishable calls share the same arguments:

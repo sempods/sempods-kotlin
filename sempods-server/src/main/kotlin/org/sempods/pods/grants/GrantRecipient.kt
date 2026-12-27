@@ -19,7 +19,10 @@ internal sealed interface GrantRecipient<out R : GrantReplacement> {
     val part: Part = Part.ALL,
   ) : GrantRecipient<GrantReplacement.Replaced>
 
-  /** A data consent leaves the namespace grant alone. Its own consent only adds that grant. */
+  /**
+   * A data consent leaves the grants on the context namespace alone ([GrantReach.namespaceGrants]).
+   * The consent for `manage**` there only adds that grant.
+   */
   enum class Part { ALL, DATA, MANAGEMENT }
 
   /**

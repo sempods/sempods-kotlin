@@ -27,9 +27,9 @@ data class SempodsCredentials @JvmOverloads constructor(
   val restrictedContexts: Set<URI>?,
   val oauthClientId: String? = null,
   /**
-   * Effective scope set used for authorization decisions: the stored grants, and a plain
-   * `<C>#read|write|manage` for every registered context a subtree grant among them reaches, so the
-   * read and write paths agree. See [PodContextPermissionResolver.expandSubtrees].
+   * Effective scope set used for authorization decisions: the stored grants, and `<C>#read`,
+   * `<C>#write` or `<C>#manage**` for every registered context a subtree grant among them reaches,
+   * so the read and write paths agree. See [PodContextPermissionResolver.expandSubtrees].
    */
   val oauthScopes: Set<String> = emptySet(),
   /**

@@ -7,8 +7,8 @@ A pod checks who calls and which contexts that caller may use. A **grant** is a 
 each request. A token identifies the caller; its OAuth **scopes** carry coarse capabilities such
 as `public-read`. Context grants never travel inside the token.
 
-For example, Alice lets Notes Sync write her notes context. The service can read and write that
-context, but cannot read her contacts. Removing the grant stops further access on the next request,
+For example, Alice lets Notes Sync read and edit her notes context: it holds `notes#read` and
+`notes#write`. It cannot read her contacts. Removing the grant stops further access on the next request,
 even if the service still holds an unexpired token. It cannot erase copies already downloaded.
 
 ## Choose a flow

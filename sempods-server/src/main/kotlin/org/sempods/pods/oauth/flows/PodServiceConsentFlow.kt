@@ -38,7 +38,7 @@ import java.time.Instant
  * do from the token endpoint and `GET /contexts`, the way it uses that access.
  *
  * Only the owner approves. An ordinary confirmation replaces individual context grants, keeping
- * any namespace grant. `authority=manage-areas` adds the namespace grant alone. Both check the
+ * those on the context namespace. `authority=manage-areas` adds `manage**` there alone. Both check the
  * version the screen was rendered at ([ConsentServiceRecipient]) and activate a provisional
  * registration in the same write.
  *
@@ -76,7 +76,7 @@ class PodServiceConsentFlow @Inject internal constructor(
     val state = suppliedState(request.state)
     val authority = request.authority?.trim()?.takeIf { it.isNotEmpty() }
     val manageAreas = authority == ConsentSelection.MANAGE_AREAS
-    val namespaceGrant = GrantReach(pod.baseUrl).manageAll
+    val reach = GrantReach(pod.baseUrl)
     val management = when (authority) {
       null, ConsentSelection.MANAGE_AREAS -> false
       // Offered only where `:sempods-pod-management` is installed: it serves what the authority does.
@@ -152,7 +152,8 @@ class PodServiceConsentFlow @Inject internal constructor(
         clientName = registration.label,
         registeredAt = registration.createdAt,
         activationExpiresAt = registration.pendingUntil,
-        managesAll = namespaceGrant in registration.scopes,
+        managesAll = reach.manageAll in registration.scopes,
+        readsAll = reach.readAll in registration.scopes,
         manageAreas = manageAreas,
         contexts = contexts,
         csrfToken = csrf,
@@ -211,7 +212,8 @@ class PodServiceConsentFlow @Inject internal constructor(
       return PodServiceConsentResult.Answered(PodServiceConsentOutcome.CANCELLED, target, binding.state)
     }
     val scopes = ConsentSelection.postedScopes(form.scopes)
-    val namespaceGrant = GrantReach(pod.baseUrl).manageAll
+    val reach = GrantReach(pod.baseUrl)
+    val namespaceGrant = reach.manageAll
     val creating = !form.newContexts.isNullOrEmpty() || !form.newContextScopes.isNullOrEmpty()
     if (service.management) {
       if (scopes.isNotEmpty() || creating || form.durable ||
@@ -234,10 +236,10 @@ class PodServiceConsentFlow @Inject internal constructor(
       if (registration == null) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SERVICE_REMOVED)
       podGrantsFacade.replaceGrants(pod, recipient, registration.scopes + namespaceGrant, identity.webId) to emptyList()
     } else {
-      if (namespaceGrant in scopes) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
+      if (scopes.any(reach.namespaceGrants::contains)) return PodServiceConsentResult.Refused(PodServiceConsentRefusal.SELECTION_REFUSED)
       val offer = ConsentSelection.Offer(binding.offeredGrants, publicRead = false, contextCreation = binding.contextCreationOffered)
       val submission = ConsentSelection.Submission(scopes, form.newContexts, form.newContextScopes)
-      val kept = registration?.scopes.orEmpty().intersect(setOf(namespaceGrant))
+      val kept = registration?.scopes.orEmpty().intersect(reach.namespaceGrants)
       fun confirmNothing() = podGrantsFacade.replaceGrants(pod, recipient, kept, grantedBy = identity.webId)
       when (val parsed = consentSelection.parse(pod, submission, offer)) {
         ConsentSelection.Parsed.Empty -> confirmNothing() to emptyList()
@@ -369,7 +371,7 @@ internal data class PodServiceConsentRequest(
   val clientId: String?,
   val redirectUri: String?,
   val state: String?,
-  /** `manage` for pod administration, `manage-areas` for the namespace grant, absent for data. */
+  /** `manage` for pod administration, `manage-areas` for `manage**` on the namespace, absent for data. */
   val authority: String? = null,
 )
 
@@ -399,8 +401,9 @@ internal data class PodServiceConsentForm(
  * @param clientName the name the service registered with: its own claim, which any registration may
  *   make. [clientId] and [registeredAt] are the pod's facts beside it.
  * @param activationExpiresAt when a provisional registration expires, `null` on an active one.
- * @param managesAll whether the service holds the namespace grant.
- * @param manageAreas whether this screen offers the namespace grant alone.
+ * @param managesAll whether the service holds `manage**` on the context namespace, and [readsAll]
+ *   whether it holds `read**` there. Saving the areas keeps both.
+ * @param manageAreas whether this screen offers `manage**` on the context namespace alone.
  * @param management whether the page offers the authority to manage the pod instead of contexts.
  * @param managementHeld whether the service holds that authority already.
  */
@@ -412,6 +415,7 @@ internal data class PodServiceConsentScreen(
   val registeredAt: Instant,
   val activationExpiresAt: Instant?,
   val managesAll: Boolean,
+  val readsAll: Boolean,
   val manageAreas: Boolean,
   val contexts: List<PodConsentContext>,
   val csrfToken: String,
@@ -427,7 +431,7 @@ internal data class PodServiceConsentScreen(
    */
   val contextLifecycle: Boolean = true,
   /**
-   * Whether a `manage` this service holds sees and withdraws others' access: only where this pod
+   * Whether a `manage**` this service holds sees and withdraws others' access: only where this pod
    * serves the grant routes (`:sempods-pod-management`). It gives none either way
    * ([PodGrantManagement.setPerson]).
    */

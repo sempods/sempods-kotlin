@@ -22,16 +22,17 @@ class PodScopeValidatorTest {
   }
 
   @Test
-  fun `the context namespace takes manage only, and nothing above it anchors a grant`() {
-    // A subtree grant reaches every context below its anchor, so an ancestor of the namespace would
-    // reach the whole pod. The namespace itself anchors `manage`, which reads and writes nothing
-    // (`SPS-GRANT-005`, `SPS-GRANT-006`); a data grant there would read the whole pod.
+  fun `the context namespace takes read and manage subtree grants, and nothing above it anchors a grant`() {
+    // `SPS-GRANT-005`, `SPS-GRANT-007`: both reach every context on the pod. The namespace is no
+    // context itself, so an exact right has nothing to reach there.
     val namespace = "https://sempods.org/my-pod/_system/contexts"
-    assertIs<ScopeValidationResult.Context>(validator.validate(scope = "$namespace#manage", podBaseUrl = podBaseUrl))
-    for (permission in listOf("read", "read**", "write", "write**")) {
+    for (permission in listOf("read**", "manage**")) {
+      assertIs<ScopeValidationResult.Context>(validator.validate(scope = "$namespace#$permission", podBaseUrl = podBaseUrl))
+    }
+    for (permission in listOf("read", "write", "write**", "manage")) {
       assertIs<ScopeValidationResult.Invalid>(
         validator.validate(scope = "$namespace#$permission", podBaseUrl = podBaseUrl),
-        "'$namespace#$permission' would reach the data of every context on the pod",
+        "'$namespace#$permission'",
       )
     }
     for (root in listOf(
@@ -40,12 +41,21 @@ class PodScopeValidatorTest {
       "https://sempods.org/my-pod",
       "https://sempods.org/my-pod/",
     )) {
-      for (permission in listOf("manage", "write**")) {
+      for (permission in listOf("read**", "write**", "manage**")) {
         assertIs<ScopeValidationResult.Invalid>(
           validator.validate(scope = "$root#$permission", podBaseUrl = podBaseUrl),
           "'$root#$permission' is at or above the context namespace",
         )
       }
+    }
+  }
+
+  @Test
+  fun `a permission outside the vocabulary is refused`() {
+    // `SPS-GRANT-006`. `manage` exists as `manage**` alone.
+    val family = "https://sempods.org/my-pod/_system/contexts/family"
+    for (permission in listOf("manage", "*", "append", "manage*", "Read", "read**/", "")) {
+      assertIs<ScopeValidationResult.Invalid>(validator.validate(scope = "$family#$permission", podBaseUrl = podBaseUrl), "'$permission'")
     }
   }
 

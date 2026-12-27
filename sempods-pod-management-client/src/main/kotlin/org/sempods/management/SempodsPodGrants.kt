@@ -24,10 +24,10 @@ import java.util.Base64
  *
  * | Bearer | Reaches |
  * |---|---|
- * | An application's, whose grants include `manage` — `{pod}/_system/contexts#manage`, which the owner can delegate as "every context", or `manage` on a subtree — or a service's whose own grants include one | the grants anchored at or below that anchor. A service's [setPerson] answers `403` |
+ * | An application's, whose grants include `manage**` — `{pod}/_system/contexts#manage**`, which the owner can delegate as "every context", or `manage**` on a subtree — or a service's whose own grants include one | the grants anchored at or below that anchor. A service's [setPerson] answers `403` |
  * | A service's holding the pod's management authority, carrying `grants:manage` | every grant |
  *
- * An application's `manage` holds as long as the person who delegated it still holds it: once the
+ * An application's `manage**` holds as long as the person who delegated it still holds it: once the
  * owner no longer owns the pod, their console is answered `403`. A pod without these routes answers
  * [counts], [holders] and [setPerson] with `404`, and a withdrawal or a revocation with `false`.
  *
@@ -54,8 +54,8 @@ import java.util.Base64
  * | The pod answers | Means |
  * |---|---|
  * | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | the token is unknown, expired or withdrawn |
- * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's |
- * | `403` with `error="insufficient_scope"` | no `manage` of the token's reaches the context, or the person behind it no longer holds that `manage`; [revokeApp], [revokeDelegation]: one of the app's grants, or its authority to manage the pod, lies outside the token's reach; [setPerson] by a service holding `manage`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
+ * | `400` | [setPerson]: the WebID is not an absolute `http` or `https` IRI, or it is the owner's; or the permissions are none this context takes, such as `write` on `{pod}/_system/contexts` |
+ * | `403` with `error="insufficient_scope"` | no `manage**` of the token's reaches the context, or the person behind it no longer holds that `manage**`; [revokeApp], [revokeDelegation]: one of the app's grants, or its authority to manage the pod, lies outside the token's reach; [setPerson] by a service holding `manage**`; the service's authority ended with a change of owner, or [setPerson]: the owner approved the authority before it could share data, and approves it again at the service consent |
  * | `404` | [holders], [setPerson]: no such context, or a pod without these routes. A withdrawal or a revocation answers `false` instead |
  * | `409` | a withdrawal: the holder reaches the context only through an ancestor; the error document's `inherited_from` names it |
  * | `412` | [withdrawService]: the grants changed since [SempodsGrantService.grantsVersion]; read them again |
@@ -94,6 +94,9 @@ class SempodsPodGrants(
    * wider one reaches no app until the person delegates it. A grant inherited from an ancestor's
    * subtree grant stays as it is. To withdraw them all, [withdrawPerson].
    *
+   * No permission implies another: `WRITE` alone lets the person add, replace and delete, and read
+   * nothing. To let them read and edit, name `READ` and `WRITE`.
+   *
    * Sending it again sets the same grants. The pod checks no version here: two consoles setting the
    * same person's grants on the same context at the same moment can leave both sets, and the next
    * set replaces them.
@@ -130,7 +133,7 @@ class SempodsPodGrants(
 
   /**
    * Withdraws what the owner delegated to [clientId] on [contextIri]. `true` for `204`, `false` for
-   * `404`. The owner's console withdraws its own delegation this way, on the context its `manage` is
+   * `404`. The owner's console withdraws its own delegation this way, on the context its `manage**` is
    * anchored at; a console another person delegated to, with [withdrawDelegation].
    */
   @Throws(IOException::class)
@@ -146,11 +149,11 @@ class SempodsPodGrants(
    * revoke within the token's reach, or a pod without this route, which still lists the app in
    * [holders].
    *
-   * The token's `manage` must reach every grant the app holds. Refresh tokens and a feature scope
+   * The token's `manage**` must reach every grant the app holds. Refresh tokens and a feature scope
    * such as `public-read` belong to no context and end with those grants. An app holding an authority
-   * to manage the pod, or nothing anchored at a context, takes `manage` on every context. A token
+   * to manage the pod, or nothing anchored at a context, takes `manage**` on every context. A token
    * reaching some of that but not all is refused with a [SempodsStatusException] carrying `403`:
-   * [withdrawApp] on each context within its reach withdraws the grants there, and only `manage` on
+   * [withdrawApp] on each context within its reach withdraws the grants there, and only `manage**` on
    * every context ends the authority.
    */
   @Throws(IOException::class)

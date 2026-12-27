@@ -161,7 +161,7 @@ Service consent and the management API check the grants version they read. Their
 [Consent](service-clients.md#consent) and [Managing service clients](service-clients.md#managing-service-clients).
 
 Delegated data consent replaces the individual grants for one app and WebID. A separate
-[management consent](oauth.md#managing-all-areas) adds the namespace grant. Neither writes the
+[management consent](oauth.md#managing-all-areas) adds `manage**` on the context namespace. Neither writes the
 other's grants back from a snapshot. Two concurrent data confirmations can leave a combined
 selection ([#338](https://github.com/sempods/sempods-kotlin/issues/338)).
 
@@ -173,9 +173,10 @@ from removing management along with individual grants or misreading the shorter 
 0.3 still accepts these tokens; [#341](https://github.com/sempods/sempods-kotlin/issues/341) removes them.
 A page a 0.3 node rendered recorded its rows without their permissions. A 0.4 node refuses a
 submission from it that ticks an existing context, and authorization restarts. Data access on a
-context the page creates still applies. A `manage` box is refused the same way from every page that
-did not say what `manage` lets the app do with others' access: a 0.3 page, an unbound one, and one
-a 0.4 node rendered before the dialog said it.
+context the page creates still applies. A box for managing is refused the same way from every page
+that did not say what it lets the app do with others' access. An open page from before the
+[grant conversion](../../../docs/migration/0.4.md#operator-actions) posts "Read and edit" as writing
+alone, which is why the conversion deletes the open pages.
 
 ## Upgrading old delegations
 

@@ -38,7 +38,7 @@ const val SERVICE_CLIENTS_MANAGE_SCOPE = "service-clients:manage"
  * hour.
  *
  * Without it a bearer is an application whatever its `sub` names, and creates, replaces or deletes
- * only what a `manage` grant reaches (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
+ * only what a `manage**` grant reaches (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
  * context must not delete the rest of the pod because the person behind its token owns it. The
  * second of [PodScopeValidator.privilegedFeatureScopes]; it reaches no data.
  */
@@ -112,17 +112,17 @@ class PodScopeValidator {
     }
     // A subtree grant reaches every context below its anchor ([GrantReach]), so an ancestor of the
     // context namespace would reach every context on the pod. The namespace itself is the one anchor
-    // above a context, and only for `manage`, which reads and writes nothing (`SPS-GRANT-005`,
-    // `SPS-GRANT-006`): `{pod}/_system/contexts#read**` would read the whole pod. Everything above
-    // it — `{pod}/_system`, the pod — anchors nothing.
+    // above a context, and takes `read**` and `manage**` alone (`SPS-GRANT-005`): nothing writes a
+    // whole pod by one grant. Everything above it — `{pod}/_system`, the pod — anchors nothing.
     //
     // Stated as "no ancestor of the namespace" rather than "must be under it": the second would
     // also retire the older context shapes `ContextPathRules` records, which is a different rule with
     // a different blast radius.
     if (contextUri == reach.namespace) {
-      if (permission != ScopePermission.manage) {
+      if (permission !in ScopePermission.onNamespace) {
         return ScopeValidationResult.Invalid(
-          "the context namespace '${reach.namespace}' takes 'manage' only, which reaches no data",
+          "the context namespace '${reach.namespace}' takes only " +
+            ScopePermission.onNamespace.joinToString(" and ") { "'${it.value}'" },
         )
       }
     } else if (reach.isAtOrAboveNamespace(contextUri)) {
@@ -207,12 +207,13 @@ sealed interface ScopeValidationResult {
 }
 
 /**
- * The five permissions a grant names (`SPS-GRANT-006`), with what each allows within its reach and
- * how far that reaches (sempods-spec `spec/core/grants.md` §2). `**` is part of the permission, never
- * a wildcard. [GrantReach] is where the reach and the intersection are computed.
+ * The five permissions a grant names (`SPS-GRANT-006`), with the one action each allows and how far
+ * it reaches (sempods-spec `spec/core/grants.md` §2). `**` is part of the permission, never a
+ * wildcard. [GrantReach] is where the reach and the intersection are computed.
  *
- * `manage` administers: the grants anchored within its reach, and creating and deleting contexts
- * there. It reads and writes nothing (`SPS-GRANT-009`).
+ * None implies another: who reads and writes a context holds a grant for each. `manage**`
+ * administers — the grants anchored within its reach, and creating and deleting contexts there —
+ * and reads and writes nothing (`SPS-GRANT-009`). It has no form for one context alone.
  */
 enum class ScopePermission(
   val value: String,
@@ -227,12 +228,18 @@ enum class ScopePermission(
 ) {
   read("read", reads = true, writes = false, administers = false, subtree = false),
   readSubtree("read**", reads = true, writes = false, administers = false, subtree = true),
-  write("write", reads = true, writes = true, administers = false, subtree = false),
-  writeSubtree("write**", reads = true, writes = true, administers = false, subtree = true),
-  manage("manage", reads = false, writes = false, administers = true, subtree = true),
+  write("write", reads = false, writes = true, administers = false, subtree = false),
+  writeSubtree("write**", reads = false, writes = true, administers = false, subtree = true),
+  manageSubtree("manage**", reads = false, writes = false, administers = true, subtree = true),
   ;
 
+  /** Whether it reaches statements at all, to read or to write them. `manage**` does not. */
+  val reachesData: Boolean get() = reads || writes
+
   companion object {
+    /** What the context namespace itself takes, each reaching every context of the pod (`SPS-GRANT-005`). */
+    val onNamespace: Set<ScopePermission> = setOf(readSubtree, manageSubtree)
+
     /** The permission [value] spells, or `null` where the grant grammar has no such permission. */
     fun of(value: String): ScopePermission? = entries.firstOrNull { it.value == value }
 
@@ -244,12 +251,12 @@ enum class ScopePermission(
     internal fun ofGrant(grant: String): ScopePermission? = of(grant.substringAfterLast('#', missingDelimiterValue = ""))
 
     /**
-     * The permission allowing exactly what is asked for, or `null` where none does: no permission
-     * reads or writes and also administers, and `manage` always reaches the subtree.
+     * The permission allowing exactly what is asked for, or `null` where none does: each allows one
+     * action, and administering always reaches the subtree.
      */
     fun of(reads: Boolean, writes: Boolean, administers: Boolean, subtree: Boolean): ScopePermission? =
       entries.firstOrNull {
-        it.reads == (reads || writes) && it.writes == writes && it.administers == administers && it.subtree == subtree
+        it.reads == reads && it.writes == writes && it.administers == administers && it.subtree == subtree
       }
   }
 }

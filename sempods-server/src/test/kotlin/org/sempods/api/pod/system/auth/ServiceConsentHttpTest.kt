@@ -86,7 +86,7 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val root = owned.context("r")
     owned.context("r-other")
     val service = services.register(owned.pod)
-    confirm(owned, service, setOf("$root#write**", "$root#manage"))
+    confirm(owned, service, setOf("$root#write**", "$root#manage**"))
     val token = services.accessToken(owned.pod, service)
 
     val created = createContext(owned, "r/x", token)
@@ -105,7 +105,7 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val owned = ownedPod()
     val notes = owned.context("notes")
     val service = services.register(owned.pod)
-    val everyContext = "${podBase(owned.pod)}/_system/contexts#manage"
+    val everyContext = "${podBase(owned.pod)}/_system/contexts#manage**"
     val page = services.page(services.open(owned.pod, service.clientId, owned.cookie, authority = "manage-areas"))
     assertEquals(setOf(everyContext), page.offered)
     assertTrue(page.ticked.isEmpty())
@@ -123,7 +123,7 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val owned = ownedPod()
     val read = setOf("${owned.context("notes")}#read")
     val service = services.register(owned.pod)
-    val all = "${podBase(owned.pod)}/_system/contexts#manage"
+    val all = "${podBase(owned.pod)}/_system/contexts#manage**"
     fun page(authority: String? = null) =
       services.page(services.open(owned.pod, service.clientId, owned.cookie, authority = authority, language = "de-CH"))
     fun management() = page("manage-areas")
@@ -448,10 +448,10 @@ class ServiceConsentHttpTest : SempodsIntegrationTest() {
     val service = services.register(owned.pod)
     val page = services.page(services.open(owned.pod, service.clientId, owned.cookie))
 
-    val confirmed = flow.submit(page, owned.cookie, scopes = emptySet(), newContexts = mapOf("syncer" to setOf("manage")))
+    val confirmed = flow.submit(page, owned.cookie, scopes = emptySet(), newContexts = mapOf("syncer" to setOf("manage**")))
 
     assertEquals(200, confirmed.statusCode, confirmed.responseBody)
-    assertEquals(setOf("${owned.contextIri("syncer")}#manage"), stored(owned, service).scopes)
+    assertEquals(setOf("${owned.contextIri("syncer")}#manage**"), stored(owned, service).scopes)
   }
 
   @Test

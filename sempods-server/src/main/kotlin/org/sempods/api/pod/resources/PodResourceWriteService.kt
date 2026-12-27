@@ -156,27 +156,22 @@ class PodResourceWriteService @Inject constructor(
           resource = resourceUri.toIri(),
         )
       ) as ObjectNode
+      // The patch by itself first: a caller who may not read [contextUri] hears what is wrong with
+      // the body, and of the stored statements only that they do not merge (`SPS-GRANT-024`).
+      val mayRead = credentials.restrictedContexts?.contains(contextUri) != false
+      if (!mayRead) replacementModelOrThrow(applyVanillaJsonMergePatch(null, patch), resourceUri, contextUri, credentials)
+
       val merged = applyVanillaJsonMergePatch(currentDocument, patch)
       if (!merged.isObject) {
         throw WebApplicationException(
           Response.status(400).entity("merge patch result must be a JSON object").type(MediaType.TEXT_PLAIN).build()
         )
       }
-      // `@id` survives the merge naturally (canonical document carries it, patch is required to
-      // match if it sets one), but re-pin defensively so a removed `@id` cannot fall through.
-      (merged as ObjectNode).put("@id", resourceUri.toString())
-
-      val patchedModel = parseRequestModelOrThrow(
-        contentTypeHeader = "application/ld+json",
-        body = objectMapper.writeValueAsString(merged),
-      )
-      validateReplacementModelOrThrow(
-        model = patchedModel,
-        resourceUri = resourceUri,
-        targetContextUri = contextUri,
-        allowEmptyModel = true,
-        credentials = credentials,
-      )
+      val patchedModel = try {
+        replacementModelOrThrow(merged, resourceUri, contextUri, credentials)
+      } catch (e: WebApplicationException) {
+        throw if (mayRead) e else badRequest("the patch does not merge with what is stored; replace the resource instead")
+      }
 
       podFacade.patchResource(
         pod = credentials.pod,
@@ -185,6 +180,30 @@ class PodResourceWriteService @Inject constructor(
         replacementModel = patchedModel,
       )
     }
+  }
+
+  /** The statements [document], a merge patch's result, stands for, checked as a replacement of [resourceUri]. */
+  private fun replacementModelOrThrow(
+    document: JsonNode,
+    resourceUri: URI,
+    contextUri: URI,
+    credentials: SempodsCredentials,
+  ): Model {
+    // `@id` survives the merge naturally (canonical document carries it, patch is required to
+    // match if it sets one), but re-pin defensively so a removed `@id` cannot fall through.
+    (document as ObjectNode).put("@id", resourceUri.toString())
+    val model = parseRequestModelOrThrow(
+      contentTypeHeader = "application/ld+json",
+      body = objectMapper.writeValueAsString(document),
+    )
+    validateReplacementModelOrThrow(
+      model = model,
+      resourceUri = resourceUri,
+      targetContextUri = contextUri,
+      allowEmptyModel = true,
+      credentials = credentials,
+    )
+    return model
   }
 
   /**

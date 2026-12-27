@@ -291,7 +291,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
       podId = podId,
       appId = "did:web:cascade-test.example",
       webId = webIdFor(pod.name),
-      grants = listOf("$rootContext#manage"),
+      grants = listOf("$rootContext#manage**"),
       grantedBy = "test",
     )
 
@@ -300,7 +300,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
     assertFalse(podContextsDao.exists(podId, rootContext.toString()), "root context gone")
     assertTrue(podContextsDao.exists(podId, subContext.toString()), "sub-context untouched")
     val grants = podGrantsDao.fetchGrantStrings(podId, "did:web:cascade-test.example", listOf(webIdFor(pod.name)))
-    assertFalse(grants.any { it == "$rootContext#manage" }, "root manage grant gone")
+    assertFalse(grants.any { it == "$rootContext#manage**" }, "root manage grant gone")
   }
 
   @Test
@@ -317,7 +317,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
       podId = podId,
       appId = "did:web:cascade-test.example",
       webId = webIdFor(pod.name),
-      grants = listOf("$rootContext#manage", "$subContext#read"),
+      grants = listOf("$rootContext#manage**", "$subContext#read"),
       grantedBy = "test",
     )
 
@@ -326,7 +326,7 @@ class SempodsFacadeTest : SempodsIntegrationTest() {
     assertTrue(podContextsDao.exists(podId, rootContext.toString()), "root context untouched")
     assertFalse(podContextsDao.exists(podId, subContext.toString()), "sub-context gone")
     val grants = podGrantsDao.fetchGrantStrings(podId, "did:web:cascade-test.example", listOf(webIdFor(pod.name)))
-    assertTrue(grants.any { it == "$rootContext#manage" }, "root manage grant must survive")
+    assertTrue(grants.any { it == "$rootContext#manage**" }, "root manage grant must survive")
     assertFalse(grants.any { it == "$subContext#read" }, "sub-context grant must be gone")
   }
 

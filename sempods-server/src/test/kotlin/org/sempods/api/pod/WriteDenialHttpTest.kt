@@ -66,7 +66,7 @@ class WriteDenialHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod()
     // Manage somewhere else, so the caller is a manager — just not of the target.
     val elsewhere = register(pod, "apps/other-${randomId()}")
-    val token = mintScopedToken(pod.name, listOf("$elsewhere#manage"), webId = "https://id.test/${randomId()}")
+    val token = mintScopedToken(pod.name, listOf("$elsewhere#manage**"), webId = "https://id.test/${randomId()}")
 
     // `apps/notes` is a type root: the naming rules would refuse to create it, and that `400` must
     // not stand in for the denial while it is absent.
@@ -143,8 +143,8 @@ class WriteDenialHttpTest : SempodsIntegrationTest() {
   fun `a caller whose grant covers an absent context gets the missing-target answer`() {
     val pod = sempodsTestFactory.newPod()
     val root = register(pod, "apps/notes-${randomId()}")
-    // `write**` to write there, `manage` to create the context: `manage` alone reaches no data.
-    val manager = mintDelegatedToken(pod.name, listOf("$root#write**", "$root#manage"), webId = "https://id.test/${randomId()}")
+    // `write**` to write there, `manage**` to create the context: `manage**` alone reaches no data.
+    val manager = mintDelegatedToken(pod.name, listOf("$root#write**", "$root#manage**"), webId = "https://id.test/${randomId()}")
     val target = URI("$root/new-${randomId()}")
     val direct = sempodsUriBuilder.buildContext(pod.name, "tests/granted-${randomId()}")
     val directToken = mintScopedToken(pod.name, listOf("$direct#read", "$direct#write"), webId = "https://id.test/${randomId()}")

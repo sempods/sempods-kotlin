@@ -92,14 +92,14 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
       return (parse(json)["contexts"] as List<Map<String, Any?>>).single { it["context_iri"] == notes.toString() }
     }
 
-    // `SPS-CTX-034`: a `manage` grant is reported with or without the module.
-    val manages = mintDelegatedToken(pod.name, listOf("$notes#manage"), webId = "https://id.test/user")
+    // `SPS-CTX-034`: a `manage**` grant is reported with or without the module.
+    val manages = mintDelegatedToken(pod.name, listOf("$notes#manage**"), webId = "https://id.test/user")
     assertEquals(listOf("manage"), listed(manages)["permissions"])
     val managed = catalogue(manages, "application/n-quads").responseBody
     assertTrue(SempodsVocabulary.MANAGEABLE_CONTEXT in managed, managed)
     assertFalse(SempodsVocabulary.READABLE_CONTEXT in managed || SempodsVocabulary.WRITABLE_CONTEXT in managed, managed)
 
-    val writes = mintScopedToken(pod.name, listOf("$notes#write**"))
+    val writes = mintScopedToken(pod.name, listOf("$notes#read**", "$notes#write**"))
     assertEquals(listOf("read", "write"), listed(writes)["permissions"])
     val written = catalogue(writes, "application/n-quads").responseBody
     assertTrue(SempodsVocabulary.WRITABLE_CONTEXT in written, written)

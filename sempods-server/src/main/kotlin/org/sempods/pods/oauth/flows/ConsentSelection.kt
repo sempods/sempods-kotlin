@@ -38,11 +38,16 @@ internal class ConsentSelection @Inject constructor(
 ) {
 
   /**
-   * One row per registered context the person reaches. The namespace grant has its own screen.
+   * One row per registered context the person reaches. A grant on the context namespace is no row's:
+   * the page names it apart from them.
    *
    * A row offers what the person can delegate on it whole ([GrantReach.backs]), and what the
    * recipient holds anchored there now, which is what it is preset to. Never from a request: the
    * person always decides their own data topology.
+   *
+   * Writing what the recipient cannot read ([DataChoice.readable]) is offered only where the person
+   * can delegate no more reading with it, or the recipient holds such a choice already. Someone with
+   * `read` and `write**` is offered `read` with `write**`, and not `write**` alone.
    *
    * A row a subtree grant of the recipient reaches from above names that anchor in
    * [PodConsentContext.reachedVia]. Its own choice stays the grant anchored there: the recipient
@@ -51,9 +56,16 @@ internal class ConsentSelection @Inject constructor(
   fun rows(pod: HostedPod, userGrants: Set<String>, existingGrants: Set<String>): List<PodConsentContext> {
     val reach = GrantReach(pod.baseUrl)
     val held = permissionResolver.parse(userGrants, pod.baseUrl)
-    val existing = permissionResolver.parse(existingGrants - reach.manageAll, pod.baseUrl)
+    val existing = permissionResolver.parse(existingGrants - reach.namespaceGrants, pod.baseUrl)
 
     fun delegatable(wanted: List<ScopeValidationResult.Context>): Boolean = wanted.all { reach.backs(held, it) }
+
+    fun offered(choice: DataChoice, selected: DataChoice?, uri: String): Boolean = when {
+      choice == selected -> true
+      !delegatable(choice.grants(uri)) -> false
+      else -> choice.readable == choice || (selected != null && selected.readable != selected) ||
+        !delegatable(choice.readable.grants(uri))
+    }
 
     val contextUris = podFacade.getContexts(pod.name).map { it.toString() }
       .distinct()
@@ -69,15 +81,15 @@ internal class ConsentSelection @Inject constructor(
     return contextUris.map { uri ->
       val anchoredHere = existing.filter { it.contextUri == uri }.mapTo(mutableSetOf()) { it.permission }
       val selected = DataChoice.of(anchoredHere)
-      val manage = GrantReach.grant(uri, ScopePermission.manage)
+      val manage = GrantReach.grant(uri, ScopePermission.manageSubtree)
       PodConsentContext(
         uri = uri,
         relativePath = path(uri),
         options = DataChoice.entries
-          .filter { choice -> choice == selected || delegatable(choice.grants(uri)) }
+          .filter { choice -> offered(choice, selected, uri) }
           .map { choice -> GrantOption(value = choice.value(uri), choice = choice, selected = choice == selected) },
-        manageOffered = ScopePermission.manage in anchoredHere || delegatable(listOf(manage)),
-        manageGranted = ScopePermission.manage in anchoredHere,
+        manageOffered = manage.permission in anchoredHere || delegatable(listOf(manage)),
+        manageGranted = manage.permission in anchoredHere,
         // The nearest anchor, where several nest: it is the row a person changes to take this one.
         reachedVia = reach.subtreeAnchorAbove(existing, uri)?.let(::path),
       )
@@ -91,8 +103,8 @@ internal class ConsentSelection @Inject constructor(
    *   permission a row did not offer is as foreign as a row it did not render.
    * @param publicRead whether it rendered the `public-read` box.
    * @param contextCreation whether it let the person create contexts.
-   * @param manage whether a `manage` it posts counts as offered, on a row or on a context it creates:
-   *   not where the dialog did not say what `manage` does with others' access.
+   * @param manage whether a `manage**` it posts counts as offered, on a row or on a context it creates:
+   *   not where the dialog did not say what `manage**` does with others' access.
    */
   data class Offer(
     val grants: Set<String>,
@@ -108,9 +120,9 @@ internal class ConsentSelection @Inject constructor(
       else -> scope in grants
     }
 
-    /** Whether a `<context>#<permission>` field, a row's or a context's to create, names `manage`. */
+    /** Whether a `<context>#<permission>` field, a row's or a context's to create, administers. */
     fun isManage(field: String): Boolean =
-      ScopePermission.of(field.substringAfterLast('#', missingDelimiterValue = "")) == ScopePermission.manage
+      ScopePermission.of(field.substringAfterLast('#', missingDelimiterValue = ""))?.administers == true
   }
 
   /**
@@ -268,7 +280,7 @@ internal class ConsentSelection @Inject constructor(
     val held = podGrantsFacade.resolveUserGrants(pod, approverUris)
     val chosen = podGrantsFacade.delegatable(pod, held, rows + pendingScopes) +
         rows.filter { it == PUBLIC_READ_SCOPE }
-    // Clearing the data selection can still leave the separate namespace grant in place.
+    // Clearing the data selection can still leave the grants on the namespace in place.
     if (chosen.isEmpty() && (selection.scopes.isNotEmpty() || selection.pending.isNotEmpty())) return Applied(null, created)
     val replacement = podGrantsFacade.replaceGrants(pod, recipient, chosen, grantedBy = approver)
     return Applied(replacement, created)
@@ -300,17 +312,33 @@ internal class ConsentSelection @Inject constructor(
 }
 
 /**
- * The data access a consent row can give on its context, each a set of grants anchored there: read,
- * or read and write, on the context alone or on its sub-contexts too, and write on the context with
- * read on what is below it, which is what narrowing `write**` can leave (`SPS-GRANT-015`).
+ * The data access a consent row can give on its context, each a set of grants anchored there. One
+ * choice per combination of reading and writing, each on the context alone, on its sub-contexts too,
+ * or not at all, so a row can be preset to whatever a recipient holds.
+ *
+ * `WRITE…` is what the dialog calls "Read and edit": writing with the grant to read what is written.
+ * `BLIND…` writes where the recipient does not read, which narrowing or a grant given directly can
+ * leave (`SPS-GRANT-009`, `SPS-GRANT-015`).
  */
 internal enum class DataChoice(val permissions: List<ScopePermission>) {
   READ(listOf(ScopePermission.read)),
   READ_SUBTREE(listOf(ScopePermission.readSubtree)),
-  WRITE(listOf(ScopePermission.write)),
-  WRITE_READ_SUBTREE(listOf(ScopePermission.write, ScopePermission.readSubtree)),
-  WRITE_SUBTREE(listOf(ScopePermission.writeSubtree)),
+  WRITE(listOf(ScopePermission.read, ScopePermission.write)),
+  WRITE_READ_SUBTREE(listOf(ScopePermission.readSubtree, ScopePermission.write)),
+  WRITE_SUBTREE(listOf(ScopePermission.readSubtree, ScopePermission.writeSubtree)),
+  WRITE_BLIND_SUBTREE(listOf(ScopePermission.read, ScopePermission.writeSubtree)),
+  BLIND(listOf(ScopePermission.write)),
+  BLIND_SUBTREE(listOf(ScopePermission.writeSubtree)),
   ;
+
+  /** This choice with the next step of the reading it lacks: itself, unless it writes further than it reads. */
+  val readable: DataChoice
+    get() = when (this) {
+      BLIND -> WRITE
+      BLIND_SUBTREE -> WRITE_BLIND_SUBTREE
+      WRITE_BLIND_SUBTREE -> WRITE_SUBTREE
+      else -> this
+    }
 
   val suffixes: String get() = permissions.joinToString(" ") { it.value }
 
@@ -322,14 +350,16 @@ internal enum class DataChoice(val permissions: List<ScopePermission>) {
 
   companion object {
 
-    /** The choice that [held], the data permissions anchored on one context, amount to; `null` for none. */
-    fun of(held: Set<ScopePermission>): DataChoice? = when {
-      ScopePermission.writeSubtree in held -> WRITE_SUBTREE
-      ScopePermission.write in held && ScopePermission.readSubtree in held -> WRITE_READ_SUBTREE
-      ScopePermission.write in held -> WRITE
-      ScopePermission.readSubtree in held -> READ_SUBTREE
-      ScopePermission.read in held -> READ
-      else -> null
+    /** The choice that [held], the permissions anchored on one context, amount to; `null` where none reaches data. */
+    fun of(held: Set<ScopePermission>): DataChoice? {
+      val widest = setOfNotNull(
+        ScopePermission.readSubtree.takeIf(held::contains) ?: ScopePermission.read.takeIf(held::contains),
+        ScopePermission.writeSubtree.takeIf(held::contains) ?: ScopePermission.write.takeIf(held::contains),
+      )
+      return entries.firstOrNull { it.permissions.toSet() == widest }
     }
+
+    /** What a context the owner creates in the dialog can be given: they can always add the reading. */
+    val forNewContext: List<DataChoice> = entries.filter { it.readable == it }
   }
 }

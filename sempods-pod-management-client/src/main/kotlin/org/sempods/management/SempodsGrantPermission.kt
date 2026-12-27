@@ -1,25 +1,25 @@
 package org.sempods.management
 
 /**
- * The permission a grant names: `<context-iri>#read`, `#read**`, `#write`, `#write**` or `#manage`
- * (sempods-spec `spec/core/grants.md` §2). [value] is the spelling after the `#`; `**` is part of it,
- * not a wildcard.
+ * The permission a grant names: `<context-iri>#read`, `#read**`, `#write`, `#write**` or
+ * `#manage**` (sempods-spec `spec/core/grants.md` §2). [value] is the spelling after the `#`; `**`
+ * is part of it, not a wildcard.
  *
- * `read` and `write` reach their context alone; `read**`, `write**` and `manage` reach it and every
- * context below it ([reachesSubtree]). `write` reads too, and `manage` administers — grants and
- * contexts — without reading or writing anything (`SPS-GRANT-009`). What a holder can do as a result
- * is [org.sempods.client.SempodsPermission], as [SempodsGrantPerson.permissions] reports it.
+ * `read` and `write` reach their context alone; `read**`, `write**` and `manage**` reach it and every
+ * context below it ([reachesSubtree]). None implies another (`SPS-GRANT-009`): who reads and edits a
+ * context holds a grant for each, and `manage**` administers grants and contexts without reading or
+ * writing anything. What a holder can do as a result is [org.sempods.client.SempodsPermission], as [SempodsGrantPerson.permissions] reports it.
  */
 enum class SempodsGrantPermission(val value: String) {
   READ("read"),
   READ_SUBTREE("read**"),
   WRITE("write"),
   WRITE_SUBTREE("write**"),
-  MANAGE("manage"),
+  MANAGE_SUBTREE("manage**"),
   ;
 
   /** Whether it reaches the contexts below its own as well. */
-  val reachesSubtree: Boolean get() = this == READ_SUBTREE || this == WRITE_SUBTREE || this == MANAGE
+  val reachesSubtree: Boolean get() = this == READ_SUBTREE || this == WRITE_SUBTREE || this == MANAGE_SUBTREE
 
   companion object {
 

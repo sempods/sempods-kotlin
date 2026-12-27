@@ -51,7 +51,7 @@ This is not a business idea. Optimize for openness, clarity, and interoperabilit
 
 - Pod: a tenant / account boundary. Implementations may use separate repositories/stores per pod.
 - Context: named graph / RDF4J context. Every statement belongs to exactly one context.
-- Grant: a permission on a context, written `<context-iri>#read|write|manage`. Durable server-side
+- Grant: a permission on a context, written `<context-iri>#read|read**|write|write**|manage**`. Durable server-side
   policy, resolved per request from the grant store — it never travels in an access token.
 - Scope: an OAuth scope in the RFC 6749 sense — a coarse feature capability such as `public-read`.
   These *do* travel in the token. See [sempods-spec `spec/core/grants.md`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md)

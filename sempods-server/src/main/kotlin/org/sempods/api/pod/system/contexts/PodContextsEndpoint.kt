@@ -38,7 +38,7 @@ import org.eclipse.rdf4j.model.util.Values
  * **Creating and deleting a context is not here.** That is the spec's optional `context-management`
  * module, served by `:sempods-context-management` on the same path through
  * [PodContextLifecycleRoutes]. Without it no caller holds the registry authority below
- * ([ServedModules]); a context a `manage` grant reaches is reported as manageable all the same
+ * ([ServedModules]); a context a `manage**` grant reaches is reported as manageable all the same
  * (`SPS-CTX-034`), as far as that grant still stands ([PodManageReach]).
  *
  * The catalogue shows a bearer carrying the owner's approved [CONTEXTS_MANAGE_SCOPE] every registered
@@ -79,8 +79,9 @@ class PodContextsEndpoint @Inject internal constructor(
    * is refused ([ContextPathRules.reservedSubjectReason]): no resource shares an IRI with a context.
    *
    * Visibility follows the listing: a caller sees a context exactly when [list] would include it —
-   * one it may read, or one its `manage` reaches — and gets 404 otherwise, never a 403, which would
-   * confirm that the context exists.
+   * one it may read or write, or one its `manage**` reaches — and gets 404 otherwise, never a 403,
+   * which would confirm that the context exists. The description holds no statement from the context,
+   * so a caller who may only write there sees it too.
    */
   @GET
   @Path("{contextPath: .+}")
@@ -179,7 +180,7 @@ class PodContextsEndpoint @Inject internal constructor(
     }
   }
 
-  /** Where the `manage` of [credentials] still stands ([PodManageReach]); a caller holding none asks nothing more. */
+  /** Where the `manage**` of [credentials] still stands ([PodManageReach]); a caller holding none asks nothing more. */
   private fun manages(pod: String, credentials: SempodsCredentials): (String) -> Boolean =
     manageReach.of(bearerRoutes.hosted(bearerRoutes.fetchPodOrThrow(pod)), credentials)::covers
 

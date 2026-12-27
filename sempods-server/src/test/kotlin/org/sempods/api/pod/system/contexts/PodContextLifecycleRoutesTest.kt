@@ -30,7 +30,7 @@ class PodContextLifecycleRoutesTest {
     pod = PodRef(uri = URI("https://pod.test/alice"), name = "alice", owner = "https://id.test/owner"),
     restrictedContexts = emptySet(),
     oauthClientId = "notes-app",
-    oauthScopes = setOf("$notes#manage"),
+    oauthScopes = setOf("$notes#manage**"),
     tokenSub = "https://id.test/owner",
   )
 

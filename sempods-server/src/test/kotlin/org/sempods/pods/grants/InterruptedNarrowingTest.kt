@@ -37,12 +37,12 @@ class InterruptedNarrowingTest : SempodsIntegrationTest() {
     podFacade.createContext(podName = pod.name, contextUri = notes, public = false, label = null, description = null)
     val bob = "https://id.test/${randomId()}"
     podGrantsFacade.addWebIdGrants(hosted, bob, listOf("$notes#read"), grantedBy = pod.owner)
-    // What Bob's app holds once Bob was narrowed from write to read, before the cascade ran.
-    mintScopedToken(pod.name, listOf("$notes#write"), webId = bob)
+    // What Bob's app holds once Bob was narrowed from `read**` to `read`, before the cascade ran.
+    mintScopedToken(pod.name, listOf("$notes#read**"), webId = bob)
     fun delegated() = podGrantsDao.fetchGrantStrings(checkNotNull(pod.id), APP, listOf(bob))
 
     assertFailsWith<IllegalStateException> { narrowingWith(stoppingAtSecondWrite()).narrowDelegationsOn(hosted, setOf(bob), notes.toString()) }
-    assertEquals(setOf("$notes#write", "$notes#read"), delegated(), "the app keeps what it held, and the read it is left with")
+    assertEquals(setOf("$notes#read**", "$notes#read"), delegated(), "the app keeps what it held, and the read it is left with")
 
     podGrantsFacade.narrowDelegationsOn(hosted, setOf(bob), notes.toString())
 

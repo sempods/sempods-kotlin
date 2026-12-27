@@ -9,7 +9,8 @@ package org.sempods.client
  * resources.patch(iri, patch, SempodsWriteOptions.inContext(tasks).withIfMatch(etag));
  * ```
  *
- * **Every write names its target context**, sent as exactly one `context` parameter (SPS-CRUD-007).
+ * **Every write names its target context**, sent as one `context` parameter. The specification
+ * lets a write leave it out and land in the caller's default context (SPS-CRUD-007); this client does not.
  *
  * **Tags are sent exactly as given.** A tag identifies the representation it came with, and a write
  * replaces what one context holds, so the tag to send is one from a read selected to that context —

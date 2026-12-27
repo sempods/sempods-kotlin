@@ -25,11 +25,13 @@ Open-Code) that never trigger a 401 on their own can still get the
 user authenticated. Full flow + replay handling lives in
 [`authentication.md`](authentication.md#the-authorize-tool).
 
-- Anonymous / public-read-only caller, or already-authorized caller
+- Caller whose grants neither read nor write a context (anonymous,
+  `public-read` or `manage**` alone), or already-authorized caller
   passing `reauthorize: true` → server replies HTTP 401 +
   `WWW-Authenticate`, the MCP client follows the link to start OAuth.
 - Already-authorized caller, no `reauthorize` flag → returns a JSON
   body confirming the active session (`{ "authorized": true,
+  "pod": "https://<host>/<pod>", "writable_contexts": [...],
   "client_id": "...", "scopes": N }`).
 
 `tools/list` rewrites the `authorize` description per session so the
@@ -42,10 +44,12 @@ Argument: `reauthorize: boolean` (optional, default `false`).
 ### `list_contexts`
 
 Returns the contexts (named graphs) this session can see, with the
-permission level on each. An entry with `manage` alone administers the
-context and reads or writes nothing — from a `manage` grant or the owner's
+permission level on each. None of `read`, `write` and `manage` implies
+another. An entry with `manage` alone administers the
+context and reads or writes nothing — from a `manage**` grant or the owner's
 [`contexts:manage`](../../sempods-server/docs/auth/oauth.md#managing-contexts) authority — and is
-no reason to reauthorize for data.
+no reason to reauthorize for data. One with `write` and no `read` takes
+writes, and every read of it comes back empty.
 The contract is:
 
 ```json
@@ -229,6 +233,8 @@ its query-parameter / body-field conventions. Same semantics either way:
 
 Create or replace a resource inside a consented context (upsert).
 Requires `<context_iri>#write`, or `#write**` on the context or an ancestor.
+Neither reads: without a read grant beside it, nothing a write tool answers
+carries a stored statement.
 
 Arguments:
 
@@ -477,9 +483,8 @@ rejected by parsing rather than by keyword search
 [`SPS-SPARQL-005`](https://github.com/sempods/sempods-spec/blob/main/spec/core/sparql.md#SPS-SPARQL-005)), any absolute resource IRI accepted
 ([`SPS-MCP-022`](https://github.com/sempods/sempods-spec/blob/main/spec/modules/mcp.md#SPS-MCP-022)), and the caller's per-context write grant checked
 server-side at write time ([`SPS-GRANT-023`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-023)), with an
-insufficient one answering `403` ([`SPS-GRANT-027`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-027)). That
-the write names exactly one context in the first place is
-[`SPS-GRANT-025`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-025).
+insufficient one answering `403`. A write changes statements in its target context alone
+([`SPS-GRANT-025`](https://github.com/sempods/sempods-spec/blob/main/spec/core/grants.md#SPS-GRANT-025)).
 
 Two things this implementation chose and the specification leaves open. The query timeout is
 10 seconds. And the closure is enforced in two places, because the tool catalogue has two sources:

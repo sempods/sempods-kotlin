@@ -1,6 +1,8 @@
 package org.sempods.pods.oauth.flows
 
 import org.sempods.auth.ConsentBinding
+import org.sempods.pods.grants.GrantReach
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.oauth.ConnectionTerms
 
 /**
@@ -22,10 +24,11 @@ import org.sempods.pods.oauth.ConnectionTerms
  *   dialog shows them — empty on an ordinary authorization. Each is offered unticked: a person
  *   approves a capability like managing the pod's service clients by choosing it, never by leaving a box
  *   as it was found.
- * @param managesAll whether this app already holds the namespace grant for the signed-in WebID.
+ * @param managesAll whether this app already holds `manage**` on the context namespace for the
+ *   signed-in WebID, and [readsAll] whether it holds `read**` there. Saving this dialog keeps both.
  * @param contextLifecycle whether this pod serves context creation, changes and deletion.
  * @param durableSuggested whether the longer duration comes from the request and no previous choice.
- * @param manageGivesAccess whether a `manage` this dialog delegates lets the app give others access
+ * @param manageGivesAccess whether a `manage**` this dialog delegates lets the app give others access
  *   ([PodGrantManagement.setPerson]): only where this pod serves the grant routes
  *   (`:sempods-pod-management`). Without them the dialog says nothing about others' access.
  */
@@ -49,6 +52,7 @@ internal data class PodConsentScreen(
   val manageGivesAccess: Boolean,
   val contextLifecycle: Boolean,
   val managesAll: Boolean,
+  val readsAll: Boolean,
   val durableSuggested: Boolean,
 ) {
   /** Data and namespace grants start ordinary connections. Privileged scopes last one hour. */
@@ -56,7 +60,7 @@ internal data class PodConsentScreen(
 }
 
 /**
- * One context in the dialog: a choice of data access on it, and a separate box for `manage`, which
+ * One context in the dialog: a choice of data access on it, and a separate box for `manage**`, which
  * reads and writes nothing.
  *
  * [reachedVia] names an ancestor whose grant also reaches this area. Only the ancestor can
@@ -74,10 +78,12 @@ internal data class PodConsentContext(
   /** Whether no choice of data access is preset: the recipient holds none anchored here. */
   val noAccess: Boolean get() = options.none { it.selected }
 
-  /** Every grant this row can post: those of each choice of data access, and `manage` where it has the box. */
-  val offeredGrants: Set<String>
-    get() = ConsentSelection.postedScopes(options.map { it.value }) + listOfNotNull("$uri#manage".takeIf { manageOffered })
+  /** What the management box posts. */
+  val manageGrant: String get() = GrantReach.grant(uri, ScopePermission.manageSubtree).raw
 
+  /** Every grant this row can post: those of each choice of data access, and `manage**` where it has the box. */
+  val offeredGrants: Set<String>
+    get() = ConsentSelection.postedScopes(options.map { it.value }) + listOfNotNull(manageGrant.takeIf { manageOffered })
 }
 
 /**

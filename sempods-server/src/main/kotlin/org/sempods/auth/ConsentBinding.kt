@@ -9,7 +9,7 @@ package org.sempods.auth
  * @param codeChallenge the PKCE challenge the code will carry, and [codeChallengeMethod] its
  *   method; `null` where the request carried none.
  * @param offeredGrants every grant the screen's context rows could post: each row's choices of data
- *   access, and its `manage` box where it had one. A permission a row did not offer is refused like
+ *   access, and its `manage**` box where it had one. A permission a row did not offer is refused like
  *   a row the screen did not render. The privileged feature scopes are
  *   [ConsentTransactionStore.Transaction.offeredFeatureScopes].
  * @param publicReadOffered whether the screen rendered the `public-read` box.

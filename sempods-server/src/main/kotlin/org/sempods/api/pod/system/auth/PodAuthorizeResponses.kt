@@ -10,6 +10,7 @@ import org.sempods.auth.core.OAuthErrorDelivery
 import org.sempods.commons.net.UrlUtil
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.grants.GrantReach
+import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
@@ -196,7 +197,7 @@ internal object PodAuthorizeResponses {
     templates.render(
       "consent",
       language.model(registered = registeredAt, expires = activationExpiresAt) +
-        common(podBaseUrl, clientName.orEmpty(), clientId, webId, csrfToken, managesAll, manageAreas, contextLifecycle, manageSeesAccess) +
+        common(podBaseUrl, clientName.orEmpty(), clientId, webId, csrfToken, managesAll, readsAll, manageAreas, contextLifecycle, manageSeesAccess) +
         mapOf(
           "consentAction" to "${config.apiBaseUrl}$podName/_system/auth/service-consent",
           "service" to true,
@@ -232,7 +233,7 @@ internal object PodAuthorizeResponses {
     templates.render(
       "consent",
       language.model(sessionTerms, durableTerms) +
-        common(podBaseUrl, clientName, clientId, webId, csrfToken, managesAll, binding.manageAreas, contextLifecycle, manageGivesAccess) +
+        common(podBaseUrl, clientName, clientId, webId, csrfToken, managesAll, readsAll, binding.manageAreas, contextLifecycle, manageGivesAccess) +
         mapOf(
           "consentAction" to "${config.apiBaseUrl}$podName/_system/auth/authorize/consent",
           "service" to false,
@@ -265,6 +266,7 @@ internal object PodAuthorizeResponses {
     webId: String,
     csrf: String,
     managesAll: Boolean,
+    readsAll: Boolean,
     manageAreas: Boolean,
     lifecycle: Boolean,
     access: Boolean,
@@ -276,6 +278,7 @@ internal object PodAuthorizeResponses {
     "webId" to webId,
     "csrfToken" to csrf,
     "managesAll" to managesAll,
+    "readsAll" to readsAll,
     "manageAreas" to manageAreas,
     "namespaceGrant" to GrantReach(podBaseUrl).manageAll,
     "contextLifecycle" to lifecycle,
@@ -284,7 +287,8 @@ internal object PodAuthorizeResponses {
     "reservedSegment" to ContextPathRules.RESERVED_SEGMENT,
     "delegationTypes" to ContextPathRules.DELEGATION_TYPES.joinToString(","),
     "implementedTypes" to ContextPathRules.IMPLEMENTED_TYPES.joinToString(","),
-    "choices" to DataChoice.entries,
+    "choices" to DataChoice.forNewContext,
+    "managePermission" to ScopePermission.manageSubtree.value,
   )
 
   /**

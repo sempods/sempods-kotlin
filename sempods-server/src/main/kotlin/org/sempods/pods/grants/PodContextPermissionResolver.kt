@@ -17,17 +17,17 @@ import java.net.URI
  * ([writesContext], from `PodContextWriteAuthorizer`) and the catalogue
  * ([describeEffectivePermissions]) ask here; administration asks [PodManageReach], over the grants
  * [parse] validates and the same [GrantReach]. A subtree
- * grant (`read**`, `write**`, `manage`) is expanded live over the registered contexts below its
+ * grant (`read**`, `write**`, `manage**`) is expanded live over the registered contexts below its
  * anchor, so a context registered after the grant is reached on the next request.
  *
- * `manage` administers and reaches no data (`SPS-GRANT-009`): a context it reaches is manageable,
- * not readable or writable.
+ * Each permission allows one action (`SPS-GRANT-009`): a context only `write` reaches is writable and
+ * not readable, and one only `manage**` reaches is manageable alone.
  *
  * Routing through [PodScopeValidator] rather than raw string operations is load-bearing: a subtree
  * anchor at or above the context namespace would reach every context of the pod. The validator
- * refuses all of those except `manage` on the namespace itself, which reads nothing. It sits on the
- * read path as well, so a wildcard that somehow reached the grant store is filtered out on the way
- * back in, not merely refused at registration.
+ * refuses all of those except `read**` and `manage**` on the namespace itself. It sits on the
+ * read path as well, so a wildcard or a spelling the grammar no longer has, such as `manage`, is
+ * filtered out on the way back in, not merely refused at registration.
  *
  * TODO: the `scopes` naming here predates the token slimming — `effectiveScopes` /
  *   `rawContextScopes` hold *grant strings* (`<context>#<permission>`), which are server-side
@@ -103,8 +103,10 @@ class PodContextPermissionResolver @Inject constructor(
     val grants = parse(rawScopes, podBaseUrl)
     val contextGrants = grants.mapTo(mutableSetOf()) { it.raw }
     val effectiveScopes = expandSubtrees(contextGrants, podId, podBaseUrl)
+    // The namespace anchors `read**` and is no context itself; what it reaches is expanded beside it.
+    val namespace = GrantReach(podBaseUrl).namespace
     val contexts = parse(effectiveScopes, podBaseUrl)
-      .filter { it.permission.reads }
+      .filter { it.permission.reads && it.contextUri != namespace }
       .mapTo(mutableSetOf()) { URI(it.contextUri) }
     return ResolvedContextAccess(
       rawContextScopes = contextGrants,
@@ -114,8 +116,8 @@ class PodContextPermissionResolver @Inject constructor(
   }
 
   /**
-   * [scopes] with one plain grant per registered context a subtree grant among them reaches:
-   * `<C>#read` where it reads, `<C>#write` where it writes, `<C>#manage` where it administers. Only
+   * [scopes] with one grant per registered context a subtree grant among them reaches: `<C>#read`
+   * where it reads, `<C>#write` where it writes, `<C>#manage**` where it administers. Only
    * contexts in [PodContextsDao] are expanded, so a context registered after a grant is reached on
    * the next request, and an unregistered prefix-match stays out.
    *
@@ -133,19 +135,31 @@ class PodContextPermissionResolver @Inject constructor(
     return scopes + synthesized
   }
 
-  /** The plain grants on [contextUri] that allow what [permission] allows there. */
+  /** The grants on [contextUri] itself that allow what [permission] allows there. */
   private fun plainGrants(contextUri: String, permission: ScopePermission): List<String> = buildList {
     if (permission.reads) add("$contextUri#${ScopePermission.read.value}")
     if (permission.writes) add("$contextUri#${ScopePermission.write.value}")
-    if (permission.administers) add("$contextUri#${ScopePermission.manage.value}")
+    if (permission.administers) add("$contextUri#${ScopePermission.manageSubtree.value}")
   }
 
   /**
    * Whether one of [scopes] writes [contextUri], registered or not (`SPS-GRANT-033`): `write` on it,
-   * or `write**` on it or an ancestor by the slash-delimited rule. `manage` writes nothing.
+   * or `write**` on it or an ancestor by the slash-delimited rule.
    */
   fun writesContext(scopes: Set<String>, podBaseUrl: String, contextUri: URI): Boolean =
     reachedBy(scopes, podBaseUrl, contextUri) { it.writes }
+
+  /**
+   * The contexts the caller may write, ascending, from its subtree-expanded grants
+   * (`credentials.oauthScopes`): each registered one a `write**` among them reaches is there by a
+   * plain grant ([expandSubtrees]).
+   */
+  internal fun writableContexts(effectiveScopes: Set<String>, podBaseUrl: String): List<String> =
+    parse(effectiveScopes, podBaseUrl)
+      .filter { it.permission.writes && !it.permission.subtree }
+      .map { it.contextUri }
+      .distinct()
+      .sorted()
 
   /**
    * Whether a grant among [scopes] that [allows] reaches [contextUri]. Validated one at a time and
@@ -172,12 +186,12 @@ class PodContextPermissionResolver @Inject constructor(
    * - [registryContexts]: the registered contexts the caller may create and delete by the owner's
    *   `contexts:manage` authority ([ContextPermissionSource.OWNER]). That bearer is privileged and
    *   resolves no grants, so the two do not meet.
-   * - [manages]: whether the caller's `manage` still reaches a context ([ManageReach.covers]). A
-   *   `manage` among [effectiveScopes] that no longer stands is not reported: the catalogue shows
+   * - [manages]: whether the caller's `manage**` still reaches a context ([ManageReach.covers]). A
+   *   `manage**` among [effectiveScopes] that no longer stands is not reported: the catalogue shows
    *   what the grant routes and the context lifecycle answer.
    *
-   * Readable, writable and manageable are reported independently (`SPS-CTX-034`): `write` implies
-   * `read`, and `manage` implies neither.
+   * Readable, writable and manageable are reported independently (`SPS-CTX-034`), and a context any
+   * of the three reaches is listed: one the caller only writes carries `write` alone.
    *
    * TODO: the primitives were not originally a choice. Until S1 this class could not name
    *   [SempodsCredentials] at all — it lived in `org.sempods.api`, and this package must not depend
@@ -193,7 +207,7 @@ class PodContextPermissionResolver @Inject constructor(
     manages: (contextUri: String) -> Boolean = { true },
   ): EffectiveContextPermissions {
     // Without `read**` and `write**`: [effectiveScopes] carries a plain grant per registered context
-    // one reaches ([expandSubtrees]), so their anchor counts where it is registered. `manage` keeps
+    // one reaches ([expandSubtrees]), so their anchor counts where it is registered. `manage**` keeps
     // its spelling when expanded, and the context namespace, which no catalogue lists, is left out.
     val reach = GrantReach(podBaseUrl)
     val permissionsByContext: Map<String, Set<ScopePermission>> = parse(effectiveScopes, podBaseUrl)
@@ -202,16 +216,17 @@ class PodContextPermissionResolver @Inject constructor(
       .groupBy({ it.contextUri }, { it.permission })
       .mapValues { (_, perms) -> perms.toSet() }
 
-    val dataGrants = parse(rawScopes, podBaseUrl).filter { it.permission.reads }
+    val dataGrants = parse(rawScopes, podBaseUrl).filter { it.permission.reachesData }
     val visible = visibleContexts.map { it.toString() }.toSet()
     val registry = registryContexts.toSet()
+    val writable = writableContexts(effectiveScopes, podBaseUrl)
     val manageable = permissionsByContext.filterValues { perms -> perms.any { it.administers } }.keys
-    val byContext = (visible + manageable + registry).sorted().associateWith { ctx ->
+    val byContext = (visible + writable + manageable + registry).sorted().associateWith { ctx ->
       val perms = permissionsByContext[ctx].orEmpty()
       val permissions = collapse(
         perms + listOfNotNull(
           ScopePermission.read.takeIf { ctx in visible },
-          ScopePermission.manage.takeIf { ctx in registry },
+          ScopePermission.manageSubtree.takeIf { ctx in registry },
         ),
       )
       val source = when {
@@ -222,14 +237,13 @@ class PodContextPermissionResolver @Inject constructor(
       }
       ContextPermissionEntry(ctx, permissions, source)
     }
-    val writableContexts = permissionsByContext.filterValues { perms -> perms.any { it.writes } }.keys.sorted()
-    return EffectiveContextPermissions(byContext = byContext, writableContexts = writableContexts)
+    return EffectiveContextPermissions(byContext = byContext, writableContexts = writable)
   }
 
   /**
    * What a holder can do with the permissions it holds on one context, as the catalogue reports it:
-   * `read` where one reads, `write` where one writes, `manage` where one administers. `write` implies
-   * `read`; `manage` implies neither.
+   * `read` where one reads, `write` where one writes, `manage` where one administers. These name the
+   * action, not the grant: administering comes from `manage**`.
    */
   internal fun collapse(perms: Set<ScopePermission>): List<String> = buildList {
     if (perms.any { it.reads }) add("read")
@@ -244,10 +258,10 @@ class PodContextPermissionResolver @Inject constructor(
 
 /** Where a context's effective permissions came from, surfaced as the listing `source`. */
 enum class ContextPermissionSource(val value: String) {
-  /** A grant reading the context reaches it: on the context itself, or `read**`/`write**` on an ancestor. */
+  /** A grant reading or writing the context reaches it: on it, or `read**`/`write**` on an ancestor. */
   GRANT("grant"),
 
-  /** Only a `manage` grant reaches the context: manageable, with no data. */
+  /** Only a `manage**` grant reaches the context: manageable, with no data. */
   MANAGE("manage"),
 
   /** Visible because the context is public (no explicit grant). */
@@ -255,20 +269,20 @@ enum class ContextPermissionSource(val value: String) {
 
   /**
    * The owner's registry authority, `contexts:manage`: the context may be created and deleted, and
-   * its data is not reachable. The entry carries `manage` alone, as a `manage` grant's does.
+   * its data is not reachable. The entry carries `manage` alone, as a `manage**` grant's does.
    */
   OWNER("owner"),
 }
 
 data class ContextPermissionEntry(
   val contextUri: String,
-  /** What the caller can do there: `read`, `write`, `manage`, each where it holds; `write` implies `read`. */
+  /** What the caller can do there: `read`, `write`, `manage`, each where it holds and none implying another. */
   val permissions: List<String>,
   val source: ContextPermissionSource,
 )
 
 data class EffectiveContextPermissions(
-  /** Visible contexts keyed by context URI, ascending. */
+  /** The contexts the caller reads, writes or manages, keyed by context URI, ascending. */
   val byContext: Map<String, ContextPermissionEntry>,
   /** Contexts the caller may write to, ascending. */
   val writableContexts: List<String>,
@@ -276,8 +290,8 @@ data class EffectiveContextPermissions(
 
 /**
  * A grant that reaches one context. [inheritedFrom] is the ancestor whose subtree grant it is — the
- * context namespace for a pod-wide `manage` — or `null` for a grant anchored at the context itself,
- * the only kind withdrawn there.
+ * context namespace for a pod-wide `read**` or `manage**` — or `null` for a grant anchored at the
+ * context itself, the only kind withdrawn there.
  */
 data class ReachingGrant(
   val permission: ScopePermission,
@@ -290,6 +304,6 @@ data class ResolvedContextAccess(
   val rawContextScopes: Set<String>,
   /** The grants with every subtree grant expanded into plain ones on the registered contexts it reaches. */
   val effectiveScopes: Set<String>,
-  /** Readable context URIs derived from [effectiveScopes]; `manage` reads none. */
+  /** Readable context URIs derived from [effectiveScopes]; `write` and `manage**` read none. */
   val contexts: Set<URI>,
 )

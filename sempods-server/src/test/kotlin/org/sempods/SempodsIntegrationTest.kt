@@ -379,7 +379,7 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
 
   /**
    * [mintScopedToken] for a person who holds [grants] themselves, as a consent requires before it
-   * delegates them (`SPS-GRANT-013`). A `manage` delegation needs that: administration asks on
+   * delegates them (`SPS-GRANT-013`). A `manage**` delegation needs that: administration asks on
    * every call whether the person still holds what they delegated (`PodManageReach`). Reads and
    * writes do not ask, so [mintScopedToken] serves them.
    */

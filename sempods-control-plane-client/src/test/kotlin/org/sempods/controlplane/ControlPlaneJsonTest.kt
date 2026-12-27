@@ -84,7 +84,7 @@ class ControlPlaneJsonTest {
         "clientId": "notes-app",
         "registrationId": "r1",
         "secretId": "s1",
-        "scopes": ["https://pods.example/alice/_system/contexts/apps/notes#manage"],
+        "scopes": ["https://pods.example/alice/_system/contexts/apps/notes#manage**"],
         "contextRoot": "https://pods.example/alice/_system/contexts/apps/notes",
         "secret": "sc_secret",
         "extra": 1
@@ -98,7 +98,7 @@ class ControlPlaneJsonTest {
     assertEquals("s1", result.secretId)
     assertEquals("sc_secret", result.secret)
     assertEquals(URI("https://pods.example/alice/_system/contexts/apps/notes"), result.contextRoot)
-    assertEquals(setOf("https://pods.example/alice/_system/contexts/apps/notes#manage"), result.scopes)
+    assertEquals(setOf("https://pods.example/alice/_system/contexts/apps/notes#manage**"), result.scopes)
   }
 
   @Test

@@ -16,7 +16,7 @@ import java.time.Instant
 
 /**
  * Cascade-deletes a context: marks its registry row as being removed, then runs the
- * [ContextRemovalSteps] in order: drops the matching `<contextUri>#read|write|manage` grants, ends
+ * [ContextRemovalSteps] in order: drops every grant anchored on the context, ends
  * the refresh families of the apps that deletion leaves holding nothing, pulls the context out of
  * every media assignment naming it, strips the context from every RDF resource (resources with no
  * remaining statements are deleted), revokes the grants a write added after the mark, and removes
@@ -57,7 +57,7 @@ import java.time.Instant
  * Does NOT cascade into sub-contexts. `R/sub` is a separate context with its own
  * grants and resources; deleting `R` leaves them intact. Subtree *authority* however cannot
  * live on past its root: deleting `R` removes the subtree grants anchored there (`R#write**`,
- * `R#manage`, …), and [PodGrantsFacade.revokeContextGrants] then re-derives the app level so
+ * `R#manage**`, …), and [PodGrantsFacade.revokeContextGrants] then re-derives the app level so
  * delegations that were only backed by them — including ones naming a surviving descendant — go
  * with them.
  */

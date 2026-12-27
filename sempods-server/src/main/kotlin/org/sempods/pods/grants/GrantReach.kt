@@ -8,26 +8,37 @@ import org.sempods.commons.net.SempodsPodRoutes
  * cascades and the owner's grant listing ask here, so they cannot drift apart.
  *
  * **Reach** (`SPS-GRANT-007`). A plain `read` or `write` reaches its anchor. `read**`, `write**` and
- * `manage` reach the anchor and every context whose IRI continues it with `/`, registered or not
- * (`SPS-GRANT-033`). A raw `startsWith` would let `tasks` reach `tasks-private`. `manage` on the
- * context namespace `{pod}/_system/contexts` reaches every context of the pod, those of an older
- * shape outside the namespace included.
+ * `manage**` reach the anchor and every context whose IRI continues it with `/`, registered or not
+ * (`SPS-GRANT-033`). A raw `startsWith` would let `tasks` reach `tasks-private`. `read**` and
+ * `manage**` on the context namespace `{pod}/_system/contexts` reach every context of the pod, those
+ * of an older shape outside the namespace included.
  *
  * **Intersection** (`SPS-GRANT-028`) is taken per permission and over reach, never over grant
- * strings: `notes#write**` ∩ `notes#write` is `notes#write`, and `notes#write**` ∩
- * `notes/work#read**` is `notes/work#read**`. The result is kept as grants with their reach, so a
- * context created later below an anchor is reached by what the intersection kept.
+ * strings: `notes#write**` ∩ `notes#write` is `notes#write`, `notes#read**` ∩ `notes/work#read**`
+ * is `notes/work#read**`, and `notes#write**` ∩ `notes#read` is nothing. The result is kept as
+ * grants with their reach, so a context created later below an anchor is reached by what the
+ * intersection kept.
  */
 class GrantReach(podBaseUrl: String) {
 
   /** The pod's base URL with one trailing `/`. */
   internal val podBase = podBaseUrl.trimEnd('/') + "/"
 
-  /** `{pod}/_system/contexts`: the anchor of a pod-wide `manage`, and of nothing else. */
+  /** `{pod}/_system/contexts`: the anchor of a pod-wide `read**` or `manage**`, and of nothing else. */
   val namespace: String = podBase + SempodsPodRoutes.CONTEXT_PATH_PREFIX.trimEnd('/')
 
-  /** The only grant above individual contexts. */
-  internal val manageAll: String get() = "$namespace#manage"
+  /** `manage**` on the namespace: administering every context of the pod. */
+  internal val manageAll: String get() = grant(namespace, ScopePermission.manageSubtree).raw
+
+  /** `read**` on the namespace: reading every context of the pod. */
+  internal val readAll: String get() = grant(namespace, ScopePermission.readSubtree).raw
+
+  /**
+   * Every grant the namespace can anchor. No context row shows one, so a consent for individual
+   * contexts neither gives nor takes one away.
+   */
+  internal val namespaceGrants: Set<String> =
+    ScopePermission.onNamespace.mapTo(linkedSetOf()) { grant(namespace, it).raw }
 
   /** Whether [grant] reaches [contextUri]. */
   fun reaches(grant: ScopeValidationResult.Context, contextUri: String): Boolean =
@@ -48,7 +59,7 @@ class GrantReach(podBaseUrl: String) {
     val reads = a.permission.reads && b.permission.reads
     val writes = a.permission.writes && b.permission.writes
     val administers = a.permission.administers && b.permission.administers
-    if (!reads && !administers) return null
+    if (!reads && !writes && !administers) return null
     val (anchor, subtree) = when {
       a.permission.subtree && b.permission.subtree -> when {
         covers(a.contextUri, b.contextUri) -> b.contextUri to true
@@ -99,8 +110,8 @@ class GrantReach(podBaseUrl: String) {
    * What [held] and [wanted] have in common, per permission and reach (`SPS-GRANT-028`), taken for
    * each of [wanted] on its own and without a grant another one includes, where both come from the
    * same wanted grant or share an anchor. A share anchored below another wanted grant's stays:
-   * `projects/alpha#read` wanted beside `projects#write**` outlives the deletion of `projects`
-   * (`SPS-GRANT-017`), and `notes#read` beside `notes#write` goes.
+   * `projects/alpha#read` wanted beside `projects#read**` outlives the deletion of `projects`
+   * (`SPS-GRANT-017`), and `notes#read` beside `notes#read**` goes.
    */
   fun intersect(
     held: Collection<ScopeValidationResult.Context>,

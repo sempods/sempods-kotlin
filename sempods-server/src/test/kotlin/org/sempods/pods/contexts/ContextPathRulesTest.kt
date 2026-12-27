@@ -38,7 +38,7 @@ class ContextPathRulesTest {
     // `apps/<x>` is a sandbox root, handed out by provisioning — an owner claiming one would take
     // a name the control plane needs.
     rejected("apps/notes", because = "type root")
-    // Below the root is the app's own business, which its `#manage` scope covers anyway.
+    // Below the root is the app's own business, which its `#manage**` scope covers anyway.
     accepted("apps/notes/public")
     accepted("apps/notes/connectors/gcal/123")
   }

@@ -36,7 +36,7 @@ import java.time.temporal.ChronoUnit
 /**
  * [PodGrantManagement] as the answers of `{pod}/_system/auth/grants`: who holds grants on each
  * context, the withdrawal of one direct grant, setting a person's, and revoking an app entirely. The routes are `:sempods-pod-management`'s; each
- * method here reads the pod and the bearer — one whose `manage` grants reach the context, or one
+ * method here reads the pod and the bearer — one whose `manage**` grants reach the context, or one
  * carrying [GRANTS_MANAGE_SCOPE] — runs the operation and words the answer, so a route cannot reach
  * the operation without its checks. What each answers is
  * `sempods-server/docs/auth/service-clients.md` §"Managing grants".
@@ -106,7 +106,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
     val subject = decode(webId, "WebID").takeIf(::isWebId)
       ?: return error(400, "the WebID segment is not an absolute http or https IRI")
     val permissions = permissionsOf(body)
-      ?: return error(400, """the body is {"permissions": [...]} naming one or more of read, read**, write, write** and manage""")
+      ?: return error(400, """the body is {"permissions": [...]} naming one or more of read, read**, write, write** and manage**""")
     return answer(podDbo, management.setPerson(bearerRoutes.hosted(podDbo), caller, contextUri, subject, permissions)) {
       val after = permissions.mapTo(mutableSetOf()) { permission -> "$contextUri#${permission.value}" }
       ServiceRequestAudit.change(requestContext, AuditedGrantChange(subject, contextUri, it.before, after))
@@ -254,12 +254,12 @@ class PodGrantManagementRoutes @Inject internal constructor(
   private fun denied(podName: String, reason: PodGrantManagementDenial): Response {
     val description = when (reason) {
       PodGrantManagementDenial.NO_MANAGE -> "this caller manages no context on this pod"
-      PodGrantManagementDenial.OUT_OF_REACH -> "no manage grant of this caller reaches this context"
+      PodGrantManagementDenial.OUT_OF_REACH -> "no manage** grant of this caller reaches this context"
       PodGrantManagementDenial.NOT_EVERY_GRANT ->
-        "the manage grants of this caller do not reach every grant this app holds, or its authority to manage " +
-          "the pod; withdraw its grants on each context instead, and only manage on every context ends the authority"
+        "the manage** grants of this caller do not reach every grant this app holds, or its authority to manage " +
+          "the pod; withdraw its grants on each context instead, and only manage** on every context ends the authority"
       PodGrantManagementDenial.SERVICE_SETS_NONE ->
-        "a service's manage grant lists and withdraws grants; it sets no person's"
+        "a service's manage** grant lists and withdraws grants; it sets no person's"
     }
     return Response.status(403)
       .header(HttpHeaders.WWW_AUTHENTICATE, bearerRoutes.challenge(podName, BearerChallenge.INSUFFICIENT_SCOPE))
@@ -271,7 +271,7 @@ class PodGrantManagementRoutes @Inject internal constructor(
   private fun refused(refusal: PodGrantManagementResult.Refused): Response = when (refusal.reason) {
     PodGrantManagementRefusal.UNKNOWN_CONTEXT -> error(404, "no context is registered at this IRI on this pod")
     PodGrantManagementRefusal.OWNER -> error(400, "this WebID owns the pod, which holds every permission on it already")
-    PodGrantManagementRefusal.NAMESPACE -> error(400, "the context namespace takes manage alone: manage on every context")
+    PodGrantManagementRefusal.NAMESPACE -> error(400, "the context namespace takes read** and manage** alone, each on every context")
     PodGrantManagementRefusal.NOT_HELD -> error(404, "this holder holds no grant reaching this context")
     PodGrantManagementRefusal.APP_NOT_HELD -> error(404, "this app holds nothing for this holder within this caller's reach")
     PodGrantManagementRefusal.OWNERS_APP -> error(404, "this WebID names the owner, whose apps are revoked under apps, not people")

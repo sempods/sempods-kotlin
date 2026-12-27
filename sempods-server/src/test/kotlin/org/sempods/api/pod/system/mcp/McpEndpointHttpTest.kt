@@ -1,6 +1,7 @@
 package org.sempods.api.pod.system.mcp
 
 import com.google.inject.Inject
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.commons.json.JsonMappers
@@ -2383,12 +2384,12 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
 
   @Test
   fun `tools call authorize from a bearer that only manages challenges once, and acknowledges the replay`() {
-    // `SPS-MCP-011`, `SPS-MCP-013`: `manage` reads and writes nothing, so the bearer is challenged.
-    // The person may approve `manage` alone again; the replay then carries no data access either,
+    // `SPS-MCP-011`, `SPS-MCP-013`: `manage**` reads and writes nothing, so the bearer is challenged.
+    // The person may approve `manage**` alone again; the replay then carries no data access either,
     // and is acknowledged, so the client does not loop. A later fresh call is challenged again.
     val pod = sempodsTestFactory.newPod()
     val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
-    val manager = mintScopedToken(pod.name, listOf("$contextUri#manage"))
+    val manager = mintScopedToken(pod.name, listOf("$contextUri#manage**"))
     val body = objectMapper.writeValueAsString(
       mapOf("jsonrpc" to "2.0", "id" to 125, "method" to "tools/call", "params" to mapOf("name" to "authorize", "arguments" to emptyMap<String, Any>())),
     )
@@ -2399,36 +2400,82 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
       .execute()
 
     assertEquals(401, call(manager).statusCode, "a bearer that only manages is challenged")
-    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage"))
+    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage**"))
     val replay = call(replayToken)
 
     assertEquals(200, replay.statusCode, replay.responseBody)
-    assertTrue(replay.responseBody.contains("\\\"authorized\\\":true"), replay.responseBody)
+    val payload = toolPayload(replay.responseBody)
+    assertEquals(true, payload["authorized"])
+    assertEquals(emptyList<Any>(), payload["writable_contexts"], "`SPS-MCP-030`: managing writes nothing")
     assertEquals(401, call(replayToken).statusCode, "the challenge is spent: a fresh call is challenged again")
   }
 
   @Test
+  fun `tools call authorize answers a bearer that reads or writes with the contexts it may write`() {
+    // `SPS-MCP-011`, `SPS-MCP-030`: reading or writing one context is enough, and the answer names
+    // the pod and every registered context the bearer may write, the ones below a `write**` included.
+    val pod = sempodsTestFactory.newPod(createPublicContext = false)
+    fun context(path: String): String {
+      val uri = sempodsUriBuilder.buildContext(pod.name, path)
+      podFacade.createContext(podName = pod.name, contextUri = uri, public = false, label = null, description = null)
+      return uri.toString()
+    }
+    val family = context("family")
+    val trip = context("family/trip")
+    context("family-archive")
+    val notes = context("notes")
+    fun writable(vararg grants: String): List<*> {
+      val response = authorizeCall(pod, mintScopedToken(pod.name, grants.toList(), webId = "https://id.test/${TestUtil.randomId()}"))
+      assertEquals(200, response.statusCode, response.responseBody)
+      val payload = toolPayload(response.responseBody)
+      assertEquals(true, payload["authorized"])
+      assertEquals(sempodsUriBuilder.buildPodUri(pod.name).toString(), payload["pod"])
+      return payload["writable_contexts"] as List<*>
+    }
+
+    assertEquals(emptyList<Any>(), writable("$family#read**"))
+    assertEquals<List<Any?>>(listOf(notes), writable("$notes#write", "$family#manage**"))
+    assertEquals<List<Any?>>(listOf(family, trip), writable("$family#write**"))
+  }
+
+  @Test
+  fun `tools call authorize acknowledges a bearer that reads every context of a pod that has none yet`() {
+    // `SPS-MCP-011`, `SPS-GRANT-033`: the grant reaches a context before it is registered.
+    val pod = sempodsTestFactory.newPod(createPublicContext = false)
+    val namespace = GrantReach("${sempodsUriBuilder.buildPodUri(pod.name)}/").namespace
+    fun authorize(permission: String) =
+      authorizeCall(pod, mintScopedToken(pod.name, listOf("$namespace#$permission"), webId = "https://id.test/${TestUtil.randomId()}"))
+    assertEquals(emptyList(), podFacade.getContexts(pod.name).toList())
+
+    val reader = authorize("read**")
+
+    assertEquals(200, reader.statusCode, reader.responseBody)
+    assertEquals(emptyList<Any>(), toolPayload(reader.responseBody)["writable_contexts"])
+    assertEquals(401, authorize("manage**").statusCode, "managing every context reads none")
+  }
+
+  @Test
   fun `tools call authorize from a bearer holding public-read beside manage is challenged`() {
-    // `SPS-MCP-011`: `public-read` reaches what every visitor reads and `manage` reads nothing, so a
+    // `SPS-MCP-011`: `public-read` reaches what every visitor reads and `manage**` reads nothing, so a
     // pod with a public context gives this bearer no data access of its own either.
     val pod = sempodsTestFactory.newPod()
     val public = sempodsUriBuilder.buildContext(pod.name, "public-${TestUtil.randomId()}")
     podFacade.createContext(podName = pod.name, contextUri = public, public = true, label = null, description = null)
     val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
-    val bearer = mintScopedToken(pod.name, listOf("public-read", "$contextUri#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+    val bearer = mintScopedToken(pod.name, listOf("public-read", "$contextUri#manage**"), webId = "https://id.test/${TestUtil.randomId()}")
 
     assertEquals(401, authorizeCall(pod, bearer).statusCode)
   }
 
   @Test
   fun `tools call authorize from anonymous acknowledges the replay of a bearer that only manages`() {
-    // `SPS-MCP-013`: the client called anonymously, and the person approved `manage` alone. The
+    // `SPS-MCP-013`: the client called anonymously, and the person approved `manage**` alone. The
     // replay with the new bearer is acknowledged rather than challenged a second time.
     val pod = sempodsTestFactory.newPod()
     val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
 
     assertEquals(401, authorizeCall(pod, bearer = null).statusCode, "an anonymous caller is challenged")
-    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage**"), webId = "https://id.test/${TestUtil.randomId()}")
     val replay = authorizeCall(pod, replayToken)
 
     assertEquals(200, replay.statusCode, replay.responseBody)
@@ -2450,14 +2497,14 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
   @Test
   fun `tools call authorize from a bearer reaching data leaves an anonymous challenge to its replay`() {
     // A bearer that reaches data is acknowledged without spending anything, so the anonymous
-    // caller's replay with `manage` alone still finds its challenge.
+    // caller's replay with `manage**` alone still finds its challenge.
     val pod = sempodsTestFactory.newPod()
     assertEquals(401, authorizeCall(pod, bearer = null).statusCode, "an anonymous caller is challenged")
     // Issued after the challenge, as a token that could consume it is.
     val (contextUri, other) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
 
     assertEquals(200, authorizeCall(pod, other).statusCode, "a bearer reaching data is acknowledged")
-    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = "https://id.test/${TestUtil.randomId()}")
+    val replayToken = mintScopedToken(pod.name, listOf("$contextUri#manage**"), webId = "https://id.test/${TestUtil.randomId()}")
     val replay = authorizeCall(pod, replayToken)
     assertEquals(200, replay.statusCode, replay.responseBody)
   }
@@ -2471,11 +2518,11 @@ class McpEndpointHttpTest : SempodsIntegrationTest() {
     val (contextUri, _) = createContextWithToken(pod, "main-${TestUtil.randomId()}")
     val webId = "https://id.test/${TestUtil.randomId()}"
 
-    assertEquals(401, authorizeCall(pod, mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = webId)).statusCode)
-    val reader = mintScopedToken(pod.name, listOf("$contextUri#manage", "$contextUri#read"), webId = webId)
+    assertEquals(401, authorizeCall(pod, mintScopedToken(pod.name, listOf("$contextUri#manage**"), webId = webId)).statusCode)
+    val reader = mintScopedToken(pod.name, listOf("$contextUri#manage**", "$contextUri#read"), webId = webId)
     assertEquals(200, authorizeCall(pod, reader).statusCode, "the replay reaches data")
 
-    val withdrawn = mintScopedToken(pod.name, listOf("$contextUri#manage"), webId = webId)
+    val withdrawn = mintScopedToken(pod.name, listOf("$contextUri#manage**"), webId = webId)
     assertEquals(401, authorizeCall(pod, withdrawn).statusCode, "nothing is left to acknowledge it")
   }
 

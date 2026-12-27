@@ -27,12 +27,12 @@ import kotlin.test.assertTrue
 /**
  * A context `PUT` on a context that exists: it replaces the label, the description and the
  * visibility (`SPS-CTX-015`, `SPS-CTX-016`, `SPS-CTX-027`), under `If-Match` and `If-None-Match`
- * as RFC 9110 §13 evaluates them (sempods-spec#181), and only for a caller whose `manage` reaches
+ * as RFC 9110 §13 evaluates them (sempods-spec#181), and only for a caller whose `manage**` reaches
  * the context (`SPS-CTX-019`). Creating one is `PodContextsEndpointHttpTest`'s.
  *
  * Every case starts where the module's table of cases does: `notes` exists, is private and is
  * labelled `Notes`. It holds a statement, Bob holds `notes#read`, and the caller holds
- * `notes#manage`.
+ * `notes#manage**`.
  */
 class PodContextReplaceHttpTest : SempodsIntegrationTest() {
 
@@ -200,7 +200,7 @@ class PodContextReplaceHttpTest : SempodsIntegrationTest() {
     val ownerWebId: String,
     val event: URI,
     val name: String,
-    /** `notes#manage`, delegated by the owner. */
+    /** `notes#manage**`, delegated by the owner. */
     val manager: String,
     /** `notes#read`, and nothing else. */
     val bob: String,
@@ -280,7 +280,7 @@ class PodContextReplaceHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
     val notes = contextUri(pod.name, "notes")
-    val manager = mintScopedToken(pod.name, listOf("$notes#manage"), webId = ownerWebId)
+    val manager = mintScopedToken(pod.name, listOf("$notes#manage**"), webId = ownerWebId)
     val fixture = Notes(
       pod = pod,
       ownerWebId = ownerWebId,

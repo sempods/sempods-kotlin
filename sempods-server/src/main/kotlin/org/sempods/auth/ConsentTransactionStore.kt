@@ -62,9 +62,9 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
    * @param consentText the version of the privileged consent text this screen rendered, which the
    *   authority the person approves records; `null` on an ordinary screen and on one an older node
    *   rendered.
-   * @param manageExplained whether the screen said what a `manage` box lets the app do with others'
+   * @param manageExplained whether the screen said what a `manage**` box lets the app do with others'
    *   access, and whether it asks first, as every delegated screen does since this was recorded. A
-   *   screen without it posts no `manage`, on a row or on a context it creates: it is refused like a
+   *   screen without it posts no `manage**`, on a row or on a context it creates: it is refused like a
    *   grant the screen did not offer, and authorization starts again.
    */
   data class Transaction @JvmOverloads constructor(
@@ -149,7 +149,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
             codeChallengeMethod = getString("codeChallengeMethod"),
             // Absent on a screen a node before 0.4 rendered, which recorded its rows without their
             // permissions: a submission ticking one of them is refused. Data access on a context it
-            // creates still applies; `manage` there is refused ([Transaction.manageExplained],
+            // creates still applies; `manage**` there is refused ([Transaction.manageExplained],
             // `operations.md`).
             offeredGrants = getStringSet("offeredGrants"),
             publicReadOffered = getBoolean("publicReadOffered") ?: false,

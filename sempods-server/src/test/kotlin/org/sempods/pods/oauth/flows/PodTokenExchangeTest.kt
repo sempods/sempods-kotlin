@@ -714,7 +714,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     serviceClients.register(
       pod = pod,
       clientId = "notes-app",
-      scopes = setOf("${sempodsUriBuilder.buildContext(pod.name, "apps/notes")}#manage"),
+      scopes = setOf("${sempodsUriBuilder.buildContext(pod.name, "apps/notes")}#manage**"),
       label = "notes-app",
     )
 

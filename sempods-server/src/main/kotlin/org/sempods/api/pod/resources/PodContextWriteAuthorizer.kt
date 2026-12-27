@@ -25,8 +25,8 @@ import java.net.URI
  * 2. [authorizeWriteOrThrow] — match the resolved context against the caller's grants,
  *    honoring `<root>#write**` only along slash-delimited descendants so a `tasks#write**` grant
  *    cannot reach the sibling `tasks-private` context; then confirm the context is registered.
- *    An ensure-absent write stops after the grant check ([requireWriteAuthorityOrThrow]). `manage`
- *    writes nothing (`SPS-GRANT-009`).
+ *    An ensure-absent write stops after the grant check ([requireWriteAuthorityOrThrow]). `manage**`
+ *    writes nothing, and no read grant is asked for (`SPS-GRANT-009`).
  *
  * Authority is checked before registration, so a denial does not say whether the context exists
  * (`SPS-CORE-018`). For [authorizeWriteOrThrow]:
@@ -74,11 +74,10 @@ class PodContextWriteAuthorizer @Inject constructor(
   }
 
   /**
-   * Resolve a single write-side `?context=` parameter from a query-list value. Writes target
-   * exactly one context per `SPS-CRUD-007` (sempods-spec); repeated `?context=` is rejected with
-   * `400` regardless of whether any of the repeats are blank — `?context=valid&context=` is
-   * still a repeated parameter, and the strict "exactly one" rule applies to the parameter
-   * occurrence count, not to the count of non-blank values.
+   * Resolve a single write-side `?context=` parameter from a query-list value. A write targets
+   * exactly one context; repeated `?context=` is rejected with `400` regardless of whether any of
+   * the repeats are blank — `?context=valid&context=` is still a repeated parameter, and the rule
+   * applies to the parameter's occurrence count, not to its non-blank values (`SPS-CRUD-008`).
    *
    * Missing `?context=` (no parameter at all, or a single blank value) is also `400`,
    * delegated to [resolveWriteContextOrThrow].

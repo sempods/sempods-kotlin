@@ -13,9 +13,9 @@ import java.net.URLEncoder
 import kotlin.test.assertEquals
 
 /**
- * What each of the five permissions reaches and allows, over HTTP (`SPS-GRANT-007`, `SPS-GRANT-009`):
- * `read` and `write` their one context, `read**` and `write**` its subtree, registered or not, and
- * `manage` the subtree's administration without its data.
+ * How far each of the five permissions reaches, over HTTP (`SPS-GRANT-007`): `read` and `write` their
+ * one context, `read**`, `write**` and `manage**` its subtree, contexts registered later included.
+ * What each allows there is [IndependentGrantsHttpTest].
  */
 class GrantReachHttpTest : SempodsIntegrationTest() {
 
@@ -28,7 +28,7 @@ class GrantReachHttpTest : SempodsIntegrationTest() {
     val root = context(pod, "apps/notes")
     val child = context(pod, "apps/notes/events")
     val event = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(child), name = "event-${randomId()}")
-    val manager = mintDelegatedToken(pod.name, listOf("$root#manage"), webId = person())
+    val manager = mintDelegatedToken(pod.name, listOf("$root#manage**"), webId = person())
 
     assertEquals(404, read(event, manager).statusCode, "a manager does not learn the event exists")
     assertEquals(403, write(pod, child, manager).statusCode)
@@ -54,8 +54,7 @@ class GrantReachHttpTest : SempodsIntegrationTest() {
     assertEquals(201, write(pod, root, single).statusCode)
 
     val event = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(later), name = "event-${randomId()}")
-    assertEquals(200, read(event, subtree).statusCode)
-    assertEquals(404, read(event, single).statusCode)
+    assertEquals(404, read(event, subtree).statusCode, "write** reads nothing")
   }
 
   @Test
@@ -71,6 +70,34 @@ class GrantReachHttpTest : SempodsIntegrationTest() {
     assertEquals(403, write(pod, child, subtree).statusCode)
     assertEquals(403, write(pod, root, subtree).statusCode)
     assertEquals(404, read(event, single).statusCode, "a plain read reaches its own context alone")
+  }
+
+  @Test
+  fun `a subtree grant stops at a sibling whose path begins alike`() {
+    val pod = sempodsTestFactory.newPod()
+    val family = context(pod, "family")
+    val archive = context(pod, "family-archive")
+    val event = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(archive), name = "event-${randomId()}")
+    val token = mintDelegatedToken(pod.name, listOf("$family#read**", "$family#write**", "$family#manage**"), webId = person())
+
+    assertEquals(404, read(event, token).statusCode)
+    assertEquals(403, write(pod, archive, token).statusCode)
+    assertEquals(403, contextChange(pod, "family-archive/2026", token, create = true).statusCode)
+  }
+
+  @Test
+  fun `read** on the namespace reads every context, one registered later included, and does nothing else`() {
+    val pod = sempodsTestFactory.newPod()
+    val notes = context(pod, "notes")
+    val token = mintScopedToken(pod.name, listOf("${notes.removeSuffix("/notes")}#read**"), webId = person())
+    val recipes = context(pod, "recipes")
+
+    for (context in listOf(notes, recipes)) {
+      val event = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(context), name = "event-${randomId()}")
+      assertEquals(200, read(event, token).statusCode, context)
+      assertEquals(403, write(pod, context, token).statusCode, context)
+    }
+    assertEquals(403, contextChange(pod, "recipes/2026", token, create = true).statusCode)
   }
 
   private fun context(pod: PodDbo, path: String): String {

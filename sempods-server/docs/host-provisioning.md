@@ -63,8 +63,8 @@ the server [keeps its stores on disk](../../sempods-graph-store-sail-lmdb/README
 ## Sandbox via an app root
 
 The first provisioning creates or ensures the private context
-`{podUrl}/_system/contexts/apps/{clientId}` and grants the service `<contextRoot>#write**` and
-`<contextRoot>#manage`. An existing public root is made private so subsequent writes are not exposed
+`{podUrl}/_system/contexts/apps/{clientId}` and grants the service `#read**`, `#write**` and
+`#manage**` on that `contextRoot`. An existing public root is made private so subsequent writes are not exposed
 anonymously. The service reads and writes this subtree and creates and deletes contexts in it; it
 receives no host authority to create or delete pods.
 
@@ -81,7 +81,7 @@ the credential you still hold:
 |---|---|
 | Both identifiers match | `alreadyProvisioned`, no write and no secret in the response. |
 | An identifier is missing or stale | `provisioned`, a fresh secret for the same registration; `secretId` changes. |
-| No registration exists | Create it with a private app root and its `#write**` and `#manage` grants. |
+| No registration exists | Create it with a private app root and those three grants. |
 
 Later calls **never rewrite grants or restore the app root**. The owner may narrow access, remove
 it, delete the root or make it public; provisioning again preserves those decisions. Returned
