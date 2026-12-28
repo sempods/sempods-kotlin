@@ -37,7 +37,7 @@ The request could not be processed as written. These cases produce it:
 ## `invalid_authorization_details`
 
 `authorization_details` does not say what this pod can read, or a token request asked for other
-grants than the app holds (RFC 9396 §5).
+grants than the token acts with (RFC 9396 §5).
 
 | Where | Case |
 |---|---|
@@ -46,7 +46,7 @@ grants than the app holds (RFC 9396 §5).
 | Either | an object without exactly `type`, `identifier` and `actions`, one that names a field twice, or one with another `type` |
 | Either | an `identifier` that is no context of this pod: another pod's, the pod itself, one with a fragment, a query, percent-encoding or a slash at the end |
 | Either | `actions` that is empty, no array, names a permission twice or names none of the five; on all areas, anything but `read**` and `manage**` |
-| `/token` | the parameter names more or less than the app's current grants. The refresh token still works; a code is spent |
+| `/token` | the parameter names more or less than the app's current grants, or any grant for a `service-clients:manage` code. The refresh token still works; a code is spent |
 
 One bad object refuses the whole request. An area that does not exist is no error, and the pod
 does not say so.

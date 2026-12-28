@@ -215,7 +215,9 @@ Every code exchange and refresh reports the app's current context grants in
 `authorization_details`, one object per area in the form [above](#asking-for-named-areas), and `[]`
 where it holds none. A withdrawn grant is missing from the next refresh. A request may send the
 parameter too, and is refused with `invalid_authorization_details` unless it names exactly the
-current grants. A service's response carries it only where the request did.
+grants the token acts with: the current ones, or `[]` for a code of
+[`service-clients:manage`](#managing-service-clients), whose token reaches no data. A service's
+response carries it only where the request did.
 
 Pod tokens are RS256-signed; public keys are at `/_system/auth/jwks.json`.
 [PodTokenIssuer](../../src/main/kotlin/org/sempods/pods/oauth/PodTokenIssuer.kt) owns the claim contract.

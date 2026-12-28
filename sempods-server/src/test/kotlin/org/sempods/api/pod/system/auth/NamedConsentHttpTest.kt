@@ -17,6 +17,7 @@ import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.pods.ContextRemoval
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.PodGrantsFacade
+import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.grants.persist.PodGrantsDao
 import org.sempods.pods.grants.persist.PodWebIdGrantsDao
 import org.sempods.pods.mongo.persist.PodDbo
@@ -521,6 +522,23 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
 
     val code = flow.codeFrom(bobs.authorize(app, detailsOf(current), prompt = "none"))
     assertEquals("invalid_authorization_details", s.error(flow.exchangeCode(s.pod, app, code, details = detailsOf(s.grant("notes#read")))))
+  }
+
+  @Test
+  fun `a token for managing service clients acts with no grant, while its answer reports the app's`() {
+    val s = scenario()
+    val held = s.grants(setOf("notes#read"))
+    s.connect(DID_WEB, setOf("notes#read"))
+    fun exchange(details: String): TestHttpResponse {
+      val page = ConsentPage.of(s.authorize(DID_WEB, details = null, scope = SERVICE_CLIENTS_MANAGE_SCOPE))
+      val code = flow.codeFrom(flow.submit(page, s.cookie, setOf(SERVICE_CLIENTS_MANAGE_SCOPE)))
+      return flow.exchangeCode(s.pod, DID_WEB, code, details = details)
+    }
+
+    assertEquals("invalid_authorization_details", s.error(exchange(detailsOf(held))))
+    val answered = exchange("[]")
+    assertEquals(200, answered.statusCode, answered.responseBody)
+    assertEquals(held, Tokens.of(answered).grants)
   }
 
   @Test

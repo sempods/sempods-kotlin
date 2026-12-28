@@ -153,12 +153,15 @@ class PodTokenExchange @Inject internal constructor(
       return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "authorization code superseded by a later consent")
     }
 
-    if (disagrees(pod, requestedGrants, currentGrants(pod, entry.clientId, entry.subject))) return OTHER_GRANTS_REQUESTED
-
     // Hard guarantee the access token is slim: keep only feature scopes, whatever the
     // authorization-code entry happens to carry. Context permissions are resolved per request
     // from the grant store, never echoed into the token. This also bounds the refresh row.
     val featureScopes = entry.scopes.intersect(PodScopeValidator.featureScopes)
+    val privileged = featureScopes.intersect(PodScopeValidator.privilegedFeatureScopes)
+
+    // A privileged token acts with no grant, whatever the app holds. Its answer still reports the app's.
+    val actsWith = if (privileged.isEmpty()) currentGrants(pod, entry.clientId, entry.subject) else emptySet()
+    if (disagrees(pod, requestedGrants, actsWith)) return OTHER_GRANTS_REQUESTED
 
     // ── A privileged authority takes its own exit ─────────────────────────
     // It is the one person-exchange that seeds no family, so it leaves before a family is
@@ -166,7 +169,6 @@ class PodTokenExchange @Inject internal constructor(
     // never came from a dialog — every screen that offers one offers nothing else — and a mixed
     // set is refused rather than narrowed, because narrowing is how an hour-long authority would
     // quietly acquire a renewable neighbour.
-    val privileged = featureScopes.intersect(PodScopeValidator.privilegedFeatureScopes)
     if (privileged.isNotEmpty()) {
       if (featureScopes != privileged || privileged.size != 1) {
         logger.warn {
