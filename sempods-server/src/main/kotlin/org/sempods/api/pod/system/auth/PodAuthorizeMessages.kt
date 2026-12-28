@@ -29,16 +29,16 @@ import org.sempods.pods.oauth.flows.PodAuthorizeTerms
  */
 internal object PodAuthorizeMessages {
 
-  fun read(query: MultivaluedMap<String, String>): PodAuthorizeRequest = PodAuthorizeRequest(
+  /** @param podBaseUrl what `authorization_details` is read against; ends in `/`. */
+  fun read(query: MultivaluedMap<String, String>, podBaseUrl: String): PodAuthorizeRequest = PodAuthorizeRequest(
     clientId = query.getFirst("client_id"),
     redirectUri = query.getFirst("redirect_uri"),
     state = query.getFirst("state"),
-    authority = query.getFirst("authority")?.takeIf { it.isNotBlank() },
-    terms = terms(query),
+    terms = terms(query, podBaseUrl),
     repeated = AUTHORIZE_PARAMETERS.filterTo(sortedSetOf()) { (query[it]?.size ?: 0) > 1 },
   )
 
-  private fun terms(query: MultivaluedMap<String, String>): PodAuthorizeTerms {
+  private fun terms(query: MultivaluedMap<String, String>, podBaseUrl: String): PodAuthorizeTerms {
     val request = try {
       AuthorizationRequest.parse(project(query))
     } catch (e: ParseException) {
@@ -53,6 +53,7 @@ internal object PodAuthorizeMessages {
       codeChallengeMethod = query.getFirst("code_challenge_method")?.trim()?.takeIf { it.isNotEmpty() },
       prompt = request.prompt?.map { it.toString() }?.toSet().orEmpty(),
       scopes = request.scope?.toStringList()?.toSet().orEmpty(),
+      details = PodAuthorizationDetailsMessages.read(query.getFirst(AUTHORIZATION_DETAILS), podBaseUrl),
     )
   }
 
@@ -64,16 +65,20 @@ internal object PodAuthorizeMessages {
    * splits both on spaces itself.
    */
   private fun project(query: MultivaluedMap<String, String>): Map<String, List<String>> =
-    AUTHORIZE_PARAMETERS.mapNotNull { name ->
+    (AUTHORIZE_PARAMETERS - AUTHORIZATION_DETAILS).mapNotNull { name ->
       val sent = query.getFirst(name)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
       name to listOf(if (name in UNTRIMMED) sent else sent.trim())
     }.toMap()
+
+  /** Read by [PodAuthorizationDetailsMessages], whose refusal has an error code of its own. */
+  private const val AUTHORIZATION_DETAILS = "authorization_details"
 
   /** The parameters [project] hands the SDK as sent. */
   private val UNTRIMMED = setOf("prompt", "scope", "state", "code_challenge")
 
   /** The parameters `/authorize` reads; another one may repeat, since it is ignored anyway. */
   private val AUTHORIZE_PARAMETERS = setOf(
-    "response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "prompt", "scope", "authority",
+    "response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "prompt", "scope",
+    AUTHORIZATION_DETAILS,
   )
 }

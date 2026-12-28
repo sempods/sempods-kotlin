@@ -27,8 +27,13 @@ data class ConsentBinding @JvmOverloads constructor(
   val publicReadOffered: Boolean,
   val contextCreationOffered: Boolean,
   val service: ConsentServiceRecipient? = null,
-  /** A separate decision about the namespace grant, with no individual data rows. */
+  /** On a service consent: a separate decision about the namespace grant, with no individual data rows. */
   val manageAreas: Boolean = false,
+  /**
+   * The grants the request named in `authorization_details`, which makes the screen a named consent:
+   * what it posts is added to the app's grants. `null` on an ordinary one, which replaces them.
+   */
+  val requestedGrants: Set<String>? = null,
 )
 
 /**

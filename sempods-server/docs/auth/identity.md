@@ -32,8 +32,8 @@ An identity-service token cannot be used as a pod access token. Sessions are iso
 even when two pods share one host. [Sign-out](connections.md#signing-out) also applies per pod.
 
 The signed-in owner can approve all contexts. An app does not inherit owner authority just
-because its token names the owner: it needs grants or an explicitly approved capability such as
-[`contexts:manage`](oauth.md#managing-contexts).
+because its token names the owner: it needs [grants](oauth.md#asking-for-named-areas) or an
+explicitly approved capability such as [`service-clients:manage`](oauth.md#managing-service-clients).
 
 ### Equivalent identities
 
@@ -43,9 +43,24 @@ has linked them. The pod applies these verified identities during consent; publi
 statements alone establish no login trust.
 
 The equivalent-identities claim must contain HTTP(S) WebIDs. An absent or empty claim supplies
-no aliases; malformed values reject the sign-in. Later login with fewer aliases does not revoke
-grants written by earlier consent. The hosted MCP service uses its issuer for login only and
-does not use equivalent identities.
+no aliases; malformed values reject the sign-in. The hosted MCP service uses its issuer for login
+only and does not use equivalent identities.
+
+An app holds one set of grants for a person, stored under each of their WebIDs. A request reads only
+those of the WebID in its token. Alice has linked `/e/91c2` and `/oidc/7b40`:
+
+| Alice | The app then holds |
+|---|---|
+| Gives it `notes#read`, signed in as either | `notes#read` under both |
+| Clears `notes#read` in the ordinary dialog, signed in as either | It under neither |
+| Connected it under each before she linked them, then approves `family#read` for a [named area](oauth.md#asking-for-named-areas) | Both earlier sets and `family#read` under both |
+
+In the last row the app may gain management under one of the two WebIDs. Its
+[connections there then end](oauth.md#when-an-app-may-manage-more), and the dialog says so.
+
+A later sign-in with fewer aliases revokes nothing by itself. What Alice then clears in the ordinary
+dialog also goes under the WebIDs an earlier consent recorded, and any answer of hers refuses the
+codes issued under them before. What she gives does not reach them, as the link may have been removed.
 
 [OidcRelyingParty](../../../sempods-auth-core/src/main/kotlin/org/sempods/auth/core/OidcRelyingParty.kt)
 owns claim validation and the trust switch;

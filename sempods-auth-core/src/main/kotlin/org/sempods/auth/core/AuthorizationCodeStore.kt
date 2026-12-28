@@ -179,4 +179,14 @@ class AuthorizationCodeStore(db: MongoDatabase, collectionName: String) {
       ),
     ) != null
   }
+
+  /**
+   * The [Entry.subjectUris] of each live code of [realm] that recorded any, one set per code.
+   *
+   * For a server that has to know which URIs name one person while an authority approved there is
+   * still on its way to the token endpoint: until the exchange, only the code says so. A code the
+   * exchange would refuse names the same person, so it is part of the answer.
+   */
+  fun recognisedUris(realm: String): List<Set<String>> =
+    codes.listLive(Filters.and(Filters.eq("realm", realm), Filters.exists("subjectUris"))).map { it.subjectUris }
 }

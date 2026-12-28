@@ -16,7 +16,7 @@ import java.util.Optional
  * no module serves.
  *
  * - [contextLifecycle]: `:sempods-context-management` serves context creation and deletion. Without
- *   it [CONTEXTS_MANAGE_SCOPE] is not offered. A `manage**` grant is reported as manageable all the
+ *   it no service is given [CONTEXTS_MANAGE_SCOPE]. A `manage**` grant is reported as manageable all the
  *   same (`SPS-CTX-034`).
  * - [podManagement]: `:sempods-pod-management` serves the owner's grant and service-client routes.
  *   Without it [SERVICE_CLIENTS_MANAGE_SCOPE] and [GRANTS_MANAGE_SCOPE] are not offered, and no

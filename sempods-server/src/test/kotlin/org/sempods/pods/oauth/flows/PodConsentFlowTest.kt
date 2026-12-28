@@ -86,6 +86,10 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     return assertIs<OAuthErrorDelivery.Redirect>(error.delivery)
   }
 
+  /** A form the screen could not have posted: refused where it stands, and nothing sent to the client (`SPS-AUTH-076`). */
+  private fun assertSelectionRefused(result: PodConsentResult) =
+    assertEquals(PodConsentResult.Refused(PodConsentRefusal.SELECTION_REFUSED), result)
+
   private fun issuedCode(result: PodConsentResult): String =
     assertIs<PodConsentResult.Code>(result, "was: $result").code
 
@@ -254,7 +258,9 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
 
     val result = flow.submit(owned.pod, form(csrf = owned.ticket(), scopes = emptyList()), owned.session)
 
-    assertEquals("app disconnected", redirectedError(result).description)
+    val delivery = redirectedError(result)
+    assertEquals(OAuthErrorCode.CONSENT_REQUIRED, delivery.code, "nobody refused; the app holds nothing now")
+    assertEquals("app disconnected", delivery.description)
     assertTrue(owned.held().isEmpty())
   }
 
@@ -402,7 +408,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val forged = "../x\n2026-01-01 21:00:00,000 WARN  [jetty] $marker"
 
     val lines = CapturedLog.linesFrom(ConsentSelection::class.java) {
-      redirectedError(
+      assertSelectionRefused(
         flow.submit(
           owned.pod,
           form(csrf = owned.ticket(), scopes = listOf(owned.readScope), newContexts = listOf(forged)),
@@ -458,7 +464,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       owned.session,
     )
 
-    assertEquals(OAuthErrorCode.INVALID_REQUEST, redirectedError(result).code)
+    assertSelectionRefused(result)
     assertEquals(emptySet(), owned.held(), "not even the ticked row is granted")
   }
 
@@ -478,7 +484,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       owned.session,
     )
 
-    assertEquals(OAuthErrorCode.INVALID_REQUEST, redirectedError(result).code)
+    assertSelectionRefused(result)
     assertEquals(emptySet(), owned.held())
     assertFalse(podFacade.getContexts(owned.pod.name).any { it.toString().endsWith("/$path") }, "no context was created")
   }
@@ -505,7 +511,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       session,
     )
 
-    assertEquals(OAuthErrorCode.INVALID_REQUEST, redirectedError(result).code)
+    assertSelectionRefused(result)
     assertFalse(podFacade.getContexts(owned.pod.name).any { it.toString().endsWith("/$path") }, "no context was created")
   }
 
@@ -536,11 +542,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       flow.submit(owned.pod, form(csrf = owned.ticket(), scopes = listOf(manage)), owned.session),
     )
 
-    for (result in refused) {
-      val delivery = redirectedError(result)
-      assertEquals(OAuthErrorCode.INVALID_SCOPE, delivery.code)
-      assertEquals("a grant this dialog did not offer", delivery.description)
-    }
+    refused.forEach(::assertSelectionRefused)
     assertEquals(emptySet(), owned.held())
     assertFalse(podFacade.getContexts(owned.pod.name).any { it.toString().endsWith("/$managed") }, "no context was created")
 
@@ -658,7 +660,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val owned = Owned()
     owned.grant(owned.readScope)
 
-    val delivery = redirectedError(
+    assertSelectionRefused(
       flow.submit(
         owned.pod,
         form(
@@ -670,7 +672,6 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       ),
     )
 
-    assertEquals(OAuthErrorCode.INVALID_SCOPE, delivery.code)
     assertEquals(setOf(owned.readScope), owned.held(), "and nothing was rewritten on the way out")
   }
 
@@ -679,7 +680,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val owned = Owned()
     val path = "manager-${randomId()}"
 
-    val delivery = redirectedError(
+    assertSelectionRefused(
       flow.submit(
         owned.pod,
         form(
@@ -692,8 +693,6 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
         owned.session,
       ),
     )
-
-    assertEquals(OAuthErrorCode.INVALID_SCOPE, delivery.code)
   }
 
   @Test
@@ -701,7 +700,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     // The control is off the screen. A hand-built post is what is left, and the rule answers it.
     val owned = Owned()
 
-    val delivery = redirectedError(
+    assertSelectionRefused(
       flow.submit(
         owned.pod,
         form(
@@ -712,9 +711,6 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
         owned.session,
       ),
     )
-
-    assertEquals(OAuthErrorCode.INVALID_SCOPE, delivery.code)
-    assertTrue(delivery.description.contains("does not renew"), delivery.description)
   }
 
   @Test
@@ -722,7 +718,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val owned = Owned()
     owned.grant(owned.readScope)
 
-    val delivery = redirectedError(
+    assertSelectionRefused(
       flow.submit(
         owned.pod,
         form(csrf = owned.ticket(), scopes = listOf(SERVICE_CLIENTS_MANAGE_SCOPE), durable = false),
@@ -730,7 +726,6 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       ),
     )
 
-    assertEquals(OAuthErrorCode.INVALID_SCOPE, delivery.code)
     assertEquals(setOf(owned.readScope), owned.held())
   }
 
@@ -866,7 +861,7 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
     val owned = Owned()
     owned.grant(owned.readScope)
 
-    val delivery = redirectedError(
+    assertSelectionRefused(
       flow.submit(
         owned.pod,
         form(csrf = owned.ticketOffering(SERVICE_CLIENTS_MANAGE_SCOPE), action = "disconnect"),
@@ -874,7 +869,6 @@ internal class PodConsentFlowTest : PodBrowserFlowTest() {
       ),
     )
 
-    assertEquals(OAuthErrorCode.INVALID_REQUEST, delivery.code)
     assertEquals(setOf(owned.readScope), owned.held(), "the app keeps what it held")
   }
 }

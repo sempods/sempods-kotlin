@@ -8,9 +8,9 @@ import org.sempods.pods.contexts.ContextManagementInstalled
 
 /**
  * Installs context creation and deletion beside `SempodsModule`: the routes, and the marker that
- * tells the server it serves them, so it advertises `contexts:manage` and reports
- * `manageableContext` (`ServedModules`). A composition without this module serves the
- * registry's reads alone.
+ * tells the server it serves them, so a service that manages the pod gets `contexts:manage`, and the
+ * consent dialog says that managing an area creates and deletes contexts there (`ServedModules`). A
+ * composition without this module serves the registry's reads alone.
  *
  * The routes go on the connector `SempodsModule` serves the pods on (`SempodsModule.config`), so the
  * marker and the routes cannot name different ones. An `object`, so Guice deduplicates it where more

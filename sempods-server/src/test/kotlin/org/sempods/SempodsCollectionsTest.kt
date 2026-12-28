@@ -38,6 +38,7 @@ class SempodsCollectionsTest {
         "oauth.clientRegistrations",
         "oauth.signingKeys",
         "oauth.consentDecisions",
+        "oauth.consentLeases",
         "oauth.refreshTokens",
         "oauth.refreshFamilySequence",
         "oauth.signOuts",

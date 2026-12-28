@@ -339,7 +339,7 @@ class PodRefreshTokenStoreTest : SempodsStoreTest() {
 
   @Test
   fun `revocation codes stay compatible with stored rows and unknown causes remain revoked`() {
-    val codes = listOf("limit", "reuse", "withdrawn grant", "consent changed", "retired", "sign-out", "reauthorization", "disconnect")
+    val codes = listOf("limit", "reuse", "withdrawn grant", "consent changed", "administration widened", "retired", "sign-out", "reauthorization", "disconnect")
     assertEquals(codes, RevocationReason.entries.map { it.code })
     for (reason in RevocationReason.entries) {
       val family = issue()

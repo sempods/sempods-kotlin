@@ -302,6 +302,18 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `a console revokes a management authority approved under a linked WebID before its code is exchanged`() {
+    val owned = ownedPod()
+    val tool = newApp(owned)
+    val linkedAsOwner = signIn(owned.pod.name, person(), listOf(owned.webId)).cookie
+    val code = consentCode(owned, tool, setOf(SERVICE_CLIENTS_MANAGE_SCOPE), scope = SERVICE_CLIENTS_MANAGE_SCOPE, cookie = linkedAsOwner)
+
+    assertTrue(ownerConsole(owned).revokeApp(tool.clientId))
+
+    assertEquals(400, flow.exchangeCode(owned.pod, tool, code).statusCode)
+  }
+
+  @Test
   fun `only manage on every context revokes an app holding an authority to manage the pod`() {
     val owned = ownedPod()
     val family = owned.context("family")
@@ -761,8 +773,9 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     scope: String? = null,
     cookie: String = owned.cookie,
   ): String {
-    val authority = if (owned.everyContext in scopes) "manage-areas" else null
-    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope, authority = authority))
+    // Managing every context is offered to an app that asks for it, and to no other.
+    val details = if (owned.everyContext in scopes) DelegatedAccessFlow.detailsOf(scopes) else null
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope, details = details))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)
     return flow.codeFrom(submitted)

@@ -1,5 +1,7 @@
 package org.sempods.auth
 
+import org.sempods.auth.core.EquivalentIdentities
+
 /**
  * Who the id-server says someone is, as this server carries it through an authorization.
  *
@@ -19,4 +21,7 @@ data class PersonIdentity(
 ) {
   /** All identity URIs for this person: the primary WebID URI plus any aliases. */
   val allUris: List<String> get() = listOf(webId) + alsoKnownAs
+
+  /** Those of [allUris] a sign-in can come under, and a token can name: a `urn:` twin is neither. */
+  val webIds: Set<String> get() = alsoKnownAs.filterTo(linkedSetOf(webId), EquivalentIdentities::isWebIdUri)
 }

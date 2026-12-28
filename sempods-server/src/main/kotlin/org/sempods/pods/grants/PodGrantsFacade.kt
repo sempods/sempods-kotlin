@@ -92,6 +92,31 @@ class PodGrantsFacade @Inject constructor(
   internal fun appGrants(pod: PodId, appId: String, webIds: Collection<String>): Set<String> =
     podGrantsDao.fetchGrantStrings(pod.objectId(), appId, webIds.toList())
 
+  /** [appGrants], apart for each of [webIds] the app holds a grant under. */
+  internal fun appGrantsByUri(pod: PodId, appId: String, webIds: Collection<String>): Map<String, Set<String>> =
+    podGrantsDao.fetchGrantStringsByWebId(pod.objectId(), appId, webIds)
+
+  /** The grants on contexts and on the namespace among [grants], as stored; `public-read` is none. */
+  internal fun contextGrants(pod: HostedPod, grants: Collection<String>): Set<String> =
+    podContextPermissionResolver.parse(grants, pod.baseUrl).mapTo(linkedSetOf()) { it.raw }
+
+  /** Whether each of [wanted] is backed whole by one of [held] ([GrantReach.backs]). Context grants only. */
+  internal fun covers(pod: HostedPod, held: Collection<String>, wanted: Collection<String>): Boolean {
+    val reach = GrantReach(pod.baseUrl)
+    val standing = podContextPermissionResolver.parse(held, pod.baseUrl)
+    return podContextPermissionResolver.parse(wanted, pod.baseUrl).all { reach.backs(standing, it) }
+  }
+
+  /**
+   * Whether [after] administers anything [before] did not. Judged over reach, contexts that do not
+   * exist yet included, so `manage**` on the namespace widens one on every registered context
+   * (`SPS-AUTH-082`).
+   */
+  internal fun widensAdministration(pod: HostedPod, before: Collection<String>, after: Collection<String>): Boolean {
+    val administers = podContextPermissionResolver.parse(after, pod.baseUrl).filter { it.permission.administers }
+    return !covers(pod, before, administers.map { it.raw })
+  }
+
   /**
    * [webIds], plus every URI [webId]'s rows for [appId] were consented under
    * ([PodGrantDbo.subjectUris]). A check of whether those rows are still backed judges them over
@@ -421,13 +446,14 @@ class PodGrantsFacade @Inject constructor(
   // ── recipient level: what an app or a service may do ─────────────────────────
 
   /**
-   * Replaces the grants named by [GrantRecipient.Delegation.part], or all grants for a service.
-   * [grantedBy] is the deciding person's WebID. [GrantRecipient] states each recipient's conflict rule.
+   * Makes [selection] the recipient's grants, or adds it to them where the recipient says so
+   * ([GrantRecipient.Delegation.adds]). [grantedBy] is the deciding person's WebID. [GrantRecipient]
+   * states each recipient's conflict rule.
    *
    * **Checks again after writing**, because a revocation or context deletion can land between the
    * caller's read and this write, and its cascade then finds nothing to sweep. With no transaction
    * (standalone Mongo), both sides write first and check second, so one always sees the other.
-   * [GrantReplacement.Replaced.granted] is what survived that check.
+   * [GrantReplacement.Replaced.granted] is what the recipient holds after that check.
    *
    * - A delegation is re-derived from the person's authority ([cascadeToAppGrants]), for the app it
    *   is given to alone. That is all the race can leave unbacked: the revocation's own cascade has
@@ -468,6 +494,11 @@ class PodGrantsFacade @Inject constructor(
    * [PodGrantDbo.subjectUris] are the recipient's aliases, the consenting identity's full URI set;
    * they are what lets a later owner-level revocation find these rows when the owner-level grant was
    * written under an alias.
+   *
+   * **A known gap.** A withdrawal landing after [GrantRecipient.Delegation.joined] was read is undone
+   * under the WebIDs it is written to. That needs two WebIDs linked since the app's last consent.
+   * Closing it needs grant writes serialized per pod
+   * ([#523](https://github.com/sempods/sempods-kotlin/issues/523)).
    */
   private fun replaceDelegated(
     pod: HostedPod,
@@ -475,23 +506,29 @@ class PodGrantsFacade @Inject constructor(
     selection: Set<String>,
     grantedBy: String,
   ): GrantReplacement.Replaced {
-    val reach = GrantReach(pod.baseUrl)
-    // Do not copy the other screen's grants out of a snapshot. A concurrent withdrawal must stand.
-    if (recipient.part == GrantRecipient.Part.MANAGEMENT) {
-      require(selection == setOf(reach.manageAll))
-      podGrantsDao.addGrants(pod.id.objectId(), recipient.clientId, recipient.webId, selection, recipient.aliases, grantedBy)
+    val storedPodId = pod.id.objectId()
+    val webIds = recipient.alsoUnder + recipient.webId
+    // Added row by row, never as a replace with the held grants copied in: a withdrawal landing
+    // beside this must stand.
+    if (recipient.adds) {
+      webIds.forEach { webId ->
+        val grants = selection + recipient.joined[webId].orEmpty()
+        podGrantsDao.addGrants(storedPodId, recipient.clientId, webId, grants, recipient.aliases, grantedBy)
+        // A row that stood already keeps the URIs it was consented under, and gains this sign-in's.
+        podGrantsDao.addSubjectUris(storedPodId, recipient.clientId, webId, recipient.aliases)
+      }
     } else {
-      val preserve = if (recipient.part == GrantRecipient.Part.DATA) reach.namespaceGrants else emptySet()
-      require(preserve.none(selection::contains))
-      podGrantsDao.replaceGrants(
-        podId = pod.id.objectId(),
-        appId = recipient.clientId,
-        webId = recipient.webId,
-        grants = selection,
-        subjectUris = recipient.aliases,
-        grantedBy = grantedBy,
-        preserve = preserve,
-      )
+      podGrantsDao.deleteAllBut(storedPodId, recipient.clientId, recipient.narrowed, selection)
+      webIds.forEach { webId ->
+        podGrantsDao.replaceGrants(
+          podId = storedPodId,
+          appId = recipient.clientId,
+          webId = webId,
+          grants = selection,
+          subjectUris = recipient.aliases,
+          grantedBy = grantedBy,
+        )
+      }
     }
 
     val cascade = cascadeToAppGrants(
@@ -501,17 +538,17 @@ class PodGrantsFacade @Inject constructor(
     )
     // Re-read rather than subtract where the cascade changed anything: it reports counts, and the
     // caller needs the exact surviving set to decide whether issuing a token still makes sense.
-    val stored = if (cascade.deletedAppGrants == 0L && recipient.part == GrantRecipient.Part.ALL) {
+    val stored = if (cascade.deletedAppGrants == 0L && !recipient.adds) {
       selection
     } else {
-      podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId)).toSet()
+      podGrantsDao.fetchGrantStrings(storedPodId, recipient.clientId, listOf(recipient.webId))
     }
     // A context deleted while the page was open: a subtree grant above it still backs a grant
     // anchored there, so the cascade keeps it, and a context created at that IRI later would
     // inherit it. The deletion's own sweep is the other half of this check (`SPS-GRANT-017`).
     val unanchored = unanchored(pod, stored)
     if (unanchored.isNotEmpty()) {
-      podGrantsDao.deleteGrants(podId = pod.id.objectId(), appId = recipient.clientId, webId = recipient.webId, grants = unanchored)
+      webIds.forEach { podGrantsDao.deleteGrants(storedPodId, recipient.clientId, it, unanchored) }
       logger.warn {
         "[grants/consent] A context deletion raced this delegation — dropped its grants: " +
             "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', dropped=${unanchored.sorted()}"

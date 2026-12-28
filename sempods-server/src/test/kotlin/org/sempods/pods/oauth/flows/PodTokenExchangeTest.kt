@@ -97,6 +97,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
   private inner class Authorized(grants: Set<String> = setOf(contextScope)) {
     val pod = sempodsTestFactory.newPod(createPublicContext = false)
     val podId: PodId = pod.podId()
+    val hosted get() = pod.toHostedPod(sempodsUriBuilder)
     val webId = "https://id.test/person-${randomId()}"
 
     init {
@@ -139,13 +140,13 @@ class PodTokenExchangeTest : SempodsStoreTest() {
       redirectUri: String = this@PodTokenExchangeTest.redirectUri,
       clientId: String = this@PodTokenExchangeTest.clientId,
       codeVerifier: String? = null,
-    ) = exchange.redeemCode(podId, pod.name, code, redirectUri, clientId, codeVerifier)
+    ) = exchange.redeemCode(hosted, code, redirectUri, clientId, codeVerifier)
 
     fun refresh(
       token: String,
       scope: String? = null,
       clientId: String = this@PodTokenExchangeTest.clientId,
-    ) = exchange.refresh(podId, pod.name, token, clientId, scope)
+    ) = exchange.refresh(hosted, token, clientId, scope)
   }
 
   private fun exchangeUsing(store: PodRefreshTokenStore) = PodTokenExchange(
@@ -183,7 +184,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
         com.mongodb.client.model.Updates.set("rotatedAt", Instant.now().minusSeconds(120)),
       )
     }
-    fun refresh(plaintext: String) = flow.refresh(authorized.podId, authorized.pod.name, plaintext, clientId, null)
+    fun refresh(plaintext: String) = flow.refresh(authorized.hosted, plaintext, clientId, null)
     override fun close() {
       db.getCollection(collection).drop()
       db.getCollection("$collection.sequence").drop()
@@ -202,7 +203,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     val generation = authorized.answer(durable = true)
     val existing = issued(authorized.redeem(authorized.code(generation)))
     val observedStore = spyk(refreshTokenStore)
-    every { observedStore.issueNewFamily(any(), any(), any(), any(), any(), any()) } answers {
+    every { observedStore.issueNewFamily(any(), any(), any(), any(), any(), any(), any()) } answers {
       val issued = callOriginal()
       authorized.answer(durable = false)
       issued
@@ -216,7 +217,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     )
     lateinit var result: PodTokenResult
     val lines = CapturedLog.linesFrom(PodTokenExchange::class.java) {
-      result = racingExchange.redeemCode(authorized.podId, authorized.pod.name, authorized.code(generation), redirectUri, clientId, null)
+      result = racingExchange.redeemCode(authorized.hosted, authorized.code(generation), redirectUri, clientId, null)
     }
 
     assertEquals(OAuthErrorCode.INVALID_GRANT, refused(result).code)
@@ -342,7 +343,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     )
 
     val result = issued(
-      exchange.redeemCode(pod.podId(), pod.name, code, redirectUri, clientId, null),
+      exchange.redeemCode(pod.toHostedPod(sempodsUriBuilder), code, redirectUri, clientId, null),
     )
     assertEquals(setOf(PUBLIC_READ_SCOPE), result.scopes)
     assertNull(result.refreshToken, "nobody granted it, so there is nobody to grant a way back to")
@@ -437,7 +438,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
         callOriginal()
       }
       val result = exchangeUsing(observed).refresh(
-        scenario.authorized.podId, scenario.authorized.pod.name, first.refreshToken, clientId, null,
+        scenario.authorized.hosted, first.refreshToken, clientId, null,
       )
       assertEquals("refresh token replaced by a retry; family revoked", refused(result).description)
       assertEquals(RefreshTokenStore.LookupState.REVOKED, scenario.store.lookup(assertNotNull(retry.refreshToken)).state)
@@ -458,7 +459,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
         callOriginal()
       }
       val result = exchangeUsing(observed).refresh(
-        scenario.authorized.podId, scenario.authorized.pod.name, original.plaintext, clientId, null,
+        scenario.authorized.hosted, original.plaintext, clientId, null,
       )
       assertEquals(OAuthErrorCode.INVALID_GRANT, refused(result).code)
       assertTrue(scenario.store.findByFamily(original.token.familyId).all { it.revokedAt != null })
@@ -500,8 +501,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
         if (seconds > 0) scenario.expireGrace(original.plaintext)
         val other = sempodsTestFactory.newPod()
         val result = scenario.flow.refresh(
-          if (invalid == "pod") other.podId() else scenario.authorized.podId,
-          if (invalid == "pod") other.name else scenario.authorized.pod.name,
+          if (invalid == "pod") other.toHostedPod(sempodsUriBuilder) else scenario.authorized.hosted,
           original.plaintext, if (invalid == "client") "did:web:other.example" else clientId,
           if (invalid == "scope") "unknown-scope" else null,
         )
@@ -518,13 +518,13 @@ class PodTokenExchangeTest : SempodsStoreTest() {
       issued(scenario.refresh(original.plaintext))
       val elsewhere = sempodsTestFactory.newPod()
       assertEquals("refresh token does not belong to this pod", refused(scenario.flow.refresh(
-        elsewhere.podId(), elsewhere.name, original.plaintext, clientId, null,
+        elsewhere.toHostedPod(sempodsUriBuilder), original.plaintext, clientId, null,
       )).description)
       assertEquals("refresh token does not belong to this client", refused(scenario.flow.refresh(
-        scenario.authorized.podId, scenario.authorized.pod.name, original.plaintext, "did:web:other.example", null,
+        scenario.authorized.hosted, original.plaintext, "did:web:other.example", null,
       )).description)
       assertEquals(OAuthErrorCode.INVALID_SCOPE, refused(scenario.flow.refresh(
-        scenario.authorized.podId, scenario.authorized.pod.name, original.plaintext, clientId, "unknown-scope",
+        scenario.authorized.hosted, original.plaintext, clientId, "unknown-scope",
       )).code)
       issued(scenario.refresh(original.plaintext))
     }
@@ -553,7 +553,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
         successor
       }
       val answer = exchangeUsing(observed).refresh(
-        scenario.authorized.podId, scenario.authorized.pod.name, original.plaintext, clientId, null,
+        scenario.authorized.hosted, original.plaintext, clientId, null,
       )
       assertEquals("refresh token retired: connection limit", refused(answer).description)
       assertTrue(scenario.store.findByFamily(original.token.familyId).all { it.revokedAt != null })
@@ -606,7 +606,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     val token = checkNotNull(issued(authorized.redeem(authorized.code(authorized.answer(durable = true)))).refreshToken)
     val elsewhere = sempodsTestFactory.newPod()
 
-    val wrongPod = exchange.refresh(elsewhere.podId(), elsewhere.name, token, clientId, null)
+    val wrongPod = exchange.refresh(elsewhere.toHostedPod(sempodsUriBuilder), token, clientId, null)
     assertEquals("refresh token does not belong to this pod", refused(wrongPod).description)
 
     val wrongClient = authorized.refresh(token, clientId = "did:web:other.example")

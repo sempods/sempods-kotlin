@@ -2,7 +2,6 @@ package org.sempods.pods.oauth.flows
 
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
-import org.sempods.auth.core.OAuthErrorCode
 import org.sempods.commons.logging.LogSafeText
 import org.sempods.pods.HostedPod
 import org.sempods.pods.PodFacade
@@ -38,8 +37,8 @@ internal class ConsentSelection @Inject constructor(
 ) {
 
   /**
-   * One row per registered context the person reaches. A grant on the context namespace is no row's:
-   * the page names it apart from them.
+   * An ordinary dialog's rows: one per registered context the person reaches. A grant on the context
+   * namespace is no row's: the page names it apart from them.
    *
    * A row offers what the person can delegate on it whole ([GrantReach.backs]), and what the
    * recipient holds anchored there now, which is what it is preset to. Never from a request: the
@@ -72,35 +71,95 @@ internal class ConsentSelection @Inject constructor(
       .filter { uri -> held.any { reach.reaches(it, uri) } }
       .sorted()
 
-    fun path(uri: String): String = if (uri.startsWith(reach.namespace + "/")) {
-      uri.removePrefix(reach.namespace + "/")
-    } else {
-      uri.removePrefix(reach.podBase)
-    }
-
     return contextUris.map { uri ->
       val anchoredHere = existing.filter { it.contextUri == uri }.mapTo(mutableSetOf()) { it.permission }
       val selected = DataChoice.of(anchoredHere)
       val manage = GrantReach.grant(uri, ScopePermission.manageSubtree)
       PodConsentContext(
         uri = uri,
-        relativePath = path(uri),
+        relativePath = path(reach, uri),
         options = DataChoice.entries
           .filter { choice -> offered(choice, selected, uri) }
           .map { choice -> GrantOption(value = choice.value(uri), choice = choice, selected = choice == selected) },
         manageOffered = manage.permission in anchoredHere || delegatable(listOf(manage)),
         manageGranted = manage.permission in anchoredHere,
         // The nearest anchor, where several nest: it is the row a person changes to take this one.
-        reachedVia = reach.subtreeAnchorAbove(existing, uri)?.let(::path),
+        reachedVia = reach.subtreeAnchorAbove(existing, uri)?.let { path(reach, it) },
       )
     }
   }
 
   /**
+   * A named dialog's rows: one per context [offered] is anchored at. The namespace is no row's
+   * ([namespaceChoices]).
+   *
+   * A row's choices are what the recipient can end up with there: what it holds, and more where
+   * [offered] allows it, down to the narrowest. None gives up what the recipient holds, which a named
+   * consent never takes away. Each posts what it takes of [offered] and nothing else.
+   *
+   * Preset to what the recipient holds there now, so the person picks every addition.
+   *
+   * @param offered what the request names and the person can delegate, anchored at registered contexts.
+   */
+  fun additions(pod: HostedPod, offered: Set<String>, existingGrants: Set<String>): List<PodConsentContext> {
+    val reach = GrantReach(pod.baseUrl)
+    val existing = permissionResolver.parse(existingGrants - reach.namespaceGrants, pod.baseUrl)
+    return permissionResolver.parse(offered - reach.namespaceGrants, pod.baseUrl)
+      .groupBy { it.contextUri }.toSortedMap()
+      .map { (uri, additions) ->
+        val heldHere = existing.filter { it.contextUri == uri }
+        val selected = DataChoice.of(heldHere.mapTo(mutableSetOf()) { it.permission })
+        fun possible(choice: DataChoice) = choice.grants(uri).all { reach.backs(heldHere + additions, it) }
+        fun keepsHeld(choice: DataChoice) = selected?.grants(uri).orEmpty().all { reach.backs(choice.grants(uri), it) }
+        val options = DataChoice.entries
+          .filter { it == selected || (possible(it) && keepsHeld(it) && (it.readable == it || !possible(it.readable))) }
+          .map { choice ->
+            val taken = reach.intersect(additions, choice.grants(uri)).joinToString(" ") { it.raw }
+            GrantOption(value = taken, choice = choice, selected = choice == selected)
+          }
+        val manage = GrantReach.grant(uri, ScopePermission.manageSubtree)
+        PodConsentContext(
+          uri = uri,
+          relativePath = path(reach, uri),
+          // Nothing to choose where the request names `manage**` alone.
+          options = if (options.all { it.value.isEmpty() }) emptyList() else options,
+          manageOffered = reach.backs(additions, manage),
+          manageGranted = reach.backs(heldHere, manage),
+          reachedVia = reach.subtreeAnchorAbove(existing, uri)?.let { path(reach, it) },
+        )
+      }
+  }
+
+  /** The grants on the namespace among [offered], each a decision of its own (`SPS-AUTH-080`). */
+  fun namespaceChoices(pod: HostedPod, offered: Set<String>, existingGrants: Set<String>): List<NamespaceChoice> {
+    val reach = GrantReach(pod.baseUrl)
+    return reach.namespaceGrants.filter(offered::contains)
+      .map { NamespaceChoice(grant = it, manages = it == reach.manageAll, granted = it in existingGrants) }
+  }
+
+  /** What the recipient holds, one entry per anchor, the namespace first. `public-read` is none. */
+  fun held(pod: HostedPod, existingGrants: Set<String>): List<HeldAccess> {
+    val reach = GrantReach(pod.baseUrl)
+    return permissionResolver.parse(existingGrants, pod.baseUrl)
+      .groupBy({ it.contextUri }, { it.permission }).toSortedMap()
+      .map { (anchor, permissions) ->
+        HeldAccess(
+          name = path(reach, anchor).takeUnless { anchor == reach.namespace },
+          choice = DataChoice.of(permissions.toSet()),
+          manages = permissions.any { it.administers },
+        )
+      }
+  }
+
+  private fun path(reach: GrantReach, uri: String): String =
+    if (uri.startsWith(reach.namespace + "/")) uri.removePrefix(reach.namespace + "/") else uri.removePrefix(reach.podBase)
+
+  /**
    * What the dialog put to the person.
    *
-   * @param grants every grant its context rows could post ([PodConsentContext.offeredGrants]): a
-   *   permission a row did not offer is as foreign as a row it did not render.
+   * @param grants every grant it could post, those of its context rows
+   *   ([PodConsentContext.offeredGrants]) among them: a permission a row did not offer is as foreign
+   *   as a row it did not render.
    * @param publicRead whether it rendered the `public-read` box.
    * @param contextCreation whether it let the person create contexts.
    * @param manage whether a `manage**` it posts counts as offered, on a row or on a context it creates:
@@ -149,8 +208,8 @@ internal class ConsentSelection @Inject constructor(
     /** Nothing ticked anywhere: the empty confirmation. Pending contexts without a box ticked are not built. */
     data object Empty : Parsed
 
-    /** The dialog could not have produced this. Nothing was written. */
-    data class Refused(val error: OAuthErrorCode, val description: String) : Parsed
+    /** The dialog could not have produced this, or not any more. Nothing was written; the log says why. */
+    data object Refused : Parsed
 
     /**
      * @param scopes the ticked existing rows, `public-read` among them where ticked.
@@ -186,7 +245,7 @@ internal class ConsentSelection @Inject constructor(
         "[oauth/consent] rejected: grants this dialog did not offer (pod='${pod.name}', " +
             "rows=${LogSafeText.of(unoffered.sorted().joinToString(" "))})"
       }
-      return Parsed.Refused(OAuthErrorCode.INVALID_SCOPE, "a grant this dialog did not offer")
+      return Parsed.Refused
     }
 
     // Nothing ticked is the empty confirmation, and it is answerable before any context is checked:
@@ -232,7 +291,8 @@ internal class ConsentSelection @Inject constructor(
   }
 
   /**
-   * Creates the pending contexts, then replaces [recipient]'s grants with the selection.
+   * Creates the pending contexts, then writes the selection as [recipient]'s grants, or adds it to
+   * them ([GrantRecipient.Delegation.adds]).
    *
    * The selection is intersected with what [approverUris] may delegate once the contexts exist, per
    * permission and reach (`SPS-GRANT-013`, `SPS-GRANT-028`), and stored with its reach. What the
@@ -243,6 +303,7 @@ internal class ConsentSelection @Inject constructor(
    *
    * @param approverUris every URI that names the person deciding, and [approver] the one they are
    *   signed in as: the contexts' creator and the grants' `grantedBy`.
+   * @param beforeWrite called with the grants about to be written, once they are settled.
    */
   fun <R : GrantReplacement> apply(
     pod: HostedPod,
@@ -250,6 +311,7 @@ internal class ConsentSelection @Inject constructor(
     recipient: GrantRecipient<R>,
     approverUris: Collection<String>,
     approver: String,
+    beforeWrite: (grants: Set<String>) -> Unit = {},
   ): Applied<R> {
     val created = selection.pending.mapNotNull { context ->
       // Private and owner-only: the owner is the creator, and nothing else is granted here but the
@@ -280,8 +342,8 @@ internal class ConsentSelection @Inject constructor(
     val held = podGrantsFacade.resolveUserGrants(pod, approverUris)
     val chosen = podGrantsFacade.delegatable(pod, held, rows + pendingScopes) +
         rows.filter { it == PUBLIC_READ_SCOPE }
-    // Clearing the data selection can still leave the grants on the namespace in place.
-    if (chosen.isEmpty() && (selection.scopes.isNotEmpty() || selection.pending.isNotEmpty())) return Applied(null, created)
+    if (chosen.isEmpty()) return Applied(null, created)
+    beforeWrite(chosen)
     val replacement = podGrantsFacade.replaceGrants(pod, recipient, chosen, grantedBy = approver)
     return Applied(replacement, created)
   }
@@ -291,14 +353,13 @@ internal class ConsentSelection @Inject constructor(
       "[oauth/consent] rejected: a context to create (pod='${pod.name}', " +
           "path='${LogSafeText.of(relativePath)}') — ${LogSafeText.of(reason)}"
     }
-    // The reason stays in the log: it can quote the path, and the path is the person's own input.
-    return Parsed.Refused(OAuthErrorCode.INVALID_REQUEST, "a context to create was refused")
+    return Parsed.Refused
   }
 
   companion object {
     private val logger = KotlinLogging.logger {}
 
-    /** Selects a separate consent for the namespace grant on both browser routes. */
+    /** Selects a service consent's separate screen for the namespace grant. */
     const val MANAGE_AREAS = "manage-areas"
 
     /**
@@ -339,6 +400,9 @@ internal enum class DataChoice(val permissions: List<ScopePermission>) {
       WRITE_BLIND_SUBTREE -> WRITE_SUBTREE
       else -> this
     }
+
+  /** Whether it writes at all. */
+  val writes: Boolean get() = permissions.any { it.writes }
 
   val suffixes: String get() = permissions.joinToString(" ") { it.value }
 

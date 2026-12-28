@@ -14,7 +14,10 @@
     const notice = byId("manageNotice");
     const submit = byId("overview").querySelector(".primary");
     const disconnect = byId("disconnectBtn");
-    const locked = Boolean(byId("prior"));
+    // Access to all areas is no row. A service keeps it; an app keeps what stays ticked.
+    const prior = byId("prior");
+    const everywhere = [...(prior?.querySelectorAll('[name="scope"]') || [])];
+    const locked = () => Boolean(prior) && (!everywhere.length || everywhere.some(input => input.checked));
     const pages = ["overview", "creation", "picker", "editor", "confirmEnd"];
     const contents = [...byId("dataChoice").querySelectorAll("input")];
     let page = "overview";
@@ -106,15 +109,15 @@
       const added = areas.filter(row => !row.was && row.active);
       const any = areas.some(row => row.active);
       const none = !any && !shared.length;
-      last = !any && !!shared.length && !locked;
+      last = !any && !!(shared.length || everywhere.length) && !locked();
       for (const [id, rows] of [["existing", shared], ["selected", added]]) {
         byId(id).hidden = !rows.length;
         byId(id).querySelector(".box").replaceChildren(...rows.map(row => item(row, false)));
       }
-      byId("nothing").hidden = !none || locked;
+      byId("nothing").hidden = !none || Boolean(prior);
       byId("pick").hidden = !create && !areas.some(row => !row.active && !row.was);
       byId("last").hidden = !last;
-      if (locked) byId("dataRemoved").hidden = any || !shared.length;
+      if (byId("dataRemoved")) byId("dataRemoved").hidden = any || !shared.length || !locked();
       if (disconnect) disconnect.hidden = last;
       if (connection) connection.hidden = last;
       if (needsArea) needsArea.hidden = !any || areas.some(row => row.active && !row.public);
@@ -122,9 +125,9 @@
       if (last) submit.textContent = text(service ? "withdraw" : "disconnect");
       else if (service) submit.textContent = text("save");
       else if (added.length) submit.textContent = text("shareSelection");
-      else if (shared.some(changed)) submit.textContent = text("saveChanges");
-      else submit.textContent = text(none && !locked ? "share" : "reconnect");
-      submit.disabled = (none && !locked) || (needsArea && !needsArea.hidden);
+      else if (shared.some(changed) || everywhere.some(input => !input.checked)) submit.textContent = text("saveChanges");
+      else submit.textContent = text(none && !locked() ? "share" : "reconnect");
+      submit.disabled = (none && !locked() && !last) || (needsArea && !needsArea.hidden);
       // An untouched select would send an empty scope for every unshared area.
       for (const row of areas) {
         if (row.select) row.select.disabled = row.choice === "none";
@@ -319,6 +322,7 @@
       else if (page === "creation") showError(nameError);
       else overview();
     });
+    for (const input of everywhere) input.addEventListener("change", overview);
     byId("areas").hidden = true;
     overview();
   })();

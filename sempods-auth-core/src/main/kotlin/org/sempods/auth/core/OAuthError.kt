@@ -3,7 +3,8 @@ package org.sempods.auth.core
 import com.nimbusds.oauth2.sdk.ErrorObject
 
 /**
- * The OAuth error codes this stack produces (RFC 6749 §4.1.2.1 / §5.2, OIDC Core §3.1.2.6).
+ * The OAuth error codes this stack produces (RFC 6749 §4.1.2.1 / §5.2, OIDC Core §3.1.2.6,
+ * RFC 9396 §5).
  *
  * A closed set rather than free strings: a client switches on these, and a typo becomes an error
  * nobody can handle.
@@ -22,6 +23,7 @@ enum class OAuthErrorCode(val code: String) {
   INVALID_CLIENT("invalid_client"),
   INVALID_GRANT("invalid_grant"),
   UNSUPPORTED_GRANT_TYPE("unsupported_grant_type"),
+  INVALID_AUTHORIZATION_DETAILS("invalid_authorization_details"),
   ;
 
   companion object {

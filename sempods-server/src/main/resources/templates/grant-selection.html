@@ -9,7 +9,18 @@
           <p th:if="${othersAccess and managesAll}" th:insert="~{consent-ui :: t(${service ? 'areaService' : 'areaApp'})}"></p>
           <p th:if="${held}"><span th:replace="~{consent-ui :: t('serviceLimited')}"></span></p>
           <h2 th:if="${readsAll}" th:insert="~{consent-ui :: t(${service ? 'serviceReads' : 'appReads'})}"></h2>
-          <p th:insert="~{consent-ui :: t(${readsAll ? 'keepsAll' : 'keepsManagement'})}"></p>
+          <th:block th:unless="${service}">
+            <!-- Given only where a request names it. Here the person keeps it or takes it away. -->
+            <label class="choice" th:if="${managesAll}">
+              <input type="checkbox" name="scope" th:value="${namespaceGrant}" id="keepsManagingAll" checked/>
+              <span th:insert="~{consent-ui :: t('manageAll')}"></span>
+            </label>
+            <label class="choice" th:if="${readsAll}">
+              <input type="checkbox" name="scope" th:value="${namespaceReadGrant}" id="keepsReadingAll" checked/>
+              <span th:insert="~{consent-ui :: t('readAll')}"></span>
+            </label>
+          </th:block>
+          <p th:if="${service}" th:insert="~{consent-ui :: t(${readsAll ? 'keepsAll' : 'keepsManagement'})}"></p>
         </div>
       </section>
       <!-- These are the only successful grant controls. The editor commits to them on Apply. -->
@@ -56,7 +67,9 @@
         <p><span th:replace="~{consent-ui :: t('reach')}"></span> <span th:if="${contextLifecycle}"><span th:replace="~{consent-ui :: t('areaLifecycle')}"></span></span></p>
         <p th:if="${othersAccess}" th:insert="~{consent-ui :: t(${service ? 'areaService' : 'areaApp'})}"></p>
         <p><span th:replace="~{consent-ui :: t('noRead')}"></span></p>
+        <p class="endsEarlier" th:unless="${service}" th:insert="~{consent-ui :: t('endsEarlier')}"></p>
       </div>
+      <p class="warning" id="joinsLinked" th:if="${joiningEndsConnections}" th:insert="~{consent-ui :: t('joinsLinked')}"></p>
       <th:block th:unless="${service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
       <p class="sub pad" th:if="${managesAll or readsAll or held}" id="dataRemoved" hidden
          th:insert="~{consent-ui :: t(${readsAll ? 'onlyAll' : 'onlyManagement'})}"></p>

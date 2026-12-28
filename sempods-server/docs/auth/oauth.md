@@ -14,7 +14,7 @@ discovery where available.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /_system/auth/authorize` | Start Authorization Code authorization, including [management of all areas](#managing-all-areas) |
+| `GET /_system/auth/authorize` | Start Authorization Code authorization, for areas the person picks or [areas the app names](#asking-for-named-areas) |
 | `POST /_system/auth/authorize/consent` | Submit the pod's consent form |
 | `POST /_system/auth/token` | Exchange a code, refresh token or service credential |
 | `GET /_system/auth/jwks.json` | Read the pod's public signing keys |
@@ -98,17 +98,20 @@ page. The initial comes from the displayed name. The pod loads no remote logo. T
 shows where the browser will return. The pod name opens the account and client details.
 
 The consent form requires the pod session cookie and a single-use token bound to that screen's
-client, callback, PKCE parameters and the grants its rows offered. For ordinary delegated access:
+client, callback, `state`, PKCE parameters, `authorization_details` and the grants its rows offered.
+An ordinary dialog replaces what the app holds for the person, under
+[each of their WebIDs](identity.md#equivalent-identities). One for
+[named areas](#asking-for-named-areas) only adds to it:
 
 | Submission | Result |
 |---|---|
-| Selected contexts | Replace the app's individual context grants and `public-read` for the signed-in WebID. What it holds for all areas stays. Return a code. |
-| Empty selection by an app that reads or [manages all areas](#managing-all-areas) | Clear the individual grants and `public-read`. The app keeps what it holds for all areas and receives a code. |
-| Empty selection by any other app, or "Disconnect app" | Disconnect the app and remove its grants and refresh tokens under [every WebID that names the person](service-clients.md#managing-grants). Return `access_denied`. |
+| A selection in the ordinary dialog | Replace the app's grants and `public-read` with it. A grant on all areas has its own box, ticked until the person clears it. Return a code. |
+| A selection for named areas | Add it to what the app holds. Return a code. |
+| Nothing selected in the ordinary dialog, or "Disconnect app" | Disconnect the app and remove its grants and refresh tokens under [every WebID that names the person](service-clients.md#managing-grants). `consent_required` for the empty selection, `access_denied` for the button. |
+| Nothing selected for named areas | Leave grants unchanged; `consent_required`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
-| A row, a permission on a row or a privileged scope the screen did not offer | `invalid_scope`; nothing is written. |
-| A context to create that is refused | `invalid_request`; nothing is written. |
-| No selected row the person can still delegate | `consent_required`; contexts created stay private, without grants. |
+| No selected row the person can still delegate | `consent_required`. An ordinary dialog still disconnects the app, one for named areas leaves grants unchanged. Contexts created stay private, without grants. |
+| Something the dialog did not offer, or a new context the pod refuses | A `400` page, with no redirect; nothing is written. |
 | No session, a spent, foreign or outdated form token, a form for another request, or an unknown client or redirect | A `400`, `401` or `403` page, with no redirect. |
 
 [OAuth errors](../../../docs/auth/oauth-errors.md) lists each `error_description` and its recovery.
@@ -121,9 +124,9 @@ grant management alone. It includes present and future sub-contexts and confers 
 its own.
 
 A third choice, "Edit without reading", grants `write` alone: the app adds, replaces and deletes
-content and reads none of it, not even its own. The page says so. It appears where the app holds
-that already, so that confirming an unchanged page keeps it, and where the person can write the
-context and not read it. Someone with `read` and `write**` gives both: under "Read and edit",
+content and reads none of it, not even its own. The page says so. It appears where the app
+[asks for that by name](#asking-for-named-areas), where it holds that already, so that confirming an
+unchanged page keeps it, and where the person can write the context and not read it. Someone with `read` and `write**` gives both: under "Read and edit",
 "Advanced" then offers sub-contexts "Edit without reading". The owner's console can
 [set such a grant](service-clients.md#managing-grants) for a person.
 
@@ -133,33 +136,66 @@ with the same grant can see and withdraw others' access. The pod intersects the 
 what the person can delegate per permission and reach (`SPS-GRANT-013`, `SPS-GRANT-028`).
 [Operational limits](operations.md#consent-and-grant-updates) cover concurrent changes and rollout.
 
-Ordinary context access is selected in the consent UI. Context IRIs in this request's `scope`
-grant no access. Feature scopes select these other capabilities:
+Context IRIs in this request's `scope` grant no access: the person picks the areas, or the app
+[names them](#asking-for-named-areas). Feature scopes select these other capabilities:
 
 | Scope | Effect |
 |---|---|
 | `public-read` | [Public-context access](#public-read-flow) |
 | `offline_access` | Suggest the [durable connection option](connections.md#offline_access) |
 | `service-clients:manage` | Register services and decide their context access. Only where the pod [serves that](service-clients.md#managing-a-pod-as-a-service) |
-| `contexts:manage` | Create, replace and delete contexts as the owner, with no data-read permission; a replacement can make a context public. Only where the pod [serves that](#managing-contexts) |
 
-`grants:manage` is refused here with `invalid_scope`: only a service's
-[management authority](service-clients.md#managing-a-pod-as-a-service) carries it.
+`contexts:manage` and `grants:manage` are refused here with `invalid_scope`: only a service's
+[management authority](service-clients.md#managing-a-pod-as-a-service) carries them.
 
-### Managing all areas
+### Asking for named areas
 
-Add `authority=manage-areas` to an interactive authorization request. Omit `scope` or send
-`scope=offline_access` to suggest the longer [connection lifetime](connections.md#offline_access).
-The person chooses the duration and explicitly approves `{pod}/_system/contexts#manage**`. They
-must hold that reach. The screen offers no individual contexts. A data consent shows an existing
-management grant and leaves it in place. Disconnecting the app removes it.
+An app that knows which areas it needs names them in `authorization_details` (RFC 9396), a JSON
+array sent as one URL-encoded query parameter. A task app asks to read, edit and manage its area:
 
-The grant takes effect on the next request, including requests from other devices using the
-same app and WebID. Existing context grants remain in place. If the person already approved
-`public-read`, the new connection retains it through token exchange and refresh. For one hour
-of context administration with a separate token, use [`contexts:manage`](#managing-contexts).
-[Service consent](service-clients.md#consent) also accepts `authority=manage-areas` and offers
-no connection lifetime.
+<!-- doc-example: illustrative; the accepted and refused forms are tested in NamedConsentHttpTest -->
+```json
+[{
+  "type": "https://schema.sempods.org/authorization/context-access",
+  "identifier": "https://pods.example/alice/_system/contexts/tasks",
+  "actions": ["read**", "write**", "manage**"]
+}]
+```
+
+An owner console asks for every area with `identifier` `https://pods.example/alice/_system/contexts`
+and `actions` `["manage**"]`. That identifier takes `read**` and `manage**` only. Discovery lists the
+type in `authorization_details_types_supported`. A malformed value is
+[`invalid_authorization_details`](../../../docs/auth/oauth-errors.md#invalid_authorization_details).
+
+The dialog shows what the app already has and, apart from it, what it asks for. It offers only what
+the person can delegate, down to the narrowest reach, with a separate decision for all areas.
+The rest is left out without a word on why: an area may not exist, or be out of the person's reach.
+The dialog creates no areas and takes nothing away.
+
+**Compare the grants the token response reports with what you asked for.** A code only says that the
+person approved something. Alice may approve `tasks` and decline all areas.
+
+| The app returns and | Answer |
+|---|---|
+| Its own grants cover the request | A code, with no dialog |
+| They do not | The dialog; with `prompt=none`, `consent_required` |
+
+The second answer is the same whether the area does not exist, is out of the person's reach or was
+not approved yet. [`prompt=consent`](connections.md#the-prompt-parameter) and
+[`dyn:*` clients](#dyn--dynamically-registered-apps) show the dialog for a covered request too.
+`scope=offline_access` and `scope=public-read` can go along; a privileged scope cannot.
+
+### When an app may manage more
+
+Grants belong to the app and the person, so they apply on every device at once. An approval that lets
+an app manage more than before therefore ends its earlier connections, in either dialog, and the
+dialog says so. For example, Alice reads Notes on a borrowed computer and later lets Notes manage
+`family` on her phone. The computer's access token is answered `401 invalid_token` and its refresh
+token `invalid_grant`, from the approval on. The phone connects with its new code.
+
+More data access, another lifetime and management the app already had end nothing. `family/kids` is
+covered by `family`; all areas are more than every area that exists today. Other apps, other people
+and the pod session stay as they are.
 
 ## Token exchange
 
@@ -174,6 +210,15 @@ Send a form body to `/_system/auth/token`:
 Delegated access tokens last at most one hour, capped by the remaining connection lifetime. Their
 subject is the person's WebID; the issuer is the pod URL. Context grants are resolved on every
 request and never appear in the token. Refresh down-scoping applies only to feature scopes.
+
+Every code exchange and refresh reports the app's current context grants in
+`authorization_details`, one object per area in the form [above](#asking-for-named-areas), and `[]`
+where it holds none. A withdrawn grant is missing from the next refresh. A request may send the
+parameter too, and is refused with `invalid_authorization_details` unless it names exactly the
+grants the token acts with: the current ones, or `[]` for a code of
+[`service-clients:manage`](#managing-service-clients), whose token reaches no data. A service's
+response carries it only where the request did.
+
 Pod tokens are RS256-signed; public keys are at `/_system/auth/jwks.json`.
 [PodTokenIssuer](../../src/main/kotlin/org/sempods/pods/oauth/PodTokenIssuer.kt) owns the claim contract.
 
@@ -188,6 +233,7 @@ one on purpose, the second column says why.
 | Registration request (RFC 7591) | SDK `ClientMetadata` | [PodRegistrationMessages](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodRegistrationMessages.kt) |
 | Registration answer and error | SDK `ClientInformationResponse`, `ClientRegistrationErrorResponse` | [PodRegistrationResponses](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodRegistrationResponses.kt) |
 | Token answer and error | SDK `AccessTokenResponse`, `TokenErrorResponse`; status and headers by hand | [PodTokenResponses](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodTokenResponses.kt) |
+| `authorization_details`, read and written | SDK `AuthorizationDetail`; the exact fields, identifiers and actions by hand, because the SDK passes over a member it cannot read | [PodAuthorizationDetailsMessages](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodAuthorizationDetailsMessages.kt) |
 | Authorization request | SDK `AuthorizationRequest`; the address, `state` and `code_challenge` by hand, as sent, because the flow validates the first and returns `state` exactly | [PodAuthorizeMessages](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodAuthorizeMessages.kt) |
 | Code redirect | By hand: the SDK trims `state` and refuses a blank one | [PodAuthorizeResponses](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodAuthorizeResponses.kt) |
 | Authorization error redirect | By hand: the SDK cannot remove an `error_uri` the client's redirect already carries, and refuses the blank `state` this echoes | [PodOAuthErrorResponses](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodOAuthErrorResponses.kt) |
@@ -322,23 +368,18 @@ Creating, replacing and deleting contexts is the specification's optional
 [`context-management` module](https://github.com/sempods/sempods-spec/blob/main/spec/modules/context-management.md),
 served by the `:sempods-context-management` module beside the server. The sempods deployment installs it.
 A pod without it serves the catalogue and the descriptions alone: `PUT` and `DELETE` on a context
-answer `405`, `/authorize` refuses `contexts:manage` with `invalid_scope`, and the scope is in neither
-`scopes_supported` nor `sempods_service_management_scopes`. The catalogue still reports a context a
-`#manage**` grant reaches as `manageableContext` (`SPS-CTX-034`).
+answer `405`, and `contexts:manage` is not in `sempods_service_management_scopes`. The catalogue still
+reports a context a `#manage**` grant reaches as `manageableContext` (`SPS-CTX-034`).
 The rest of this section describes a pod that serves it.
 
-Request `contexts:manage` through owner consent to create, replace or delete any context using
-`PUT` or `DELETE /_system/contexts/{path}`. It follows the same authority rules as service management.
-An ordinary app, including the owner's app, can only manage contexts covered by its `#manage**` grants,
-while the person who delegated them still holds that `manage**`
-([Managing grants](service-clients.md#managing-grants) has the case).
-For example, authority over `apps/notes` does not authorize deletion of `contacts`.
+An app, including the owner's, creates, replaces and deletes the contexts its `#manage**` grants
+cover with `PUT` or `DELETE /_system/contexts/{path}`, while the person who delegated them still holds
+that `manage**` ([Managing grants](service-clients.md#managing-grants) has the case). For example,
+authority over `apps/notes` does not authorize deletion of `contacts`.
 
-A service client can hold the same authority lastingly; see
-[Managing a pod as a service](service-clients.md#managing-a-pod-as-a-service).
-
-This privileged scope reads no data, but deleting a context deletes its data. The catalogue reports
-every context as `manage` alone, as for a `#manage**` grant.
+A service can hold `contexts:manage` instead, the authority over every context; see
+[Managing a pod as a service](service-clients.md#managing-a-pod-as-a-service). Neither reads data, but
+deleting a context deletes its data. The catalogue reports such a context as `manage` alone.
 
 ## Specification deviations
 

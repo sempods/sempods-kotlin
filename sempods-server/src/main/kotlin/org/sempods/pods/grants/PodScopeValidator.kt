@@ -33,14 +33,14 @@ const val OFFLINE_ACCESS_SCOPE = "offline_access"
 const val SERVICE_CLIENTS_MANAGE_SCOPE = "service-clients:manage"
 
 /**
- * OAuth scope literal by which a program asks to create, replace and delete any context on this
- * pod — the owner's own authority over the registry (`SPS-CTX-019`), handed to one program for one
- * hour.
+ * OAuth scope literal for creating, replacing and deleting any context on this pod — the owner's own
+ * authority over the registry (`SPS-CTX-019`). The second of
+ * [PodScopeValidator.privilegedFeatureScopes]; it reaches no data.
  *
- * Without it a bearer is an application whatever its `sub` names, and creates, replaces or deletes
- * only what a `manage**` grant reaches (`SPS-GRANT-011`, `SPS-GRANT-013`). An app the owner approved for one
- * context must not delete the rest of the pod because the person behind its token owns it. The
- * second of [PodScopeValidator.privilegedFeatureScopes]; it reaches no data.
+ * Granted only as part of a service client's lasting management authority, as [GRANTS_MANAGE_SCOPE]
+ * is. An app asks for `manage**` on the context namespace instead: it is an application whatever its
+ * token's `sub` names, and creates, replaces or deletes only what a `manage**` grant reaches
+ * (`SPS-GRANT-011`, `SPS-GRANT-013`).
  */
 const val CONTEXTS_MANAGE_SCOPE = "contexts:manage"
 
@@ -157,12 +157,12 @@ class PodScopeValidator {
       setOf(SERVICE_CLIENTS_MANAGE_SCOPE, CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE)
 
     /**
-     * The privileged scopes an authorization request may ask for, each on a consent screen of its
-     * own. [GRANTS_MANAGE_SCOPE] is not among them: it reaches a program only inside a service's
-     * management authority, and `/authorize` refuses a request naming it. Each needs its module
-     * installed besides (`org.sempods.pods.ServedModules`).
+     * The privileged scopes an authorization request may ask for, on a consent screen of their own.
+     * The others reach a program only inside a service's management authority
+     * ([serviceManagementScopes]), and `/authorize` refuses a request naming one. Each needs its
+     * module installed besides (`org.sempods.pods.ServedModules`).
      */
-    val requestablePrivilegedScopes: Set<String> = privilegedFeatureScopes - GRANTS_MANAGE_SCOPE
+    val requestablePrivilegedScopes: Set<String> = setOf(SERVICE_CLIENTS_MANAGE_SCOPE)
 
     /**
      * What a service client's lasting management authority covers: the scopes its

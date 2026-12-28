@@ -18,6 +18,8 @@ import org.sempods.pods.grants.PodGrantsFacade
 import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.oauth.DynamicClientStore
 import org.sempods.pods.oauth.PodConsentDecisionStore
+import org.sempods.pods.oauth.PodConsentLeases
+import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.oauth.PodSignOut
 import org.sempods.pods.oauth.SessionPrincipal
@@ -29,13 +31,18 @@ import org.sempods.pods.oauth.SessionPrincipal
  * **Every decision here is the pod's, and none of them is HTTP.** The endpoint binds the form and
  * renders the [PodConsentResult] this hands back.
  *
- * A data submission replaces the individual grants. Management of all areas has a separate
- * confirmation. Clearing the last grant ends the authorization ([endAuthorization]).
+ * An ordinary submission replaces the app's grants, and clearing the last one ends the authorization
+ * ([endAuthorization]). A named one adds to them and removes nothing (`SPS-AUTH-077`, `SPS-AUTH-078`).
+ * Where either lets the app manage more than before, its earlier connections end
+ * ([endEarlierConnections]).
+ *
+ * One submission for an app on a pod is decided at a time ([PodConsentLeases]).
  *
  * **It answers the screen that was rendered.** The client, redirect, `state`, PKCE challenge and
  * offered rows are read from the screen's transaction ([ConsentBinding]). A form
- * naming another request is [PodConsentRefusal.FORM_MISMATCH]; a selection the dialog could not have
- * produced is refused by [ConsentSelection] with nothing written. What each submission is answered
+ * naming another request is [PodConsentRefusal.FORM_MISMATCH], and a selection the dialog could not
+ * have produced is [PodConsentRefusal.SELECTION_REFUSED]. Neither writes anything, and neither is
+ * redirected to the client (`SPS-AUTH-076`). What each submission is answered
  * is tabled in `sempods-server/docs/auth/oauth.md` §"Authorize flow (overview)".
  */
 class PodConsentFlow @Inject internal constructor(
@@ -49,6 +56,8 @@ class PodConsentFlow @Inject internal constructor(
   private val holders: PodGrantHolders,
   private val consentSelection: ConsentSelection,
   private val disconnection: PodAppDisconnection,
+  private val refreshTokenStore: PodRefreshTokenStore,
+  private val consentLeases: PodConsentLeases,
 ) {
 
   internal fun submit(
@@ -102,10 +111,6 @@ class PodConsentFlow @Inject internal constructor(
       ?: return PodConsentResult.Refused(PodConsentRefusal.REDIRECT_URI_NOT_ALLOWED)
 
     val identity = PersonIdentity(webId = session.webId, alsoKnownAs = session.alsoKnownAs)
-    // What this screen put to the person, known as soon as the transaction is — the named actions
-    // below are answered differently on a privileged screen, which offers neither of them.
-    val offeredPrivileged = transaction.offeredFeatureScopes
-    val manageAreas = transaction.binding?.manageAreas == true
 
     // Ahead of the check below, which refuses a page rendered before this app was disconnected. That
     // check keeps an old page from writing grants back; a sign-out writes none, and refusing it would
@@ -122,6 +127,35 @@ class PodConsentFlow @Inject internal constructor(
     if (form.action?.trim() == CANCEL_ACTION) {
       logger.info { "[oauth/consent] Cancelled: pod='${pod.name}', clientId='$normalizedClientId'" }
       return failed(redirectTarget, OAuthErrorCode.ACCESS_DENIED, "cancelled", clientState)
+    }
+
+    return consentLeases.holding(pod.id, normalizedClientId) {
+      decide(pod, form, transaction, request, normalizedClientId, redirectTarget, identity, session)
+    } ?: failed(
+      redirectTarget, OAuthErrorCode.TEMPORARILY_UNAVAILABLE,
+      "another decision about this app is being saved; please re-authorize", clientState,
+    )
+  }
+
+  /** What the submission changes. Runs while no other submission for this app does. */
+  private fun decide(
+    pod: HostedPod,
+    form: PodConsentForm,
+    transaction: ConsentTransactionStore.Transaction,
+    request: ConsentRequest,
+    normalizedClientId: String,
+    redirectTarget: Redirectable,
+    identity: PersonIdentity,
+    session: SessionPrincipal,
+  ): PodConsentResult {
+    val clientState = request.state
+    // What this screen put to the person: the named actions below are answered differently on a
+    // privileged screen and on a named one, which offer neither of them.
+    val offeredPrivileged = transaction.offeredFeatureScopes
+    val named = transaction.binding?.requestedGrants != null
+    fun selectionRefused(why: String): PodConsentResult {
+      logger.warn { "[oauth/consent] rejected: $why (pod='${pod.name}', clientId='$normalizedClientId')" }
+      return PodConsentResult.Refused(PodConsentRefusal.SELECTION_REFUSED)
     }
 
     // Single-use stops this page being posted twice; it says nothing about a *second* page opened
@@ -143,6 +177,7 @@ class PodConsentFlow @Inject internal constructor(
     // every URI that names the person, as the grants listing groups them: an authority approved
     // under a WebID linked to this sign-in's is theirs too, and the disconnect ends it.
     val personUris = holders.personUris(pod, identity.allUris)
+    val subjects = ConsentSubjects(podGrantsFacade, pod, normalizedClientId, identity, known = personUris, named = named)
     val holdsAnything = appHoldings.holdsAnything(pod.id, normalizedClientId, personUris)
     if (transaction.disconnects != (standingDecision?.disconnects ?: 0L)) {
       logger.info {
@@ -158,16 +193,14 @@ class PodConsentFlow @Inject internal constructor(
     // an authorization. The empty-submission route to the same place is further down, because it
     // can only be recognised once the selection has been read.
     if (form.action?.trim() == DISCONNECT_ACTION) {
-      // Not from a privileged screen. It renders no way out — ending an authorization it is not
-      // about is not one click's worth of decision — and every other field this form could carry
-      // across from another screen is refused below. This is the destructive one.
-      if (offeredPrivileged.isNotEmpty() || manageAreas) {
-        return failed(
-          redirectTarget, OAuthErrorCode.INVALID_REQUEST,
-          "a privileged screen does not end an app's access", clientState,
-        )
-      }
-      return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
+      // Not from a privileged screen or a named one. Neither renders a way out — ending an
+      // authorization it is not about is not one click's worth of decision — and every other field
+      // this form could carry across from another screen is refused below. This is the destructive one.
+      if (offeredPrivileged.isNotEmpty() || named) return selectionRefused("this screen does not end an app's access")
+      return endAuthorization(
+        pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything,
+        answer = OAuthErrorCode.ACCESS_DENIED,
+      )
     }
 
     val isOwner = podGrantsFacade.isPodOwner(pod, identity.allUris)
@@ -178,21 +211,14 @@ class PodConsentFlow @Inject internal constructor(
     // The transaction identifies the screen even when the person submits no scopes.
     val submittedPrivileged = rawSubmitted.intersect(PodScopeValidator.privilegedFeatureScopes)
     if (!offeredPrivileged.containsAll(submittedPrivileged)) {
-      logger.warn {
-        "[oauth/consent] rejected: a privileged feature scope this screen did not offer " +
-            "(pod='${pod.name}', clientId='$normalizedClientId', " +
-            "submitted='${submittedPrivileged.sorted().joinToString(" ")}')"
-      }
-      return failed(
-        redirectTarget, OAuthErrorCode.INVALID_SCOPE,
-        "'${submittedPrivileged.sorted().joinToString(" ")}' was not offered on this screen", clientState,
-      )
+      return selectionRefused("privileged scopes this screen did not offer: ${submittedPrivileged.sorted().joinToString(" ")}")
     }
     if (offeredPrivileged.isNotEmpty()) {
       return privilegedAuthority(
         pod = pod,
         clientId = normalizedClientId,
         identity = identity,
+        subjects = subjects,
         form = form,
         request = request,
         target = redirectTarget,
@@ -206,6 +232,7 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
+    var ended = emptySet<String>()
     fun issue(persistedScopes: Set<String>): PodConsentResult {
       // **The answer is written after the grants, and a run dying between them leaves the safe
       // half.** What survives is the selection the person just made, under the answer that stood
@@ -217,7 +244,13 @@ class PodConsentFlow @Inject internal constructor(
       // The pair this order can leave — grants with no answer beside them, on a first consent — is
       // harmless since a code carrying no generation is refused at the exchange: nothing redeems,
       // auto-grant needs a decision it does not have, and the next visit renders this dialog again.
-      val decision = recordDecision(pod, normalizedClientId, identity, form.durable)
+      //
+      // Where the app now manages more, this ends the connections that began since
+      // [endEarlierConnections] too: a silent code between the two would otherwise act with grants
+      // approved after it.
+      val decision = recordDecision(pod, normalizedClientId, identity, subjects) { uri ->
+        consentDecisionStore.record(pod.id, normalizedClientId, uri, form.durable, endsEarlier = uri in ended)
+      }
       val publicRead = PUBLIC_READ_SCOPE in persistedScopes
 
       logger.info {
@@ -245,30 +278,6 @@ class PodConsentFlow @Inject internal constructor(
       ).asResult()
     }
 
-    val reach = GrantReach(pod.baseUrl)
-    val namespaceGrant = reach.manageAll
-    val recipient = GrantRecipient.Delegation(
-      clientId = normalizedClientId, webId = identity.webId, aliases = identity.allUris,
-      part = if (manageAreas) GrantRecipient.Part.MANAGEMENT else GrantRecipient.Part.DATA,
-    )
-    if (manageAreas) {
-      if (rawSubmitted != setOf(namespaceGrant) || !form.newContexts.isNullOrEmpty() ||
-        !form.newContextScopes.isNullOrEmpty() || !form.action.isNullOrBlank() ||
-        namespaceGrant !in podGrantsFacade.resolveUserGrants(pod, identity.allUris)
-      ) {
-        return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "area management requires separate approval", clientState)
-      }
-      val saved = podGrantsFacade.replaceGrants(pod, recipient, setOf(namespaceGrant), grantedBy = identity.webId)
-      if (namespaceGrant !in saved.granted) {
-        return failed(redirectTarget, OAuthErrorCode.CONSENT_REQUIRED, "granted access changed while consenting; please re-authorize", clientState)
-      }
-      return issue(saved.granted)
-    }
-    // Even a ticket from before the split cannot introduce a grant on the namespace here.
-    if (rawSubmitted.any(reach.namespaceGrants::contains)) {
-      return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "a grant this dialog did not offer", clientState)
-    }
-
     // ── The grant selection, which every consent dialog shares ────────────
     // A screen that did not say what `manage**` lets the app do with others' access posts none: the
     // app's `manage**` gives access, without asking each time.
@@ -280,31 +289,31 @@ class PodConsentFlow @Inject internal constructor(
       }
       // A screen an older node rendered bound no rows (`ConsentTransactionStore`, rollout): what it
       // posts is taken as offered, [ConsentSelection.apply] still drops what the person cannot
-      // delegate, and only an owner creates contexts.
+      // delegate, and only an owner creates contexts. It never showed a grant on the namespace.
       ?: ConsentSelection.Offer(
-        grants = rawSubmitted,
+        grants = rawSubmitted - GrantReach(pod.baseUrl).namespaceGrants,
         publicRead = true,
         contextCreation = isOwner,
         manage = manageExplained,
       )
-    fun keepsNamespaceGrant() =
-      podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId)).any(reach.namespaceGrants::contains)
     val submission = ConsentSelection.Submission(rawSubmitted, form.newContexts, form.newContextScopes)
     val selection = when (val parsed = consentSelection.parse(pod, submission, offer)) {
-      ConsentSelection.Parsed.Empty -> {
-        // Clearing the last data row keeps an independent grant on the namespace. Only disconnect ends both.
-        if (!keepsNamespaceGrant()) {
-          return endAuthorization(pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything)
-        }
-        ConsentSelection.Parsed.Selection(emptySet(), emptyList())
+      // `consent_required` for both: nothing the app asked for was given to it (`SPS-GRANT-014`).
+      ConsentSelection.Parsed.Empty -> return if (named) {
+        failed(redirectTarget, OAuthErrorCode.CONSENT_REQUIRED, "no access was approved", clientState)
+      } else {
+        endAuthorization(
+          pod, normalizedClientId, identity, personUris, redirectTarget, clientState, holdsAnything,
+          answer = OAuthErrorCode.CONSENT_REQUIRED,
+        )
       }
-      is ConsentSelection.Parsed.Refused -> return failed(redirectTarget, parsed.error, parsed.description, clientState)
+      ConsentSelection.Parsed.Refused -> return PodConsentResult.Refused(PodConsentRefusal.SELECTION_REFUSED)
       is ConsentSelection.Parsed.Selection -> parsed
     }
 
-    // Refuse an unusable selection before replacing the app's previous grants.
+    // Refuse an unusable selection before writing it.
     if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.all { it.permissions.isEmpty() } &&
-      !consentSelection.hasAccess(pod, selection.scopes) && !keepsNamespaceGrant()
+      !consentSelection.hasAccess(pod, subjects.after(selection.scopes))
     ) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -312,19 +321,26 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
-    // The replace revokes individual grants the person cleared. The facade checks again
+    // An ordinary selection revokes the grants the person cleared. The facade checks again
     // after writing in case the person lost the right to delegate a selection meanwhile.
+    var chosen = emptySet<String>()
     val applied = consentSelection.apply(
       pod = pod,
       selection = selection,
-      recipient = recipient,
+      recipient = subjects.recipient,
       approverUris = identity.allUris,
       approver = identity.webId,
+      beforeWrite = { grants ->
+        chosen = grants
+        ended = subjects.ending(grants)
+        if (ended.isNotEmpty()) endEarlierConnections(pod, normalizedClientId, ended)
+      },
     )
-    // No replacement: nothing ticked is still the person's to delegate, and nothing was written.
+    // No replacement: nothing ticked is still the person's to delegate.
     val persistedScopes = applied.replacement?.granted.orEmpty()
 
-    if (!consentSelection.hasAccess(pod, persistedScopes)) {
+    // What an app held before a named consent is no answer to it: one of the additions has to stand.
+    if (!consentSelection.hasAccess(pod, persistedScopes) || persistedScopes.none(chosen::contains)) {
       // Recoverable: the person's authority changed while they were deciding, before the write or
       // during it. `consent_required`: nobody refused anything, the basis moved.
       logger.warn {
@@ -332,6 +348,9 @@ class PodConsentFlow @Inject internal constructor(
             "pod='${pod.name}', clientId='$normalizedClientId', webId='${identity.webId}', " +
             "created=${applied.created}"
       }
+      // In the ordinary dialog the person confirmed that the app keeps only this, so it loses the rest,
+      // as with an empty selection (`SPS-AUTH-077`). A named one leaves what the app held.
+      if (!named && holdsAnything) disconnect(pod, normalizedClientId, identity, personUris)
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
         "granted access changed while consenting; please re-authorize" +
@@ -341,6 +360,25 @@ class PodConsentFlow @Inject internal constructor(
     }
 
     return issue(persistedScopes)
+  }
+
+  /**
+   * Ends every connection this app holds under [uris] ([ConsentSubjects.ending]), because it is about to
+   * manage more than it did (`SPS-AUTH-082`). A connection acts with the app's current grants, so an
+   * earlier one would gain what is approved here, on a device the person may have forgotten.
+   *
+   * **Before the grants are written**, so no earlier token acts with them. An exchange already under
+   * way finds the moved mark when it checks after its write (`SPS-AUTH-063`).
+   */
+  private fun endEarlierConnections(pod: HostedPod, clientId: String, uris: Set<String>) {
+    uris.forEach { consentDecisionStore.endConnections(pod.id, clientId, it) }
+    val revoked = refreshTokenStore.revokeForUser(
+      pod.id, clientId, uris, reason = PodRefreshTokenStore.RevocationReason.ADMINISTRATION_WIDENED,
+    )
+    logger.info {
+      "[oauth/consent] The app is given more to manage, so its earlier connections end: pod='${pod.name}', " +
+          "clientId='$clientId', revokedRows=$revoked"
+    }
   }
 
   /**
@@ -361,6 +399,7 @@ class PodConsentFlow @Inject internal constructor(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
+    subjects: ConsentSubjects,
     form: PodConsentForm,
     request: ConsentRequest,
     target: Redirectable,
@@ -381,13 +420,12 @@ class PodConsentFlow @Inject internal constructor(
     // A privileged authority selects no data and creates no context. The request that opened this screen
     // was refused if it asked for both, and a submission that asks for both is refused here.
     if (rawSubmitted != submitted || !form.newContexts.isNullOrEmpty() || !form.newContextScopes.isNullOrEmpty()) {
-      return failed(
-        target, OAuthErrorCode.INVALID_SCOPE,
-        "'$asked' cannot be combined with access to data", state,
-      )
+      logger.warn { "[oauth/consent] rejected: '$asked' beside access to data (pod='${pod.name}', clientId='$clientId')" }
+      return PodConsentResult.Refused(PodConsentRefusal.SELECTION_REFUSED)
     }
     if (form.durable) {
-      return failed(target, OAuthErrorCode.INVALID_SCOPE, "'$asked' is granted once and does not renew", state)
+      logger.warn { "[oauth/consent] rejected: '$asked' does not renew (pod='${pod.name}', clientId='$clientId')" }
+      return PodConsentResult.Refused(PodConsentRefusal.SELECTION_REFUSED)
     }
     if (submitted.isEmpty()) {
       logger.info {
@@ -397,7 +435,10 @@ class PodConsentFlow @Inject internal constructor(
       return failed(target, OAuthErrorCode.ACCESS_DENIED, "'$asked' declined", state)
     }
 
-    val decision = recordDecisionWithoutLifetime(pod, clientId, identity)
+    // No lifetime question was put to the person, so none is answered.
+    val decision = recordDecision(pod, clientId, identity, subjects) { uri ->
+      consentDecisionStore.recordWithoutLifetime(pod.id, clientId, uri)
+    }
     logger.info {
       "[oauth/consent] Privileged authority granted: pod='${pod.name}', clientId='$clientId', " +
           "webId='${identity.webId}', scopes='${submitted.sorted().joinToString(" ")}', " +
@@ -412,7 +453,7 @@ class PodConsentFlow @Inject internal constructor(
       state = state,
       codeChallenge = request.codeChallenge,
       codeChallengeMethod = request.codeChallengeMethod,
-      via = PodCodeIssuance.privileged(submitted.single()),
+      via = PodCodeIssuance.MANAGEMENT,
       consentGeneration = decision.generation,
       // Recorded here because here is where it is still known. `PodClientRegistration` asks
       // `isOwner` again against this set, an hour later and with no browser in front of it.
@@ -422,7 +463,11 @@ class PodConsentFlow @Inject internal constructor(
     ).asResult()
   }
 
-  /** An explicit disconnect or removal of the last grant ends any existing authorization. */
+  /**
+   * An explicit disconnect or removal of the last grant ends any existing authorization. The client
+   * receives [answer]: `access_denied` where the person took the app's access away by name, and
+   * `consent_required` where a confirmed selection leaves the app nothing.
+   */
   private fun endAuthorization(
     pod: HostedPod,
     clientId: String,
@@ -431,57 +476,43 @@ class PodConsentFlow @Inject internal constructor(
     target: Redirectable,
     state: String?,
     holdsAnything: Boolean,
+    answer: OAuthErrorCode,
   ): PodConsentResult =
     if (holdsAnything) {
-      disconnectApp(pod, clientId, identity, personUris, target, state)
+      disconnectApp(pod, clientId, identity, personUris, target, state, answer)
     } else {
-      failed(target, OAuthErrorCode.ACCESS_DENIED, "no scopes selected", state)
+      failed(target, answer, "no scopes selected", state)
     }
 
   /**
-   * Write the answer under every URI that names this person, and hand back the one for the URI they
-   * are signed in as.
+   * Write the answer with [record] under every URI this sign-in names, and hand back the one for the
+   * URI they are signed in as.
    *
    * One document per URI rather than one per person, because that is how the rows this sits beside
    * are keyed — and because the alternative is worse than the duplication: a code issued while an
    * alias was the session identity carries that alias's generation, and only a document of its own
    * can move when the person answers again under their canonical WebID. Without that, the older
    * code would still compare equal and redeem against a consent that has been replaced.
+   *
+   * Under the person's other URIs nothing is answered. Their generation rises all the same, which
+   * spends the codes from before this answer (`SPS-AUTH-062`).
    */
   private fun recordDecision(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
-    durable: Boolean,
+    subjects: ConsentSubjects,
+    record: (uri: String) -> PodConsentDecisionStore.Decision,
   ): PodConsentDecisionStore.Decision {
-    val forSubject = consentDecisionStore.record(pod.id, clientId, identity.webId, durable)
-    identity.allUris.filterNot { it == identity.webId }.forEach { alias ->
-      consentDecisionStore.record(pod.id, clientId, alias, durable)
-    }
-    return forSubject
-  }
-
-  /**
-   * [recordDecision] for a dialog that put no lifetime question to the person.
-   *
-   * Written under every URI that names them for the same reason the other one is.
-   */
-  private fun recordDecisionWithoutLifetime(
-    pod: HostedPod,
-    clientId: String,
-    identity: PersonIdentity,
-  ): PodConsentDecisionStore.Decision {
-    val forSubject = consentDecisionStore.recordWithoutLifetime(pod.id, clientId, identity.webId)
-    identity.allUris.filterNot { it == identity.webId }.forEach { alias ->
-      consentDecisionStore.recordWithoutLifetime(pod.id, clientId, alias)
-    }
+    val forSubject = record(identity.webId)
+    identity.allUris.filterNot { it == identity.webId }.forEach { record(it) }
+    consentDecisionStore.bumpGeneration(pod.id, clientId, subjects.known - identity.allUris.toSet())
     return forSubject
   }
 
   /**
    * End what this app holds for this person ([PodAppDisconnection]), under every URI that names
-   * them, [personUris]: `holdsAnything` counted an authorization made under any of them too. The
-   * client receives `access_denied`.
+   * them, [personUris]: `holdsAnything` counted an authorization made under any of them too.
    */
   private fun disconnectApp(
     pod: HostedPod,
@@ -490,13 +521,18 @@ class PodConsentFlow @Inject internal constructor(
     personUris: Set<String>,
     target: Redirectable,
     state: String?,
+    answer: OAuthErrorCode,
   ): PodConsentResult {
+    disconnect(pod, clientId, identity, personUris)
+    return failed(target, answer, "app disconnected", state)
+  }
+
+  private fun disconnect(pod: HostedPod, clientId: String, identity: PersonIdentity, personUris: Set<String>) {
     val ended = disconnection.disconnect(pod, clientId, identity.webId, personUris)
     logger.info {
       "[oauth/consent] App disconnected: pod='${pod.name}', clientId='$clientId', " +
           "webId='${identity.webId}', revokedRows=${ended.revokedRows}, generation=${ended.generation}"
     }
-    return failed(target, OAuthErrorCode.ACCESS_DENIED, "app disconnected", state)
   }
 
   /** This route's answer to whatever minting a code said. */
@@ -550,6 +586,8 @@ private data class ConsentRequest(
      */
     fun of(binding: ConsentBinding?, form: PodConsentForm): ConsentRequest? {
       if (binding?.service != null) return null
+      val postedGrants = (form.details as? PodAuthorizationDetails.Requested)?.grants
+      if (form.details != null && (postedGrants == null || postedGrants != binding?.requestedGrants)) return null
       val posted = ConsentRequest(
         clientId = form.clientId?.trim()?.takeIf { it.isNotBlank() },
         redirectUri = form.redirectUri?.trim()?.takeIf { it.isNotBlank() },
@@ -580,6 +618,7 @@ private data class ConsentRequest(
  *   not render them, and one posted anyway must agree with the binding.
  * @param durable whether the person chose the longer connection. Older forms post a checkbox.
  * @param action the submit button's own name, or `null` for the ordinary save.
+ * @param details the `authorization_details` posted, under the same rule as the request fields.
  */
 internal data class PodConsentForm(
   val clientId: String?,
@@ -593,6 +632,7 @@ internal data class PodConsentForm(
   val newContextScopes: List<String>?,
   val durable: Boolean,
   val action: String?,
+  val details: PodAuthorizationDetails? = null,
 )
 
 /**
@@ -618,8 +658,8 @@ internal sealed interface PodConsentResult {
 
 /**
  * Why a consent submission was refused without an OAuth error document: four by the ordering rule
- * at the top of [PodAuthorizeFlow.authorize], and three because this form cannot be acted on. The
- * form's three are asked first, since the request the other four check is read from its screen.
+ * at the top of [PodAuthorizeFlow.authorize], and four because this form cannot be acted on. All but
+ * the selection are asked before those, since the request they check is read from the form's screen.
  *
  * The reason is named and the sentence is not — [PodAuthorizeRefusal] says why, and
  * [MALFORMED_CLIENT_ID] is where the two routes differ.
@@ -637,9 +677,13 @@ internal enum class PodConsentRefusal {
   FORM_EXPIRED,
 
   /**
-   * The form names another client, redirect, `state`, PKCE challenge or challenge method than its
-   * screen was rendered for, or the screen was a service consent's. Not redirected: neither client is the one this answer is owed to. The ticket is spent and
-   * nothing is written.
+   * The form names another client, redirect, `state`, PKCE challenge, challenge method or
+   * `authorization_details` than its screen was rendered for, or the screen was a service consent's.
+   * Not redirected: neither client is the one this answer is owed to. The ticket is spent and nothing
+   * is written.
    */
   FORM_MISMATCH,
+
+  /** The form posts something its screen did not offer, or cannot offer any more. Nothing is written. */
+  SELECTION_REFUSED,
 }

@@ -10,6 +10,7 @@ import com.nimbusds.oauth2.sdk.auth.ClientSecretBasic
 import com.nimbusds.oauth2.sdk.auth.JWTAuthentication
 import jakarta.ws.rs.core.MultivaluedMap
 import org.sempods.auth.core.OAuthErrorCode
+import org.sempods.pods.oauth.flows.PodAuthorizationDetails
 import org.sempods.pods.oauth.flows.PodTokenResult
 
 /**
@@ -31,15 +32,16 @@ import org.sempods.pods.oauth.flows.PodTokenResult
  * Not `TokenRequest.parse`, which carries a profile of its own where these three are: it refuses
  * any repeated parameter, read or not; it reads `client_secret_post` credentials from the form, a
  * method this pod does not offer, and a client assertion on every grant; it turns a Basic header on a code
- * exchange into a confidential client; and it validates `resource` and `authorization_details`,
- * which the pod does not read.
+ * exchange into a confidential client; and it validates `resource`, which the pod does not read.
  *
  * What a parameter *means* — whether `client_id` names a client, what `scope` narrows to — is the
- * exchange's, so those two pass on as text.
+ * exchange's, so those two pass on as text. `authorization_details` passes on as the grants it names
+ * ([PodAuthorizationDetailsMessages]); whether those are the token's is the exchange's too.
  */
 internal object PodTokenMessages {
 
-  fun read(form: MultivaluedMap<String, String>, authorization: String?): PodTokenRead {
+  /** @param podBaseUrl what `authorization_details` is read against; ends in `/`. */
+  fun read(form: MultivaluedMap<String, String>, authorization: String?, podBaseUrl: String): PodTokenRead {
     val repeated = TOKEN_PARAMETERS.filterTo(sortedSetOf()) { (form[it]?.size ?: 0) > 1 }
     if (repeated.isNotEmpty()) {
       return refused(OAuthErrorCode.INVALID_REQUEST, "${repeated.joinToString(", ")} included more than once")
@@ -49,6 +51,12 @@ internal object PodTokenMessages {
     val grantType = params["grant_type"]?.single()
       // RFC 6749 §5.2: a missing parameter is `invalid_request`, and `grant_type` is no exception.
       ?: return refused(OAuthErrorCode.INVALID_REQUEST, "missing grant_type")
+    val details = PodAuthorizationDetailsMessages.read(params["authorization_details"]?.single(), podBaseUrl, emptyAllowed = true)
+    val grants = when (details) {
+      null -> null
+      is PodAuthorizationDetails.Requested -> details.grants
+      is PodAuthorizationDetails.Malformed -> return refused(OAuthErrorCode.INVALID_AUTHORIZATION_DETAILS, details.description)
+    }
 
     return try {
       when (GrantType.parse(grantType)) {
@@ -58,6 +66,7 @@ internal object PodTokenMessages {
             redirectUri = grant.redirectionURI?.toString(),
             clientId = params["client_id"]?.single(),
             codeVerifier = grant.codeVerifier?.value,
+            grants = grants,
           )
         }
 
@@ -65,9 +74,10 @@ internal object PodTokenMessages {
           refreshToken = RefreshTokenGrant.parse(params).refreshToken.value,
           clientId = params["client_id"]?.single(),
           scope = params["scope"]?.single(),
+          grants = grants,
         )
 
-        GrantType.CLIENT_CREDENTIALS -> clientCredentials(params, authorization)
+        GrantType.CLIENT_CREDENTIALS -> clientCredentials(params, authorization, grants)
 
         else -> refused(
           OAuthErrorCode.UNSUPPORTED_GRANT_TYPE,
@@ -94,14 +104,20 @@ internal object PodTokenMessages {
    * `DidWebClientAuthentication`'s, and every answer about the JWT itself is `invalid_client`
    * (RFC 7521 §4.2.1), the verifier's as well as this one's.
    */
-  private fun clientCredentials(params: Map<String, List<String>>, authorization: String?): PodTokenRead {
+  private fun clientCredentials(
+    params: Map<String, List<String>>,
+    authorization: String?,
+    grants: Set<String>?,
+  ): PodTokenRead {
     val scope = params["scope"]?.single()
     val assertion = params["client_assertion"]?.single()
     val assertionType = params["client_assertion_type"]?.single()
     if (assertion == null && assertionType == null) {
       val basic = basicCredentials(authorization)
         ?: return PodTokenRead.Refused(PodTokenResult.ClientAuthenticationRequired("HTTP Basic authentication or a client assertion required"))
-      return PodTokenRead.ClientCredentials(clientId = basic.clientID.value, secret = basic.clientSecret.value, scope = scope)
+      return PodTokenRead.ClientCredentials(
+        clientId = basic.clientID.value, secret = basic.clientSecret.value, scope = scope, grants = grants,
+      )
     }
     if (!authorization.isNullOrBlank()) {
       return refused(OAuthErrorCode.INVALID_REQUEST, "a client authenticates one way: HTTP Basic or a client assertion, not both")
@@ -115,7 +131,7 @@ internal object PodTokenMessages {
     // the assertion is issued by — the verifier holds it to that.
     val clientId = params["client_id"]?.single() ?: assertionSubject(assertion)
       ?: return refused(OAuthErrorCode.INVALID_CLIENT, "client_assertion is not a JWT naming its subject")
-    return PodTokenRead.ClientAssertion(clientId = clientId, assertion = assertion, scope = scope)
+    return PodTokenRead.ClientAssertion(clientId = clientId, assertion = assertion, scope = scope, grants = grants)
   }
 
   /**
@@ -169,11 +185,14 @@ internal object PodTokenMessages {
   /** The parameters `/token` reads, across its three grants. */
   private val TOKEN_PARAMETERS = setOf(
     "grant_type", "code", "redirect_uri", "client_id", "code_verifier", "refresh_token", "scope",
-    "client_assertion_type", "client_assertion",
+    "client_assertion_type", "client_assertion", "authorization_details",
   )
 }
 
-/** A token request, read or refused. */
+/**
+ * A token request, read or refused. `grants` is what its `authorization_details` name, `null` where it
+ * sent none.
+ */
 internal sealed interface PodTokenRead {
 
   data class AuthorizationCode(
@@ -181,14 +200,30 @@ internal sealed interface PodTokenRead {
     val redirectUri: String?,
     val clientId: String?,
     val codeVerifier: String?,
+    val grants: Set<String>? = null,
   ) : PodTokenRead
 
-  data class Refresh(val refreshToken: String, val clientId: String?, val scope: String?) : PodTokenRead
+  data class Refresh(
+    val refreshToken: String,
+    val clientId: String?,
+    val scope: String?,
+    val grants: Set<String>? = null,
+  ) : PodTokenRead
 
-  data class ClientCredentials(val clientId: String, val secret: String, val scope: String?) : PodTokenRead
+  data class ClientCredentials(
+    val clientId: String,
+    val secret: String,
+    val scope: String?,
+    val grants: Set<String>? = null,
+  ) : PodTokenRead
 
   /** `client_credentials` authenticated by a client assertion, its JWT as sent. */
-  data class ClientAssertion(val clientId: String, val assertion: String, val scope: String?) : PodTokenRead
+  data class ClientAssertion(
+    val clientId: String,
+    val assertion: String,
+    val scope: String?,
+    val grants: Set<String>? = null,
+  ) : PodTokenRead
 
   /** Not a request the pod can act on — answered here, because syntax is this layer's. */
   data class Refused(val result: PodTokenResult) : PodTokenRead

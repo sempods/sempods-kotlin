@@ -154,8 +154,8 @@ class PodServiceClientManagement @Inject internal constructor(
 
   /**
    * The authority check every operation runs first: [PodOwnerAuthority] for
-   * [SERVICE_CLIENTS_MANAGE_SCOPE], asked by name, since a `contexts:manage` bearer passes
-   * `carriesPrivilegedFeature` too. [operation] receives the authority that stood.
+   * [SERVICE_CLIENTS_MANAGE_SCOPE], asked by name, since a service's `contexts:manage` token
+   * passes `carriesPrivilegedFeature` too. [operation] receives the authority that stood.
    *
    * @param consent the consent text that first promised the operation; see [PodOwnerAuthority.check].
    */

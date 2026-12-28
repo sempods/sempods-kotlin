@@ -26,6 +26,7 @@ import org.sempods.pods.grants.PodScopeValidator
 import org.sempods.pods.grants.ScopeValidationResult
 import org.sempods.pods.oauth.DynamicClientStore
 import org.sempods.pods.oauth.PodConsentDecisionStore
+import org.sempods.pods.oauth.PodConsentLeases
 import org.sempods.pods.oauth.PodRefreshTokenStore
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import java.util.UUID
@@ -60,6 +61,7 @@ class PodAuthorizeFlow @Inject internal constructor(
   private val holders: PodGrantHolders,
   private val consentSelection: ConsentSelection,
   private val served: ServedModules,
+  private val consentLeases: PodConsentLeases,
 ) {
 
   internal fun authorize(
@@ -151,6 +153,14 @@ class PodAuthorizeFlow @Inject internal constructor(
         "response_type must be 'code'", clientState,
       )
     }
+    // The grants the request names, `null` on an ordinary one. Whether a context among them exists,
+    // or the person can delegate it, is never an error here: the client would learn it.
+    val named = when (val details = terms.details) {
+      null -> null
+      is PodAuthorizationDetails.Requested -> details.grants
+      is PodAuthorizationDetails.Malformed ->
+        return failed(redirectTarget, OAuthErrorCode.INVALID_AUTHORIZATION_DETAILS, details.description, clientState)
+    }
 
     // PKCE is mandatory for dynamic (public) clients. RFC 7591 dynamic clients always register
     // with `token_endpoint_auth_method=none`, so without PKCE an intercepted auth code can be
@@ -196,16 +206,9 @@ class PodAuthorizeFlow @Inject internal constructor(
     // of the clients in `docs/mcp/clients.md` those are is what the `[oauth/authorize]` log line
     // accumulates.
     val requestedScopes = terms.scopes
-    val manageAreas = request.authority == ConsentSelection.MANAGE_AREAS
-    if (request.authority != null && !manageAreas) {
-      return failed(redirectTarget, OAuthErrorCode.INVALID_REQUEST, "unknown authority", clientState)
-    }
-    if (manageAreas && requestedScopes.any { it != OFFLINE_ACCESS_SCOPE }) {
-      return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "area management must be requested alone", clientState)
-    }
 
     // ── A privileged feature scope stands alone ───────────────────────────
-    // An authorization that administers service clients or contexts never holds data rights of its
+    // An authorization that administers service clients never holds data rights of its
     // own: a request for both is a request for an administrator that could write to the owner's
     // data itself. Refused rather than trimmed — a trim hands back a narrower token than was asked
     // for and gives the client nothing to notice it by.
@@ -230,20 +233,13 @@ class PodAuthorizeFlow @Inject internal constructor(
           clientState,
         )
       }
-      val reachesData = requestedScopes.any {
+      val reachesData = named != null || requestedScopes.any {
         it == PUBLIC_READ_SCOPE || podScopeValidator.validate(it, pod.baseUrl) is ScopeValidationResult.Context
       }
       if (reachesData) {
         return failed(
           redirectTarget, OAuthErrorCode.INVALID_SCOPE,
-          "'$asked' cannot be combined with $PUBLIC_READ_SCOPE or a context scope", clientState,
-        )
-      }
-      // One per authorization: a bearer holding both would administer the registry and every
-      // service's secret at once.
-      if (privilegedRequested.size > 1) {
-        return failed(
-          redirectTarget, OAuthErrorCode.INVALID_SCOPE, "'$asked' are granted one at a time", clientState,
+          "'$asked' cannot be combined with $PUBLIC_READ_SCOPE, a context scope or authorization_details", clientState,
         )
       }
     }
@@ -262,7 +258,7 @@ class PodAuthorizeFlow @Inject internal constructor(
     // Only the anonymous shortcut depends entirely on public contexts. A signed-in person
     // can delegate private access or reuse a standing grant even when the pod publishes nothing.
     if (identity == null && "none" in promptValues) {
-      if (requestedScopes != setOf(PUBLIC_READ_SCOPE)) {
+      if (requestedScopes != setOf(PUBLIC_READ_SCOPE) || named != null) {
         return failed(redirectTarget, OAuthErrorCode.LOGIN_REQUIRED, "user is not authenticated", clientState)
       }
       if (podFacade.getPublicContexts(podName = pod.name).isEmpty()) {
@@ -322,7 +318,7 @@ class PodAuthorizeFlow @Inject internal constructor(
           prompt = promptValues.minus(OAuthSyntax.FORCE_REAUTH_PROMPTS).sorted().joinToString(" ").takeIf { it.isNotEmpty() },
           codeChallenge = codeChallenge,
           codeChallengeMethod = codeChallengeMethod,
-          serviceAuthority = request.authority,
+          requestedGrants = named,
         ),
       ) ?: return PodAuthorizeResult.Refused(PodAuthorizeRefusal.IDENTITY_PROVIDER_UNAVAILABLE)
       logger.info {
@@ -354,9 +350,8 @@ class PodAuthorizeFlow @Inject internal constructor(
     // Deliberately the subject's own rows, not the person's. Auto-grant issues a code for this
     // WebID and does not re-key what it finds, while `PodContextPermissionResolver.resolve` and the
     // refresh path both query the token's subject — so counting an alias's rows here would
-    // auto-grant a token with no context permissions whose first refresh fails. Whether an app holds
-    // anything *at all* is a different question, and the dialog's disconnect offer is where it is
-    // asked.
+    // auto-grant a token with no context permissions whose first refresh fails. A dialog asks what the
+    // app holds for the person, and its consent then writes that under this WebID too.
     val existingGrants = podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))
 
     logger.info {
@@ -364,21 +359,6 @@ class PodAuthorizeFlow @Inject internal constructor(
           "webId='${identity.webId}', isOwner=$isOwner, ownerExpected='${pod.owner}', " +
           "alsoKnownAs=${identity.alsoKnownAs}, userGrants=${userGrants.size}, " +
           "existingGrants=${existingGrants.size}"
-    }
-
-    if (manageAreas) {
-      if (GrantReach(pod.baseUrl).manageAll !in userGrants) {
-        return failed(redirectTarget, OAuthErrorCode.INVALID_SCOPE, "cannot delegate management of all areas", clientState)
-      }
-      if ("none" in promptValues) {
-        return failed(redirectTarget, OAuthErrorCode.CONSENT_REQUIRED, "area management requires consent", clientState)
-      }
-      return consentScreen(
-        pod, identity, normalizedClientId, normalizedRedirectUri, clientState, codeChallenge, codeChallengeMethod,
-        publicContexts = emptyList(), durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
-        userGrants = emptySet(), existingGrants = existingGrants,
-        isOwner = isOwner, manageAreas = true,
-      )
     }
 
     // ── A privileged authority is always asked for ───────────────────────
@@ -413,7 +393,7 @@ class PodAuthorizeFlow @Inject internal constructor(
         publicContexts = emptyList(),
         durableRequested = false,
         userGrants = emptySet(),
-        existingGrants = emptySet(),
+        subjects = null,
         isOwner = true,
         privilegedFeatures = privilegedRequested.sorted(),
       )
@@ -457,30 +437,36 @@ class PodAuthorizeFlow @Inject internal constructor(
       // (`SPS-GRANT-015`). One on a context that is gone is dropped: an owner, or a person holding a
       // subtree grant above it, still backs it (`SPS-GRANT-017`). What is no context grant at all is
       // not carried over.
-      val contextGrants = existingGrants.filterTo(mutableSetOf()) {
-        podScopeValidator.validate(it, pod.baseUrl) is ScopeValidationResult.Context
-      } - podGrantsFacade.unanchored(pod, existingGrants)
-      val effectiveContextGrants = podGrantsFacade.narrow(pod, backing, contextGrants).result
-      // The feature scopes a row may still hand back without asking anyone. Privileged ones never
-      // can: a privileged authority is granted at a dialog, every time, and a stored grant that
+      //
+      // Of the feature scopes, those a row may still hand back without asking anyone. Privileged ones
+      // never can: a privileged authority is granted at a dialog, every time, and a stored grant that
       // named one would let an ordinary reconnect hand it back in silence.
-      val effectiveFeatureScopes = existingGrants
-        .intersect(PodScopeValidator.featureScopes)
-        .minus(PodScopeValidator.privilegedFeatureScopes)
+      val reusableFeatureScopes = PodScopeValidator.featureScopes - PodScopeValidator.privilegedFeatureScopes
+      fun narrowed(stored: Set<String>): Set<String> {
+        val contextGrants = podGrantsFacade.contextGrants(pod, stored) - podGrantsFacade.unanchored(pod, stored)
+        return podGrantsFacade.narrow(pod, backing, contextGrants).result + stored.intersect(reusableFeatureScopes)
+      }
       // Persist the narrowed set. `PodGrantsFacade` cascades an owner-level revocation into these
       // rows already, so this is a repair path rather than the primary enforcement: it is the
       // idempotent second chance for a cascade write that never landed (no Mongo transactions
       // here), and it keeps the store from carrying grants this branch has just decided are stale.
       // The facade re-derives after writing, so `persisted` may be narrower still if an
       // owner-level change raced us.
-      var persisted = effectiveContextGrants + effectiveFeatureScopes
+      var persisted = narrowed(existingGrants)
       if (persisted != existingGrants) {
-        persisted = podGrantsFacade.replaceGrants(
-          pod = pod,
-          recipient = GrantRecipient.Delegation(clientId = normalizedClientId, webId = identity.webId, aliases = consentedUris),
-          selection = persisted,
-          grantedBy = identity.webId,
-        ).granted
+        // Beside no consent for this app, and read again: writing back what stood before one would
+        // undo what the person has just decided.
+        persisted = consentLeases.holding(pod.id, normalizedClientId) {
+          podGrantsFacade.replaceGrants(
+            pod = pod,
+            recipient = GrantRecipient.Delegation(clientId = normalizedClientId, webId = identity.webId, aliases = consentedUris),
+            selection = narrowed(podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))),
+            grantedBy = identity.webId,
+          ).granted
+        } ?: return failed(
+          redirectTarget, OAuthErrorCode.TEMPORARILY_UNAVAILABLE,
+          "a decision about this app is being saved; please re-authorize", clientState,
+        )
         logger.info {
           "[oauth/auto-grant] Narrowed stale grants: pod='${pod.name}', clientId='$normalizedClientId', " +
               "webId='${identity.webId}', before=${existingGrants.size}, after=${persisted.size}"
@@ -496,12 +482,18 @@ class PodAuthorizeFlow @Inject internal constructor(
       // than handing out a token that authorizes nothing — and when nothing has been answered,
       // which is the dialog this authorization needs. The repair above happens either way: it is
       // what a failed cascade is owed, and it has nothing to do with which of the two follows.
-      if (mayAutoGrant && consentSelection.hasAccess(pod, persisted)) {
+      //
+      // A named request also has to be covered by what the app holds (`SPS-AUTH-085`). Only the app's
+      // own grants are asked: an answer that depended on the person's, or on which contexts exist,
+      // would let the client test for either without the person noticing.
+      val covered = named == null || podGrantsFacade.covers(pod, held = persisted, wanted = named) &&
+          (PUBLIC_READ_SCOPE !in requestedScopes || PUBLIC_READ_SCOPE in persisted)
+      if (mayAutoGrant && covered && consentSelection.hasAccess(pod, persisted)) {
         return codes.issue(
           pod = pod,
           clientId = normalizedClientId,
           webId = identity.webId,
-          scopes = effectiveFeatureScopes,
+          scopes = persisted.intersect(reusableFeatureScopes),
           target = redirectTarget,
           state = clientState,
           codeChallenge = codeChallenge,
@@ -519,6 +511,13 @@ class PodAuthorizeFlow @Inject internal constructor(
 
     // prompt=none but no (valid) grants → error.
     if ("none" in promptValues) {
+      // One answer for every named request, for the reason its coverage check gives.
+      if (named != null) {
+        return failed(
+          redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
+          "the app does not hold everything it asks for", clientState,
+        )
+      }
       // Soft-fail: "no app-specific scopes" is always recoverable — the caller
       // can re-authorize interactively or with scope=public-read once the pod
       // publishes public contexts. Hard `access_denied` is reserved for signals
@@ -539,8 +538,32 @@ class PodAuthorizeFlow @Inject internal constructor(
     }
 
     val publicContextsForUi = podFacade.getPublicContexts(podName = pod.name).map { it.toString() }.sorted()
+    val subjects = ConsentSubjects(
+      podGrantsFacade, pod, normalizedClientId, identity,
+      known = holders.personUris(pod, identity.allUris), named = named != null,
+    )
+    if (named != null) {
+      // Shown even where the person has nothing to give, for the same reason.
+      val delegable = podGrantsFacade.delegatable(pod, userGrants, named)
+      return consentScreen(
+        pod = pod,
+        identity = identity,
+        normalizedClientId = normalizedClientId,
+        normalizedRedirectUri = normalizedRedirectUri,
+        state = clientState,
+        codeChallenge = codeChallenge,
+        codeChallengeMethod = codeChallengeMethod,
+        publicContexts = publicContextsForUi,
+        publicReadOffered = PUBLIC_READ_SCOPE in requestedScopes && PUBLIC_READ_SCOPE !in subjects.existing,
+        durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
+        userGrants = delegable - podGrantsFacade.unanchored(pod, delegable),
+        subjects = subjects,
+        isOwner = isOwner,
+        requestedGrants = named,
+      )
+    }
     val publicReadOffered = publicContextsForUi.isNotEmpty() || PUBLIC_READ_SCOPE in requestedScopes ||
-        PUBLIC_READ_SCOPE in existingGrants
+        PUBLIC_READ_SCOPE in subjects.existing
     if (!isOwner && userGrants.isEmpty() && publicContextsForUi.isEmpty()) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -559,7 +582,7 @@ class PodAuthorizeFlow @Inject internal constructor(
       publicReadOffered = publicReadOffered,
       durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
       userGrants = userGrants,
-      existingGrants = existingGrants,
+      subjects = subjects,
       isOwner = isOwner,
     )
   }
@@ -571,6 +594,11 @@ class PodAuthorizeFlow @Inject internal constructor(
    *   carries one carries nothing else: no lifetime control, because an hour-long authority must
    *   not be turned into a renewable one by an ordinary tick, and no way out, because ending an
    *   authorization this screen is not about is not one click's worth of decision.
+   * @param subjects what the app holds for the person and what the consent does to it, `null` on a
+   *   dialog about a privileged feature scope, which changes no grant.
+   * @param userGrants what the person can delegate. On a named dialog, what of it the request names.
+   * @param requestedGrants the grants the request names, `null` on every dialog but a named one. That
+   *   one creates no contexts and ends no authorization.
    */
   private fun consentScreen(
     pod: HostedPod,
@@ -583,14 +611,22 @@ class PodAuthorizeFlow @Inject internal constructor(
     publicContexts: List<String>,
     durableRequested: Boolean,
     userGrants: Set<String>,
-    existingGrants: Set<String>,
+    subjects: ConsentSubjects?,
     isOwner: Boolean,
     privilegedFeatures: List<String> = emptyList(),
-    manageAreas: Boolean = false,
+    requestedGrants: Set<String>? = null,
     publicReadOffered: Boolean = false,
   ): PodAuthorizeResult {
-    val dataScreen = !manageAreas && privilegedFeatures.isEmpty()
-    val contexts = if (dataScreen) consentSelection.rows(pod, userGrants, existingGrants) else emptyList()
+    val existingGrants = subjects?.existing.orEmpty()
+    val named = requestedGrants != null
+    val ordinary = !named && privilegedFeatures.isEmpty()
+    val contexts = when {
+      ordinary -> consentSelection.rows(pod, userGrants, existingGrants)
+      named -> consentSelection.additions(pod, userGrants, existingGrants)
+      else -> emptyList()
+    }
+    val namespaceGrants = GrantReach(pod.baseUrl).namespaceGrants
+    val namespaceChoices = if (named) consentSelection.namespaceChoices(pod, userGrants, existingGrants) else emptyList()
     // What the page offers and what the submission accepts, decided once: the template renders from
     // this, and the transaction records it.
     val binding = ConsentBinding(
@@ -599,10 +635,13 @@ class PodAuthorizeFlow @Inject internal constructor(
       state = state,
       codeChallenge = codeChallenge,
       codeChallengeMethod = codeChallengeMethod,
-      offeredGrants = contexts.flatMapTo(mutableSetOf()) { it.offeredGrants },
+      offeredGrants = contexts.flatMapTo(mutableSetOf()) { it.offeredGrants } +
+          // An ordinary dialog lets the person keep a grant on the namespace or clear it. It is given
+          // only where a request names it.
+          if (ordinary) existingGrants.intersect(namespaceGrants) else namespaceChoices.map { it.grant },
       publicReadOffered = publicReadOffered,
-      contextCreationOffered = isOwner && dataScreen,
-      manageAreas = manageAreas,
+      contextCreationOffered = isOwner && ordinary,
+      requestedGrants = requestedGrants,
     )
     val publicReadPreselected = binding.publicReadOffered && PUBLIC_READ_SCOPE in existingGrants
     val registration = dynamicClientStore.registrationOf(pod.id, normalizedClientId)
@@ -671,14 +710,19 @@ class PodAuthorizeFlow @Inject internal constructor(
         // happened on a first authorization would be the same lie as saying nothing happened on a
         // later one. Asked over the person rather than over this URI, because that is what the
         // action itself clears: every URI that names them, as the grants listing groups them.
-        disconnectAvailable = dataScreen &&
-            appHoldings.holdsAnything(pod.id, normalizedClientId, holders.personUris(pod, identity.allUris)),
+        disconnectAvailable = ordinary && subjects != null &&
+            appHoldings.holdsAnything(pod.id, normalizedClientId, subjects.known),
+        // The dialog as it opens adds nothing, so what confirming it ends, it ends by joining.
+        joiningEndsConnections = subjects?.ending(existingGrants.intersect(binding.offeredGrants)).orEmpty().isNotEmpty(),
         privilegedFeatures = privilegedFeatures,
         durableSuggested = durableRequested && recordedDurable == null,
         managesAll = GrantReach(pod.baseUrl).manageAll in existingGrants,
         readsAll = GrantReach(pod.baseUrl).readAll in existingGrants,
         contextLifecycle = served.contextLifecycle,
         manageGivesAccess = served.podManagement,
+        namespaceChoices = namespaceChoices,
+        heldAccess = if (named) consentSelection.held(pod, existingGrants) else emptyList(),
+        publicReadHeld = named && PUBLIC_READ_SCOPE in existingGrants,
       ),
     )
   }
@@ -722,7 +766,6 @@ internal data class PodAuthorizeRequest(
    * request.
    */
   val repeated: Set<String> = emptySet(),
-  val authority: String? = null,
 )
 
 /** What an authorization request asks for, or why it could not be read. */
@@ -732,6 +775,7 @@ internal sealed interface PodAuthorizeTerms {
    * @property codeChallenge as sent, absent when blank: whitespace around one is refused, not trimmed.
    * @property codeChallengeMethod trimmed, absent when blank.
    * @property prompt OIDC Core 1.0 §3.1.2.1's values; `none` alone or not at all.
+   * @property details what `authorization_details` asks for; `null` where the request sent none.
    */
   data class Read(
     val responseType: Set<String>,
@@ -739,6 +783,7 @@ internal sealed interface PodAuthorizeTerms {
     val codeChallengeMethod: String?,
     val prompt: Set<String>,
     val scopes: Set<String>,
+    val details: PodAuthorizationDetails? = null,
   ) : PodAuthorizeTerms
 
   /** Outside the protocol's grammar. An error at the client's address, once that is validated. */

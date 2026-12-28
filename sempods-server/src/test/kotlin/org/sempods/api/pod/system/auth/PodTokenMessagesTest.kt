@@ -21,11 +21,14 @@ class PodTokenMessagesTest {
 
   private fun basic(credentials: String) = "Basic " + Base64.getEncoder().encodeToString(credentials.toByteArray())
 
+  private fun read(form: MultivaluedHashMap<String, String>, authorization: String?) =
+    PodTokenMessages.read(form, authorization, podBaseUrl = "https://example.org/alice/")
+
   private val verifier = DelegatedAccessFlow.CODE_VERIFIER
 
   @Test
   fun `a code exchange passes on the form's values, trimmed except the verifier`() {
-    val read = PodTokenMessages.read(
+    val read = read(
       form(
         "grant_type" to "authorization_code",
         "code" to " c ",
@@ -41,8 +44,28 @@ class PodTokenMessagesTest {
   }
 
   @Test
+  fun `authorization_details passes on as the grants it names, none included`() {
+    fun refresh(vararg details: String): PodTokenRead {
+      val form = form("grant_type" to "refresh_token", "refresh_token" to "rt")
+      details.forEach { form.add("authorization_details", it) }
+      return read(form, authorization = null)
+    }
+    val notes = "https://example.org/alice/_system/contexts/notes"
+    val named = """[{"type":"${PodAuthorizationDetailsMessages.TYPE}","identifier":"$notes","actions":["read","write"]}]"""
+
+    assertEquals(setOf("$notes#read", "$notes#write"), (refresh(named) as PodTokenRead.Refresh).grants)
+    assertEquals(emptySet(), (refresh("[]") as PodTokenRead.Refresh).grants, "an app can hold no grant")
+    assertNull((refresh() as PodTokenRead.Refresh).grants)
+    assertEquals(OAuthErrorCode.INVALID_AUTHORIZATION_DETAILS, refusal(refresh("[{}]")))
+    assertEquals(OAuthErrorCode.INVALID_REQUEST, refusal(refresh(named, named)), "a repeated parameter")
+  }
+
+  private fun refusal(read: PodTokenRead): OAuthErrorCode =
+    ((read as PodTokenRead.Refused).result as PodTokenResult.Refused).code
+
+  @Test
   fun `a parameter the route does not read may repeat, and is not read`() {
-    val read = PodTokenMessages.read(
+    val read = read(
       form(
         "grant_type" to "refresh_token",
         "refresh_token" to "rt",
@@ -62,21 +85,21 @@ class PodTokenMessagesTest {
   fun `refresh and client_credentials pass scope on as text`() {
     assertEquals(
       PodTokenRead.Refresh("rt", "dyn:abc", "public-read profile"),
-      PodTokenMessages.read(
+      read(
         form("grant_type" to "refresh_token", "refresh_token" to "rt", "client_id" to "dyn:abc", "scope" to " public-read profile "),
         authorization = null,
       ),
     )
     assertEquals(
       PodTokenRead.ClientCredentials("svc:a", "s", "x"),
-      PodTokenMessages.read(form("grant_type" to "client_credentials", "scope" to "x"), basic("svc%3Aa:s")),
+      read(form("grant_type" to "client_credentials", "scope" to "x"), basic("svc%3Aa:s")),
     )
   }
 
   @Test
   fun `the budget is keyed by the client the exchange then authenticates`() {
     for (header in listOf(basic("svc%3Aa:s"), basic(" svc%3Aa :s"), "basic " + Base64.getEncoder().encodeToString("svc%3Aa:s".toByteArray()))) {
-      val read = PodTokenMessages.read(form("grant_type" to "client_credentials"), header)
+      val read = read(form("grant_type" to "client_credentials"), header)
       assertEquals("svc:a", (read as PodTokenRead.ClientCredentials).clientId, header)
       assertEquals(read.clientId, PodTokenMessages.basicClientId(header), header)
     }
@@ -84,14 +107,14 @@ class PodTokenMessagesTest {
     assertNull(PodTokenMessages.basicClientId(basic(":s")))
     assertEquals(
       PodTokenRead.Refused(PodTokenResult.ClientAuthenticationRequired("HTTP Basic authentication or a client assertion required")),
-      PodTokenMessages.read(form("grant_type" to "client_credentials"), basic(":s")),
+      read(form("grant_type" to "client_credentials"), basic(":s")),
     )
   }
 
   @Test
   fun `a client assertion is read with the client it names`() {
     val assertion = unsignedJwt(subject = "did:web:console.example")
-    val read = PodTokenMessages.read(
+    val read = read(
       form("grant_type" to "client_credentials", "client_assertion_type" to JWT_BEARER, "client_assertion" to assertion),
       authorization = null,
     )
@@ -100,7 +123,7 @@ class PodTokenMessagesTest {
     assertEquals("did:web:console.example", PodTokenMessages.clientCredentialsClientId(null, assertion), "the budget's key")
     assertEquals(
       PodTokenRead.ClientAssertion("did:web:other.example", assertion, null),
-      PodTokenMessages.read(
+      read(
         form(
           "grant_type" to "client_credentials", "client_id" to "did:web:other.example",
           "client_assertion_type" to JWT_BEARER, "client_assertion" to assertion,
@@ -115,7 +138,7 @@ class PodTokenMessagesTest {
   fun `a client assertion beside Basic, or half of one, is refused`() {
     val assertion = unsignedJwt(subject = "did:web:console.example")
     fun code(vararg fields: Pair<String, String>, authorization: String? = null): OAuthErrorCode =
-      ((PodTokenMessages.read(form("grant_type" to "client_credentials", *fields), authorization) as PodTokenRead.Refused)
+      ((read(form("grant_type" to "client_credentials", *fields), authorization) as PodTokenRead.Refused)
         .result as PodTokenResult.Refused).code
 
     assertEquals(
@@ -137,7 +160,7 @@ class PodTokenMessagesTest {
   @Test
   fun `a grant the SDK knows but the pod does not offer is unsupported, not malformed`() {
     // `password` without `username` would be `invalid_request` from the SDK's own parser.
-    val read = PodTokenMessages.read(form("grant_type" to "password"), authorization = null)
+    val read = read(form("grant_type" to "password"), authorization = null)
 
     assertEquals(OAuthErrorCode.UNSUPPORTED_GRANT_TYPE, ((read as PodTokenRead.Refused).result as PodTokenResult.Refused).code)
   }

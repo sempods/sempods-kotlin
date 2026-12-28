@@ -1,6 +1,7 @@
 package org.sempods.pods.grants
 
 import com.google.inject.Inject
+import org.sempods.auth.core.AuthorizationCodeStore
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.pods.HostedPod
 import org.sempods.pods.contexts.persist.PodContextsDao
@@ -21,13 +22,13 @@ import java.time.Instant
  * person's grants at consent ([PodGrantsFacade]), so it is listed under the person and goes with
  * them. One person may hold grants under several WebIDs: those a sign-in recognised together, which
  * a delegation records in [PodGrantDbo.subjectUris], and the derivable spellings of each. A
- * management authority approved on its own writes no delegation, so while its row lives, an hour at
- * most, the row records them ([PodManagementAuthorityStore.recognisedUris]). They are one person
- * here, and [personUris] is the same answer for a caller that needs the person alone. The owner
- * holds no WebID grants — their authority is implicit — so their delegations are a group of their
- * own: every delegation whose person shares a URI with the owner, including one given under a WebID
- * a later sign-in linked to the owner. Grants such a WebID holds are not listed, as the owner
- * reaches everything anyway.
+ * management authority approved on its own writes no delegation, so its code records them until the
+ * exchange ([AuthorizationCodeStore.recognisedUris]) and its row after that, an hour at most
+ * ([PodManagementAuthorityStore.recognisedUris]). They are one person here, and [personUris] is the
+ * same answer for a caller that needs the person alone. The owner holds no WebID grants — their
+ * authority is implicit — so their delegations are a group of their own: every delegation whose
+ * person shares a URI with the owner, including one given under a WebID a later sign-in linked to
+ * the owner. Grants such a WebID holds are not listed, as the owner reaches everything anyway.
  *
  * Only explicit grants are listed. A public context is readable by anyone without one, and nothing
  * here changes that.
@@ -45,6 +46,7 @@ class PodGrantHolders @Inject internal constructor(
   private val podServiceClientStore: PodServiceClientStore,
   private val refreshTokenStore: PodRefreshTokenStore,
   private val managementAuthorities: PodManagementAuthorityStore,
+  private val authorizationCodes: AuthorizationCodeStore,
   private val podContextPermissionResolver: PodContextPermissionResolver,
   private val podGrantsFacade: PodGrantsFacade,
   private val webIdUriDeriver: WebIdUriDeriver,
@@ -129,7 +131,7 @@ class PodGrantHolders @Inject internal constructor(
   /**
    * The people known on [pod], the owner among them: those holding WebID grants under a WebID other
    * than its owner's, the delegations attached to their person, and the URIs each management
-   * authority recognised its person by.
+   * authority recognised its person by, exchanged or not.
    */
   private fun people(pod: HostedPod): People {
     val people = People()
@@ -144,7 +146,10 @@ class PodGrantHolders @Inject internal constructor(
         }
       }
     podGrantsDao.fetchGrantsByPod(storedPodId).forEach { row -> people.attach(row, rowUris(row)) }
-    managementAuthorities.recognisedUris(pod.id).forEach { uris ->
+    // The codes first, as an exchange moves the URIs from the code to the row. It deletes the code
+    // before it writes the row, and a read between the two finds neither.
+    val recognised = authorizationCodes.recognisedUris(pod.name) + managementAuthorities.recognisedUris(pod.id)
+    recognised.forEach { uris ->
       people.join(uris.flatMapTo(mutableSetOf()) { webIdUriDeriver.derivableAliases(it) + it })
     }
     return people

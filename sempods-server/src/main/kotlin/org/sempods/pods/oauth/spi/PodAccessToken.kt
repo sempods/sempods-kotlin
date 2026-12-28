@@ -18,6 +18,13 @@ const val SERVICE_CLIENT_TYPE: String = "service"
 const val SERVICE_REGISTRATION_CLAIM: String = "sempods_registration_id"
 
 /**
+ * The JWT claim a person's token names its connection in: the consent generation the connection
+ * began under. A consent that widens the app's administration ends the connections before it
+ * (`SPS-AUTH-082`). Absent on a service client's token and on an anonymous one.
+ */
+const val CONSENT_GENERATION_CLAIM: String = "sempods_consent_generation"
+
+/**
  * What a verified pod bearer says about its caller. Server-side policy — which contexts the caller
  * may reach — is deliberately *not* in here; it is resolved per request from the grant store, see
  * [org.sempods.pods.grants.PodAuthorizer].
@@ -39,6 +46,11 @@ data class PodAccessToken @JvmOverloads constructor(
    * on any other token, and on one a server from before the claim issued.
    */
   val registrationId: String? = null,
+  /**
+   * The consent generation the token's connection began under ([CONSENT_GENERATION_CLAIM]); `null`
+   * on a token without a connection, and on one a server from before the claim issued.
+   */
+  val consentGeneration: Long? = null,
 ) {
 
   val isServiceClient: Boolean get() = clientType == SERVICE_CLIENT_TYPE

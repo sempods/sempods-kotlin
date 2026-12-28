@@ -52,13 +52,19 @@
     <th:block th:if="${special}">
       <th:block th:replace="~{management :: authority}"></th:block>
     </th:block>
-    <th:block th:unless="${special}">
+    <th:block th:if="${named}">
+      <th:block th:replace="~{named-access :: additions}"></th:block>
+    </th:block>
+    <th:block th:unless="${special or named}">
       <th:block th:replace="~{grant-selection :: selection}"></th:block>
     </th:block>
   </form>
 </main>
 <script th:replace="~{consent-ui :: script}"></script>
-<th:block th:unless="${special}">
+<th:block th:if="${named}">
+  <script th:replace="~{named-access :: script}"></script>
+</th:block>
+<th:block th:unless="${special or named}">
   <script th:replace="~{grant-editor :: script}"></script>
 </th:block>
 </body>

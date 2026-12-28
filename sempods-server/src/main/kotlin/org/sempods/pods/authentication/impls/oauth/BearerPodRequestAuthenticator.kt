@@ -14,6 +14,7 @@ import org.sempods.pods.mongo.persist.PodDao
 import org.sempods.pods.mongo.persist.PodDbo
 import org.sempods.pods.mongo.persist.podId
 import org.sempods.pods.mongo.persist.toRef
+import org.sempods.pods.oauth.PodConsentDecisionStore
 import org.sempods.pods.oauth.PodSignOut
 import org.sempods.pods.oauth.spi.PodAccessToken
 import org.sempods.pods.oauth.spi.PodRequestVerifier
@@ -29,12 +30,13 @@ import java.net.URI
  *
  * Two collaborators, and the split between them is the point: [PodRequestVerifier] decides whether
  * the credential is good (protocol), and [PodAuthorizer] decides what a verified caller may reach
- * (policy). Between the two, [PodSignOut] asks whether the person behind a verified credential has
- * signed out since it was issued. The verifier reads no store, so that check sits here.
+ * (policy). Between the two sit the checks that read a store, which the verifier does not:
+ * [PodSignOut], whether the person behind a verified credential has signed out since it was issued,
+ * and [PodConsentDecisionStore.connectionStands], whether a consent has ended its connection.
  *
  * - **No bearer** → an anonymous caller, resolved by [PodAuthorizer.anonymous].
  * - **Valid bearer** → [PodAuthorizer.authorize].
- * - **Invalid, expired, signed-out or wrong-pod bearer** → [PodRequestAuthentication.Unauthenticated]
+ * - **Invalid, expired, ended, signed-out or wrong-pod bearer** → [PodRequestAuthentication.Unauthenticated]
  *   with the pod's RFC 6750 challenge. A failed attempt is never downgraded to anonymous.
  *
  * The routes that exist for this server's bearer only — registration, service clients, the AI
@@ -48,6 +50,7 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
   private val podRequestVerifier: PodRequestVerifier,
   private val podAuthorizer: PodAuthorizer,
   private val podSignOut: PodSignOut,
+  private val consentDecisionStore: PodConsentDecisionStore,
 ) : PodRequestAuthenticator {
 
   override fun authenticate(pod: String, request: PodApiRequest): PodRequestAuthentication {
@@ -62,8 +65,9 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
   }
 
   /**
-   * [PodRequestVerifier.verify], and a verified token whose person has signed out of the pod since
-   * it was issued refused as an invalid one — a 401, so a client refreshes, finds its family
+   * [PodRequestVerifier.verify], and a verified token refused as an invalid one where its person has
+   * signed out of the pod since it was issued, or its connection was ended by a consent that widened
+   * the app's administration (`SPS-AUTH-082`) — a 401, so a client refreshes, finds its family
    * revoked and starts again.
    *
    * The pod comes as the row this request just read, because [PodSignOut] is asked for the id on it
@@ -72,11 +76,16 @@ class BearerPodRequestAuthenticator @Inject internal constructor(
   internal fun verify(podDbo: PodDbo, podRef: PodRef, request: PodApiRequest): PodTokenAuthentication =
     when (val outcome = podRequestVerifier.verify(resourceRequest(request), podRef)) {
       is PodTokenAuthentication.Verified ->
-        if (podSignOut.accessTokenStands(podDbo.podId(), outcome.token)) outcome
+        if (podSignOut.accessTokenStands(podDbo.podId(), outcome.token) && connectionStands(podDbo, outcome.token)) outcome
         else PodTokenAuthentication.Rejected(PodTokenRejection.invalidToken)
 
       else -> outcome
     }
+
+  private fun connectionStands(podDbo: PodDbo, token: PodAccessToken): Boolean {
+    val webId = token.sub?.takeUnless { token.isServiceClient } ?: return true
+    return consentDecisionStore.connectionStands(podDbo.podId(), token.clientId, webId, token.consentGeneration)
+  }
 
   /** What a verified token becomes: the credentials [PodAuthorizer] resolves for it. */
   internal fun authorize(podRef: PodRef, token: PodAccessToken): SempodsCredentials =

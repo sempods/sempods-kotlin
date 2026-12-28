@@ -7,7 +7,7 @@
 A user can let an app stay connected after the browser closes. For example, Alice approves Notes
 for a durable connection. Notes renews its tokens without another login until the connection
 expires, is disconnected in the consent dialog or [revoked by a manager](service-clients.md#managing-grants),
-or is ended by sign-out.
+is ended by sign-out, or ends because the app is [allowed to manage more](oauth.md#when-an-app-may-manage-more).
 
 ## `offline_access`
 
@@ -28,7 +28,7 @@ values must be positive, and the idle window cannot exceed the ceiling.
 `offline_access` is omitted from the returned `scope`. The response exposes no connection-class
 or refresh-expiry field. On refresh, `offline_access` is ignored before feature-scope downscoping.
 Anonymous public-read, Client Credentials and one-hour privileged scopes have no refresh token.
-Authenticated public-read and [management of all areas](oauth.md#managing-all-areas) by an app
+Authenticated public-read and [management of areas](oauth.md#asking-for-named-areas) by an app
 follow the ordinary consent lifetime.
 
 The [JVM guide](user-access.md#stay-connected) explains the client's current refresh API limits.
@@ -98,7 +98,10 @@ family retired by this limit returns `invalid_grant` with
 
 Family revocations are logged with their cause, client ID and family ID. Explicit disconnects
 are distinguished from withdrawals of the app's last grant. Sign-out, reuse and withdrawn grants
-still end the affected families. A consent change during code exchange returns `invalid_grant`
+still end the affected families. So does an approval that lets the app
+[manage more than before](oauth.md#when-an-app-may-manage-more): refreshing such a family returns
+`invalid_grant` with `error_description=connection ended: the app has since been given more to manage`.
+A consent change during code exchange returns `invalid_grant`
 with `authorization code superseded by a later consent`, including a later choice of the shorter lifetime.
 The specification proposal for coexistence and
 per-family lifetime choices is [sempods-spec#142](https://github.com/sempods/sempods-spec/issues/142).
@@ -107,7 +110,7 @@ per-family lifetime choices is [sempods-spec#142](https://github.com/sempods/sem
 
 | Value | Behavior |
 |---|---|
-| Omitted | Reuse grants after the lifetime question was answered; otherwise show consent |
+| Omitted | Reuse grants after the lifetime question was answered, and where they cover the [areas the app names](oauth.md#asking-for-named-areas); otherwise show consent |
 | `none` | Request no interaction; requires a valid pod session and reusable consent |
 | `consent` | Show consent |
 | `login` or `select_account` | Authenticate again; forward to the provider where supported |

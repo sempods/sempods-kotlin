@@ -678,8 +678,8 @@ class PodGrantsFacadeTest : SempodsIntegrationTest() {
 
   @Test
   fun `of two delegated replaces one after the other, the later stands`() {
-    // No version: the later submission is the state, whatever the earlier one held. Overlapping
-    // ones are not atomic, and nothing here pins which of them wins (#338).
+    // No version: the later submission is the state, whatever the earlier one held. The consent
+    // keeps overlapping ones apart (`ConsentInterleavingTest`).
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))

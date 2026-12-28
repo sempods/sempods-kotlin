@@ -56,6 +56,15 @@ internal class DelegatedAccessFlow {
     val accessToken: String get() = json["access_token"] as String
     val refreshToken: String get() = checkNotNull(json["refresh_token"] as String?) { "no refresh token: $json" }
 
+    /** The grants the answer reports in `authorization_details`, or `null` where it has no such member. */
+    val grants: Set<String>?
+      get() = (json["authorization_details"] as List<*>?)?.flatMap { entry ->
+        val detail = entry as Map<*, *>
+        assertEquals(setOf("type", "identifier", "actions"), detail.keys)
+        assertEquals(PodAuthorizationDetailsMessages.TYPE, detail["type"])
+        (detail["actions"] as List<*>).map { "${detail["identifier"]}#$it" }
+      }?.toSet()
+
     companion object {
       @Suppress("UNCHECKED_CAST")
       fun of(response: TestHttpResponse): Tokens =
@@ -151,7 +160,11 @@ internal class DelegatedAccessFlow {
       .addQueryParam("code_challenge", CODE_CHALLENGE)
       .addQueryParam("code_challenge_method", "S256")
 
-  /** `GET /authorize` for [app] in the browser holding [cookie], with the S256 challenge. Redirects are not followed. */
+  /**
+   * `GET /authorize` for [app] in the browser holding [cookie], with the S256 challenge. Redirects are not followed.
+   *
+   * @param details the request's `authorization_details`, usually from [detailsOf].
+   */
   fun authorize(
     pod: PodDbo,
     app: App,
@@ -159,12 +172,12 @@ internal class DelegatedAccessFlow {
     scope: String? = null,
     prompt: String? = null,
     state: String = "delegated",
-    authority: String? = null,
+    details: String? = null,
     language: String? = null,
   ): TestHttpResponse {
     val request = authorizationRequest(pod, app, state)
     scope?.let { request.addQueryParam("scope", it) }
-    authority?.let { request.addQueryParam("authority", it) }
+    details?.let { request.addQueryParam("authorization_details", it) }
     language?.let { request.addHeader("Accept-Language", it) }
     prompt?.let { request.addQueryParam("prompt", it) }
     return request.addHeader("Cookie", cookie).setFollowRedirect(false).execute()
@@ -270,16 +283,25 @@ internal class DelegatedAccessFlow {
   }
 
   /** The `authorization_code` exchange. A `null` [verifier] leaves `code_verifier` out. */
-  fun exchangeCode(pod: PodDbo, app: App, code: String, verifier: String? = CODE_VERIFIER): TestHttpResponse = postForm(
+  fun exchangeCode(
+    pod: PodDbo,
+    app: App,
+    code: String,
+    verifier: String? = CODE_VERIFIER,
+    details: String? = null,
+  ): TestHttpResponse = postForm(
     "${podBase(pod)}/_system/auth/token",
     "grant_type=authorization_code&code=${enc(code)}&redirect_uri=${enc(app.redirectUri)}" +
-      "&client_id=${enc(app.clientId)}" + (verifier?.let { "&code_verifier=${enc(it)}" } ?: ""),
+      "&client_id=${enc(app.clientId)}" + (verifier?.let { "&code_verifier=${enc(it)}" } ?: "") +
+      (details?.let { "&authorization_details=${enc(it)}" } ?: ""),
   )
 
   /** The `refresh_token` grant. */
-  fun refresh(pod: PodDbo, app: App, refreshToken: String): TestHttpResponse = postForm(
+  fun refresh(pod: PodDbo, app: App, refreshToken: String, scope: String? = null, details: String? = null): TestHttpResponse = postForm(
     "${podBase(pod)}/_system/auth/token",
-    "grant_type=refresh_token&refresh_token=${enc(refreshToken)}&client_id=${enc(app.clientId)}",
+    "grant_type=refresh_token&refresh_token=${enc(refreshToken)}&client_id=${enc(app.clientId)}" +
+      (scope?.let { "&scope=${enc(it)}" } ?: "") +
+      (details?.let { "&authorization_details=${enc(it)}" } ?: ""),
   )
 
   private fun postForm(url: String, body: String): TestHttpResponse =
@@ -297,6 +319,15 @@ internal class DelegatedAccessFlow {
     /** The PKCE pair from RFC 7636 appendix B. */
     const val CODE_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
     const val CODE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+    /** The `authorization_details` asking for [grants]: one object for each anchor. */
+    fun detailsOf(grants: Iterable<String>): String = JsonMappers.default().writeValueAsString(
+      grants.groupBy({ it.substringBefore('#') }, { it.substringAfter('#') }).map { (anchor, actions) ->
+        linkedMapOf("type" to PodAuthorizationDetailsMessages.TYPE, "identifier" to anchor, "actions" to actions)
+      },
+    )
+
+    fun detailsOf(vararg grants: String): String = detailsOf(grants.asList())
 
     private val BUTTONS = mapOf(
       "cancel" to "cancelBtn", "disconnect" to "disconnectBtn", "signout" to "signOutBtn", "remove" to "removeBtn",

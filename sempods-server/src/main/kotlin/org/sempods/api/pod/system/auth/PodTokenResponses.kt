@@ -43,14 +43,18 @@ internal object PodTokenResponses {
    *   A client could do nothing with it either — it starts a fresh flow when the family ends,
    *   whatever it knew beforehand. The consent screen is where the person is told.
    * @param refreshToken `null` where none is handed back; the member is then absent.
+   * @param grants the `authorization_details` member as grants (`SPS-AUTH-083`), an empty array
+   *   where there are none; `null` leaves the member out.
    */
   fun tokens(
     accessToken: String,
     expiresInSeconds: Long,
     scope: String?,
     refreshToken: String? = null,
+    grants: Set<String>? = null,
   ): Response {
-    val bearer = BearerAccessToken(accessToken, expiresInSeconds, Scope.parse(scope))
+    val details = grants?.let(PodAuthorizationDetailsMessages::write)
+    val bearer = BearerAccessToken(accessToken, expiresInSeconds, Scope.parse(scope), details, null)
     val body = AccessTokenResponse(Tokens(bearer, refreshToken?.let(::RefreshToken))).toJSONObject()
     return finish(Response.ok(body.toJSONString()))
   }

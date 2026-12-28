@@ -85,7 +85,7 @@ class PodOAuthMetadataEndpointHttpTest : SempodsIntegrationTest() {
     // grants rather than scopes, and `offline_access` is on it because a client that reads only
     // this document has no other way to learn the extension exists. `openid` is not: no `id_token`.
     assertEquals(
-      listOf("public-read", "service-clients:manage", "contexts:manage", "offline_access"),
+      listOf("public-read", "service-clients:manage", "offline_access"),
       body["scopes_supported"],
       "scopes_supported must name the feature scopes and the refresh-token extension",
     )
@@ -185,9 +185,14 @@ class PodOAuthMetadataEndpointHttpTest : SempodsIntegrationTest() {
       "what a service client's lasting management authority carries",
     )
     assertEquals(
-      listOf("public-read", "service-clients:manage", "contexts:manage", "offline_access"),
+      listOf("public-read", "service-clients:manage", "offline_access"),
       body["scopes_supported"],
       "the AS metadata must name the same scope set as the protected-resource metadata",
+    )
+    assertEquals(
+      listOf(PodAuthorizationDetailsMessages.TYPE),
+      body["authorization_details_types_supported"],
+      "how an app asks for access to a context (SPS-AUTH-074)",
     )
   }
 

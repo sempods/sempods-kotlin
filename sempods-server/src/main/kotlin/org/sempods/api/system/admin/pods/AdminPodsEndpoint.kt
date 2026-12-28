@@ -803,7 +803,7 @@ data class ProvisionServiceClientResponse(
    * one names it without looking, so it may since have been deleted or made public by the owner.
    * Separate from [scopes], which states what the client holds now. It is the one context
    * host-level authority creates, because it cannot create contexts any other way
-   * (the lifecycle route authorizes on the owner's `contexts:manage` authority or a `manage**` grant
+   * (the lifecycle route authorizes on a service's `contexts:manage` authority or a `manage**` grant
    * reaching the context, and an admin bearer is neither — see `PodContextLifecycleRoutes.authorize`).
    *
    * Returned on **both** results, because the caller needs it either way. Sent rather than left to

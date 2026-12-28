@@ -1,6 +1,7 @@
 package org.sempods.pods
 
 import org.junit.jupiter.api.Test
+import org.sempods.api.pod.system.auth.PodAuthorizationDetailsMessages
 import org.sempods.api.pod.system.auth.buildAuthorizationServerMetadata
 import org.sempods.api.pod.system.auth.buildProtectedResourceMetadata
 import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
@@ -33,33 +34,27 @@ class ServedModulesTest {
   private val pod = PodDbo(name = "alice", owner = "https://id.example/alice")
 
   @Test
-  fun `with both modules every privileged scope is offered`() {
-    assertEquals(setOf(SERVICE_CLIENTS_MANAGE_SCOPE, CONTEXTS_MANAGE_SCOPE), both.requestablePrivilegedScopes)
+  fun `an app may ask for service management alone, and a managing service holds the other two`() {
+    assertEquals(setOf(SERVICE_CLIENTS_MANAGE_SCOPE), both.requestablePrivilegedScopes)
     assertEquals(setOf(CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE), both.serviceManagementScopes)
     assertEquals(setOf(SERVICE_CLIENTS_MANAGE_SCOPE, CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE), both.servedPrivilegedScopes)
-    assertTrue(CONTEXTS_MANAGE_SCOPE in both.scopesSupported && SERVICE_CLIENTS_MANAGE_SCOPE in both.scopesSupported)
+    assertTrue(SERVICE_CLIENTS_MANAGE_SCOPE in both.scopesSupported)
+    assertFalse(CONTEXTS_MANAGE_SCOPE in both.scopesSupported, "an app asks for manage** on the namespace instead")
   }
 
   @Test
-  fun `without context management contexts manage is neither requestable nor part of the management authority`() {
+  fun `without context management contexts manage is no part of the management authority`() {
     assertEquals(setOf(SERVICE_CLIENTS_MANAGE_SCOPE), managementOnly.requestablePrivilegedScopes)
     assertEquals(setOf(GRANTS_MANAGE_SCOPE), managementOnly.serviceManagementScopes)
-    assertFalse(CONTEXTS_MANAGE_SCOPE in managementOnly.scopesSupported)
-    assertTrue(SERVICE_CLIENTS_MANAGE_SCOPE in managementOnly.scopesSupported, "the other privileged scope stays")
+    assertTrue(SERVICE_CLIENTS_MANAGE_SCOPE in managementOnly.scopesSupported)
   }
 
   @Test
-  fun `without pod management no service manages the pod, and the owner's first context stays reachable`() {
-    assertEquals(setOf(CONTEXTS_MANAGE_SCOPE), contextsOnly.requestablePrivilegedScopes, "the owner's own short authority")
-    assertEquals(emptySet(), contextsOnly.serviceManagementScopes)
-    assertEquals(setOf(CONTEXTS_MANAGE_SCOPE), contextsOnly.servedPrivilegedScopes)
-    assertFalse(SERVICE_CLIENTS_MANAGE_SCOPE in contextsOnly.scopesSupported)
-  }
-
-  @Test
-  fun `without either module no privileged scope is served`() {
-    assertEquals(emptySet(), neither.servedPrivilegedScopes)
-    assertTrue(neither.scopesSupported.none { it in setOf(SERVICE_CLIENTS_MANAGE_SCOPE, CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE) })
+  fun `without pod management no privileged scope is served`() {
+    for (served in listOf(contextsOnly, neither)) {
+      assertEquals(emptySet(), served.servedPrivilegedScopes)
+      assertTrue(served.scopesSupported.none { it in setOf(SERVICE_CLIENTS_MANAGE_SCOPE, CONTEXTS_MANAGE_SCOPE, GRANTS_MANAGE_SCOPE) })
+    }
   }
 
   @Test
@@ -87,13 +82,12 @@ class ServedModulesTest {
         assertFalse(SERVICE_CLIENTS_MANAGE_SCOPE in (document["scopes_supported"] as List<*>), document.toString())
       }
     }
-    for (served in listOf(managementOnly, neither)) {
+    // Every pod reads `manage**`, so an app may ask for it whichever modules serve what it is for.
+    for (served in listOf(both, managementOnly, contextsOnly, neither)) {
+      assertEquals(listOf(PodAuthorizationDetailsMessages.TYPE), authorizationServer(served)["authorization_details_types_supported"])
       for (document in listOf(authorizationServer(served), protectedResource(served))) {
         assertFalse(CONTEXTS_MANAGE_SCOPE in (document["scopes_supported"] as List<*>), document.toString())
       }
-    }
-    for (document in listOf(authorizationServer(both), protectedResource(both))) {
-      assertTrue(CONTEXTS_MANAGE_SCOPE in (document["scopes_supported"] as List<*>), document.toString())
     }
   }
 }

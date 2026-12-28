@@ -473,6 +473,7 @@ class ServiceManagementAuthorityHttpTest : SempodsIntegrationTest() {
       .execute()
     assertEquals(200, response.statusCode, response.responseBody)
     val contexts = JsonMappers.default().readValue(response.responseBody, Map::class.java)["contexts"] as List<Map<String, Any?>>
+    assertTrue(contexts.all { it["source"] == "owner" }, "by the owner's authority, and no grant: $contexts")
     return contexts.associate { it["context_iri"] as String to (it["permissions"] as List<String>) }
   }
 

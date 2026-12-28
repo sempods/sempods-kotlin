@@ -12,7 +12,6 @@ import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
-import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.oauth.flows.PodAuthorizeRefusal
 import org.sempods.pods.oauth.flows.PodAuthorizeResult
@@ -208,10 +207,12 @@ internal object PodAuthorizeResponses {
           "management" to management,
           "held" to managementHeld,
           "renewable" to managementRenewable,
+          "named" to false,
           "contextCreationAvailable" to (!management && !manageAreas),
           "special" to (management || manageAreas),
           "clients" to false,
           "disconnectAvailable" to false,
+          "joiningEndsConnections" to false,
           "publicReadAvailable" to false,
         ),
     )
@@ -226,14 +227,14 @@ internal object PodAuthorizeResponses {
     val clients = SERVICE_CLIENTS_MANAGE_SCOPE in privilegedFeatures
     val title = when {
       clients -> "appClients"
-      binding.manageAreas || CONTEXTS_MANAGE_SCOPE in privilegedFeatures -> "appAreas"
+      named -> "appAsks"
       else -> "appData"
     }
     val callback = URI(checkNotNull(binding.redirectUri))
     templates.render(
       "consent",
       language.model(sessionTerms, durableTerms) +
-        common(podBaseUrl, clientName, clientId, webId, csrfToken, managesAll, readsAll, binding.manageAreas, contextLifecycle, manageGivesAccess) +
+        common(podBaseUrl, clientName, clientId, webId, csrfToken, managesAll, readsAll, manageAreas = false, contextLifecycle, manageGivesAccess) +
         mapOf(
           "consentAction" to "${config.apiBaseUrl}$podName/_system/auth/authorize/consent",
           "service" to false,
@@ -241,7 +242,13 @@ internal object PodAuthorizeResponses {
           "returnTo" to (callback.host?.let { it + if (callback.port >= 0) ":${callback.port}" else "" } ?: callback.scheme + ":"),
           "contexts" to contexts,
           "contextCreationAvailable" to binding.contextCreationOffered,
-          "manageOffered" to (binding.contextCreationOffered || contexts.any { it.manageOffered }),
+          "manageOffered" to
+              (binding.contextCreationOffered || contexts.any { it.manageOffered } || namespaceChoices.any { it.manages }),
+          "named" to named,
+          "namespaceChoices" to namespaceChoices,
+          "heldAccess" to heldAccess,
+          "publicReadHeld" to publicReadHeld,
+          "nothingOffered" to (contexts.isEmpty() && namespaceChoices.isEmpty() && !binding.publicReadOffered),
           "publicReadAvailable" to binding.publicReadOffered,
           "publicReadPreselected" to publicReadPreselected,
           "publicReadScope" to PUBLIC_READ_SCOPE,
@@ -249,7 +256,8 @@ internal object PodAuthorizeResponses {
           "durablePreselected" to durablePreselected,
           "durableSuggested" to durableSuggested,
           "disconnectAvailable" to disconnectAvailable,
-          "special" to (binding.manageAreas || !lifetimeAvailable),
+          "joiningEndsConnections" to joiningEndsConnections,
+          "special" to !lifetimeAvailable,
           "clients" to clients,
           "management" to false,
           "held" to false,
@@ -281,6 +289,7 @@ internal object PodAuthorizeResponses {
     "readsAll" to readsAll,
     "manageAreas" to manageAreas,
     "namespaceGrant" to GrantReach(podBaseUrl).manageAll,
+    "namespaceReadGrant" to GrantReach(podBaseUrl).readAll,
     "contextLifecycle" to lifecycle,
     "othersAccess" to access,
     "contextPrefix" to podBaseUrl + SempodsUriBuilder.CONTEXT_PATH_PREFIX,

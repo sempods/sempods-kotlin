@@ -5,7 +5,9 @@ import com.mongodb.client.MongoDatabase
 import org.sempods.SempodsCollections
 import org.sempods.auth.core.BrowserSignIn
 import org.sempods.auth.core.SecretCipher
+import org.sempods.commons.mongo.getStringSet
 import org.sempods.commons.mongo.putNotNull
+import org.sempods.commons.mongo.putStrings
 import java.time.Duration
 
 /**
@@ -35,6 +37,7 @@ class PodLoginStateStore @Inject internal constructor(db: MongoDatabase, cipher:
       putNotNull("codeChallengeMethod", it.codeChallengeMethod)
       if (it.serviceConsent) put("serviceConsent", true)
       putNotNull("serviceAuthority", it.serviceAuthority)
+      putStrings("requestedGrants", it.requestedGrants)
     },
     read = {
       val serviceConsent = getBoolean("serviceConsent") ?: false
@@ -48,6 +51,7 @@ class PodLoginStateStore @Inject internal constructor(db: MongoDatabase, cipher:
         codeChallengeMethod = getString("codeChallengeMethod"),
         serviceConsent = serviceConsent,
         serviceAuthority = getString("serviceAuthority"),
+        requestedGrants = getStringSet("requestedGrants").takeIf { it.isNotEmpty() },
       )
     },
   )

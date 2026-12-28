@@ -1,7 +1,5 @@
 package org.sempods.pods.oauth.flows
 
-import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
-import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import com.google.inject.Inject
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.sempods.auth.core.AuthorizationCodeStore
@@ -161,18 +159,4 @@ internal enum class PodCodeIssuance(val tag: String) {
    * authority and no grant, which is what an audit trail wants to be able to count.
    */
   MANAGEMENT("oauth/management"),
-
-  /** A contexts-management dialog was submitted: the owner's authority over the whole registry. */
-  CONTEXTS_MANAGEMENT("oauth/contexts-management"),
-  ;
-
-  companion object {
-
-    /** The way a privileged dialog's code was issued, by the one scope it grants. */
-    fun privileged(scope: String): PodCodeIssuance = when (scope) {
-      SERVICE_CLIENTS_MANAGE_SCOPE -> MANAGEMENT
-      CONTEXTS_MANAGE_SCOPE -> CONTEXTS_MANAGEMENT
-      else -> error("no issuance for privileged scope '$scope'")
-    }
-  }
 }

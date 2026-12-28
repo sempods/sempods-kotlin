@@ -1,5 +1,6 @@
 package org.sempods.pods.oauth
 
+import org.sempods.pods.oauth.spi.CONSENT_GENERATION_CLAIM
 import org.sempods.pods.oauth.spi.SERVICE_CLIENT_TYPE
 import org.sempods.pods.oauth.spi.SERVICE_REGISTRATION_CLAIM
 import com.nimbusds.jose.JWSAlgorithm
@@ -90,6 +91,9 @@ class PodTokenIssuer(
    * privileged token, and the `jti` is what names it. Reading the claim back off the
    * serialized token would put a JWT library in the layer that decides — see
    * `PodOAuthFlowsBoundaryTest`.
+   *
+   * @param consentGeneration the consent generation the token's connection began under
+   *   ([CONSENT_GENERATION_CLAIM]).
    */
   internal fun issueWithId(
     pod: String,
@@ -97,6 +101,7 @@ class PodTokenIssuer(
     clientId: String,
     scopes: Set<String>,
     ttlSeconds: Long,
+    consentGeneration: Long? = null,
   ): IssuedToken = issueToken(
     pod = pod,
     subject = webId,
@@ -104,6 +109,7 @@ class PodTokenIssuer(
     scopes = scopes,
     ttlSeconds = ttlSeconds,
     clientType = null,
+    consentGeneration = consentGeneration,
   )
 
   /** A signed access token and the `jti` it carries. */
@@ -297,6 +303,7 @@ class PodTokenIssuer(
     ttlSeconds: Long,
     clientType: String?,
     registrationId: String? = null,
+    consentGeneration: Long? = null,
   ): IssuedToken {
     val now = Instant.now()
     val jti = UUID.randomUUID().toString()
@@ -317,6 +324,9 @@ class PodTokenIssuer(
     }
     if (registrationId != null) {
       claimsBuilder.claim(SERVICE_REGISTRATION_CLAIM, registrationId)
+    }
+    if (consentGeneration != null) {
+      claimsBuilder.claim(CONSENT_GENERATION_CLAIM, consentGeneration)
     }
     val jwt = SignedJWT(header, claimsBuilder.build())
     jwt.sign(RSASSASigner(signingKey))

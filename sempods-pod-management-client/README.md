@@ -11,11 +11,9 @@ nothing a pod is required to offer: the specification leaves an owner's grant ma
 implementations ([sempods-spec#137](https://github.com/sempods/sempods-spec/issues/137)). A program
 that talks to any pod depends on `sempods-client` alone.
 
-For [management of all areas](../sempods-server/docs/auth/oauth.md#managing-all-areas), add
-`authority=manage-areas` to the console's authorization request. Add `scope=offline_access` to
-suggest a longer connection. The owner can approve `{pod}/_system/contexts#manage**` without
-sharing any content. For a single subtree, the owner selects "Manage this area" under Advanced in
-the ordinary data dialog.
+The console [asks for management by name](../sempods-server/docs/auth/oauth.md#asking-for-named-areas),
+of all areas or of one, without asking for any content. Add `scope=offline_access` to suggest a
+longer connection. The owner may approve less, so read the grants in the token response.
 
 Construct `SempodsPodGrants` with the console's access token. The console can list, withdraw
 and set [grants within its reach](../sempods-server/docs/auth/service-clients.md#managing-grants).

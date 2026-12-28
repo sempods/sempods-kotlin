@@ -185,7 +185,7 @@ class PodContextReplaceHttpTest : SempodsIntegrationTest() {
     val notes = notesContext()
     val root = contextUri(notes.pod.name, "apps/example")
     podContextsDao.create(podId = checkNotNull(notes.pod.id), contextUri = root, label = null, description = null, createdBy = "test")
-    val owner = mintContextsManagerToken(notes.pod.name, notes.ownerWebId)
+    val owner = mintNamespaceManagerToken(notes.pod.name, notes.ownerWebId)
 
     val replaced = notes.put("""{"label":"Example"}""", path = "apps/example", token = owner)
     assertEquals(200, replaced.statusCode, replaced.responseBody)

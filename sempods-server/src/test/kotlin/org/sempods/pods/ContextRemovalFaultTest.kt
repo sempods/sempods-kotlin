@@ -160,7 +160,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   @ValueSource(strings = ["REVOKE_GRANTS", "UNASSIGN_MEDIA", "DROP_STATEMENTS", "REVOKE_LATE_GRANTS", "DELETE_ROW"])
   fun `over HTTP a DELETE stopped before a step answers 500 and leaves the mark, and the next DELETE completes it`(step: String) {
     val s = Seeded()
-    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    val manager = mintNamespaceManagerToken(s.pod.name, s.pod.owner)
     fun delete() = http.prepareDelete(s.context.toString()).addHeader("Authorization", "Bearer $manager").execute()
 
     withSetup {
@@ -273,7 +273,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   fun `over HTTP a creation under a marked context answers 409, and a DELETE finishes the removal`() {
     val owner = sempodsTestFactory.newOwner()
     val seeded = Seeded(sempodsTestFactory.newPod(ownerUser = owner, createPublicContext = false))
-    val bearer = mintContextsManagerToken(seeded.pod.name, webIdUriDeriver.deriveFromEmail(owner.email))
+    val bearer = mintNamespaceManagerToken(seeded.pod.name, webIdUriDeriver.deriveFromEmail(owner.email))
     val path = seeded.context.toString().substringAfter("/_system/contexts/")
     val url = "${SempodsModule.config.apiBaseUrl}${seeded.pod.name}/_system/contexts/$path"
     stopBefore(Step.UNASSIGN_MEDIA, seeded)
@@ -335,7 +335,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
    * it and read it back.
    */
   private fun retryAndRecreate(s: Seeded, deleted: Int = 204) {
-    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    val manager = mintNamespaceManagerToken(s.pod.name, s.pod.owner)
     val contextUrl = s.context.toString()
     val delete = http.prepareDelete(contextUrl).addHeader("Authorization", "Bearer $manager").execute()
     assertEquals(deleted, delete.statusCode, delete.responseBody)
@@ -358,7 +358,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   }
 
   private fun checkRecreated(s: Seeded) {
-    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    val manager = mintNamespaceManagerToken(s.pod.name, s.pod.owner)
     val get = http.prepareGet(s.context.toString()).addHeader("Authorization", "Bearer $manager")
       .addHeader("Accept", "application/ld+json").execute()
     val data = podFacade.getResource(s.ref, s.resource, listOf(s.context))
@@ -486,7 +486,7 @@ class ContextRemovalFaultTest : SempodsIntegrationTest() {
   fun `a DELETE queued behind another removal leaves the context created after the first one answered`() = withSetup {
     val s = Seeded()
     val other = Seeded(s.pod)
-    val manager = mintContextsManagerToken(s.pod.name, s.pod.owner)
+    val manager = mintNamespaceManagerToken(s.pod.name, s.pod.owner)
     val url = s.context.toString()
     fun delete() = http.prepareDelete(url).addHeader("Authorization", "Bearer $manager").execute().statusCode
     fun get() = http.prepareGet(url).addHeader("Authorization", "Bearer $manager")
