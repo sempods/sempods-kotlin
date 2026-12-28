@@ -229,13 +229,11 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
   }
 
   /**
-   * Replaces the grants for `(podId, appId, webId)` with [grants], leaving those in [preserve] untouched.
-   * The data dialog revokes individual grants omitted from the selection while preserving
-   * the separately approved namespace grant.
+   * Replaces the grants for `(podId, appId, webId)` with [grants].
    *
    * **Not atomic:** it deletes, then inserts. Of two calls one after the other the later stands, but
    * two interleaved can leave the union of both sets, and a read in between sees part of either.
-   * #338 owns that.
+   * The consent flow keeps its calls apart (`PodConsentLeases`).
    */
   internal fun replaceGrants(
     podId: ObjectId,
@@ -244,12 +242,8 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
     grants: Collection<String>,
     subjectUris: Collection<String>? = null,
     grantedBy: String?,
-    preserve: Collection<String> = emptySet(),
   ) {
-    val subject = appFilter(podId, appId, listOf(webId))
-    grantRows.deleteMany(
-      if (preserve.isEmpty()) subject else Filters.and(subject, Filters.nin(PodGrantDboFields.scope, preserve)),
-    )
+    grantRows.deleteMany(appFilter(podId, appId, listOf(webId)))
     addGrants(podId, appId, webId, grants, subjectUris, grantedBy)
   }
 

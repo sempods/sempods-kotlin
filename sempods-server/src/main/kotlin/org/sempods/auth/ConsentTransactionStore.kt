@@ -85,9 +85,17 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
     // stops being actionable. Matches the window the parked `/authorize` request already has.
     ttl = Duration.ofMinutes(15),
     write = {
-      // A node with the old form contract would interpret durable=0 as true and replace
-      // the namespace grant along with the data rows. Make it reject a new screen as expired.
-      put(if (it.binding == null) "pod" else "consentPod", it.pod)
+      // A node with the old form contract would interpret durable=0 as true, and one from before
+      // named consents would replace the app's grants with a named screen's additions. Each finds no
+      // pod under the name it reads and rejects the screen as expired.
+      put(
+        when {
+          it.binding == null -> "pod"
+          it.binding.requestedGrants != null -> "namedConsentPod"
+          else -> "consentPod"
+        },
+        it.pod,
+      )
       put("webId", it.webId)
       putNotNull("consentGeneration", it.consentGeneration)
       putStrings("offeredFeatureScopes", it.offeredFeatureScopes)
@@ -101,6 +109,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
         putNotNull("codeChallenge", binding.codeChallenge)
         putNotNull("codeChallengeMethod", binding.codeChallengeMethod)
         if (binding.manageAreas) put("manageAreas", true)
+        putStrings("requestedGrants", binding.requestedGrants)
         putStrings("offeredGrants", binding.offeredGrants)
         put("publicReadOffered", binding.publicReadOffered)
         put("contextCreationOffered", binding.contextCreationOffered)
@@ -115,7 +124,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
     },
     read = {
       Transaction(
-        pod = getString("consentPod") ?: getString("pod") ?: return@OneTimeStore null,
+        pod = getString("namedConsentPod") ?: getString("consentPod") ?: getString("pod") ?: return@OneTimeStore null,
         webId = getString("webId") ?: return@OneTimeStore null,
         consentGeneration = get("consentGeneration", Number::class.java)?.toLong(),
         // Absent on a screen rendered before this field existed, and on every ordinary one since:
@@ -156,6 +165,7 @@ class ConsentTransactionStore @Inject internal constructor(db: MongoDatabase) {
             contextCreationOffered = getBoolean("contextCreationOffered") ?: false,
             service = service,
             manageAreas = getBoolean("manageAreas") ?: false,
+            requestedGrants = getStringSet("requestedGrants").takeIf { it.isNotEmpty() },
           )
         },
       )

@@ -41,8 +41,8 @@ import org.eclipse.rdf4j.model.util.Values
  * ([ServedModules]); a context a `manage**` grant reaches is reported as manageable all the same
  * (`SPS-CTX-034`), as far as that grant still stands ([PodManageReach]).
  *
- * The catalogue shows a bearer carrying the owner's approved [CONTEXTS_MANAGE_SCOPE] every registered
- * context as `manage` alone ([holdsRegistryAuthority]).
+ * The catalogue shows a service the owner gave [CONTEXTS_MANAGE_SCOPE] every registered context as
+ * `manage` alone ([holdsRegistryAuthority]).
  *
  * **The registry answers RDF.** `GET` at the catalogue and at a context IRI produce canonical
  * JSON-LD by default and N-Quads on request (`SPS-CTX-031`), and every answer carries a strong
@@ -163,9 +163,8 @@ class PodContextsEndpoint @Inject internal constructor(
    *
    * Never without the lifecycle module: the authority is the owner's over the registry's lifecycle,
    * and a pod that serves none has nothing to report it for. With it, checked as `PUT` checks it, so
-   * the scope alone reports nothing. An authority withdrawn by a
-   * disconnect is `401 invalid_token` here too. One whose person no longer owns the pod is `false`,
-   * which is all that bearer holds.
+   * the scope alone reports nothing. An authority that is gone is `401 invalid_token` here too. One
+   * whose person no longer owns the pod is `false`, which is all that bearer holds.
    */
   private fun holdsRegistryAuthority(pod: String, credentials: SempodsCredentials): Boolean {
     if (!served.contextLifecycle || CONTEXTS_MANAGE_SCOPE !in credentials.oauthScopes) return false

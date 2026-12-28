@@ -78,7 +78,8 @@
     .group { margin-bottom: 13px }
     .group h2 { margin-bottom: 9px }
     .box { border: 1px solid var(--line); border-radius: 13px }
-    .box > button + button { border-top: 1px solid var(--line) }
+    .box > button + button, .box > li + li { border-top: 1px solid var(--line) }
+    ul.box { list-style: none }
     .row { width: 100%; justify-content: space-between; padding: 11px 0; min-height: 50px; flex-wrap: wrap }
     .box .row { padding: 13px 15px }
     .row:hover { background: var(--soft); border-radius: 11px }
@@ -104,10 +105,12 @@
       background: var(--wash); padding: 14px 16px; margin-bottom: 19px }
     .term svg { margin-top: 1px; color: var(--cta) }
     .term p { font-size: .92em; line-height: 1.45; margin-top: 3px }
+    .term * + h2 { margin-top: 10px }
     .abilities { list-style: none; padding: 6px 0 8px }
     .abilities li { align-items: flex-start; gap: 12px; padding: 7px 0; font-size: .96em }
     .abilities svg { margin-top: .12em; color: var(--sub) }
     .agreement, .connection { border-top: 1px solid var(--line); margin-top: 2px }
+    #everywhere { padding-top: 12px }
     .agreement { padding: 10px 0 9px }
     .agreement .choice { font-weight: 550; line-height: 1.4 }
     #matches, #noMatches, #account { margin-top: 14px }
@@ -144,6 +147,7 @@
 <button th:fragment="cancel" type="submit" id="cancelBtn" name="action" value="cancel" formnovalidate
         th:insert="~{consent-ui :: t(${management and held ? 'keepService' : 'cancel'})}"></button>
 <div class="connection pad" th:fragment="connection" id="connection">
+  <p class="sub" id="everywhere"><span th:replace="~{consent-ui :: t('everywhere')}"></span></p>
   <details open>
     <summary class="row"><span class="inline"><svg aria-hidden="true"><use href="#clock"/></svg> <span th:replace="~{consent-ui :: t('connection')}"></span></span>
       <span class="value"><span id="duration"></span><svg aria-hidden="true"><use href="#down"/></svg></span>

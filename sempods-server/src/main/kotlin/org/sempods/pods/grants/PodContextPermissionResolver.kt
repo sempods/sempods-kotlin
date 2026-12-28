@@ -183,8 +183,8 @@ class PodContextPermissionResolver @Inject constructor(
    *   context's [ContextPermissionSource].
    * - [visibleContexts]: the caller's readable contexts (`credentials.restrictedContexts`); a
    *   visible context with no grant reaching it is a public read-only context.
-   * - [registryContexts]: the registered contexts the caller may create and delete by the owner's
-   *   `contexts:manage` authority ([ContextPermissionSource.OWNER]). That bearer is privileged and
+   * - [registryContexts]: the registered contexts a service may create and delete by the owner's
+   *   `contexts:manage` authority ([ContextPermissionSource.OWNER]). Its token is privileged and
    *   resolves no grants, so the two do not meet.
    * - [manages]: whether the caller's `manage**` still reaches a context ([ManageReach.covers]). A
    *   `manage**` among [effectiveScopes] that no longer stands is not reported: the catalogue shows

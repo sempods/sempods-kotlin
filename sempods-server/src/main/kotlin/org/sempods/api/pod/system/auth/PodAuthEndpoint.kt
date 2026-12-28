@@ -139,12 +139,13 @@ class PodAuthEndpoint @Inject constructor(
     // carried — that was the arrangement the OIDC cutover removed. A session saves the round trip
     // to the id-server and is what makes `prompt=none` answerable at all.
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
+    val hosted = bearerRoutes.hosted(podDbo)
     val session = readSession(podDbo, sessionCookie)
     val answer = render(
       podDbo.name,
       podAuthorizeFlow.authorize(
-        pod = bearerRoutes.hosted(podDbo),
-        request = PodAuthorizeMessages.read(uriInfo.queryParameters),
+        pod = hosted,
+        request = PodAuthorizeMessages.read(uriInfo.queryParameters, hosted.baseUrl),
         session = session,
       ),
       ConsentLanguage.choose(language),
@@ -196,6 +197,7 @@ class PodAuthEndpoint @Inject constructor(
     @FormParam("state") state: String?,
     @FormParam("code_challenge") codeChallenge: String?,
     @FormParam("code_challenge_method") codeChallengeMethod: String?,
+    @FormParam("authorization_details") authorizationDetails: String?,
     @FormParam("csrf") csrf: String?,
     @FormParam("language") language: String?,
     @HeaderParam(HttpHeaders.ACCEPT_LANGUAGE) browserLanguage: String?,
@@ -207,17 +209,19 @@ class PodAuthEndpoint @Inject constructor(
     @FormParam("action") action: String?,
   ): Response {
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
+    val hosted = bearerRoutes.hosted(podDbo)
     val session = readSession(podDbo, sessionCookie)
     return render(
       podDbo.name,
       podConsentFlow.submit(
-        pod = bearerRoutes.hosted(podDbo),
+        pod = hosted,
         form = PodConsentForm(
           clientId = clientId,
           redirectUri = redirectUri,
           state = state,
           codeChallenge = codeChallenge,
           codeChallengeMethod = codeChallengeMethod,
+          details = PodAuthorizationDetailsMessages.read(authorizationDetails, hosted.baseUrl),
           csrf = csrf,
           scopes = scopes,
           newContexts = newContexts,
@@ -317,39 +321,42 @@ class PodAuthEndpoint @Inject constructor(
     }
 
     val podDbo = bearerRoutes.fetchPodOrThrow(pod)
+    val hosted = bearerRoutes.hosted(podDbo)
 
-    return when (val read = PodTokenMessages.read(form, authorizationHeader)) {
+    return when (val read = PodTokenMessages.read(form, authorizationHeader, hosted.baseUrl)) {
       is PodTokenRead.Refused -> read.result
 
       is PodTokenRead.AuthorizationCode -> podTokenExchange.redeemCode(
-        pod = podDbo.podId(),
-        podName = podDbo.name,
+        pod = hosted,
         code = read.code,
         redirectUri = read.redirectUri,
         clientId = read.clientId,
         codeVerifier = read.codeVerifier,
+        requestedGrants = read.grants,
       )
 
       is PodTokenRead.Refresh -> podTokenExchange.refresh(
-        pod = podDbo.podId(),
-        podName = podDbo.name,
+        pod = hosted,
         refreshToken = read.refreshToken,
         clientId = read.clientId,
         requestedScope = read.scope,
+        requestedGrants = read.grants,
       )
 
       is PodTokenRead.ClientCredentials -> podTokenExchange.exchangeServiceClient(
-        pod = bearerRoutes.hosted(podDbo),
+        pod = hosted,
         clientId = read.clientId,
         secret = read.secret,
         requestedScope = read.scope,
+        requestedGrants = read.grants,
       )
 
       is PodTokenRead.ClientAssertion -> podTokenExchange.exchangeServiceClientAssertion(
-        pod = bearerRoutes.hosted(podDbo),
+        pod = hosted,
         clientId = read.clientId,
         assertion = read.assertion,
         requestedScope = read.scope,
+        requestedGrants = read.grants,
       )
     }.asResponse(podDbo.name)
   }
@@ -366,6 +373,7 @@ class PodAuthEndpoint @Inject constructor(
       expiresInSeconds = expiresInSeconds,
       scope = OAuthSyntax.formatScope(scopes).takeIf { statesEmptyScope || scopes.isNotEmpty() },
       refreshToken = refreshToken,
+      grants = grants,
     )
 
     is PodTokenResult.Refused -> PodTokenResponses.error(code, description)

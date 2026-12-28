@@ -172,6 +172,8 @@ internal fun buildAuthorizationServerMetadata(
     "grant_types_supported" to listOf("authorization_code", "refresh_token", "client_credentials"),
     "scopes_supported" to served.scopesSupported,
     "code_challenge_methods_supported" to listOf("S256"),
+    // RFC 9396 §10, SPS-AUTH-074.
+    "authorization_details_types_supported" to listOf(PodAuthorizationDetailsMessages.TYPE),
     "token_endpoint_auth_methods_supported" to listOf("none", "client_secret_basic", "private_key_jwt"),
     // RFC 8414 §2: the algorithms a `private_key_jwt` assertion may be signed with.
     "token_endpoint_auth_signing_alg_values_supported" to DidWebClientAuthentication.ALGORITHMS.map { it.name },

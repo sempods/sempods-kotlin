@@ -1,0 +1,89 @@
+<!-- What an app asked for by name. It adds to what the app holds and takes nothing away. -->
+<th:block th:fragment="additions" xmlns:th="http://www.thymeleaf.org">
+  <div class="body">
+    <section class="group" id="held" th:unless="${heldAccess.isEmpty() and !publicReadHeld}">
+      <h2 th:insert="~{consent-ui :: t('already')}"></h2>
+      <ul class="box" role="list">
+        <li class="row" th:each="held : ${heldAccess}">
+          <span class="name"><svg aria-hidden="true"><use href="#folder"/></svg>
+            <bdi th:if="${held.name != null}" th:text="${held.name}"></bdi>
+            <span th:if="${held.name == null}" th:insert="~{consent-ui :: t('allAreas')}"></span>
+          </span>
+          <span class="value">
+            <!-- The condition outside: Thymeleaf resolves an insert before the condition beside it. -->
+            <th:block th:if="${held.choice != null}"><span th:insert="~{consent-ui :: t(${held.name == null ? 'READ' : held.choice.name()})}"></span></th:block>
+            <span class="point" th:if="${held.manages}" th:insert="~{consent-ui :: t('manage')}"></span>
+          </span>
+        </li>
+        <li class="row" th:if="${publicReadHeld}">
+          <span class="name"><svg aria-hidden="true"><use href="#globe"/></svg> <span th:insert="~{consent-ui :: t('publicAreas')}"></span></span>
+          <span class="value"><span th:insert="~{consent-ui :: t('READ')}"></span></span>
+        </li>
+      </ul>
+      <p class="sub note" th:insert="~{consent-ui :: t('heldNote')}"></p>
+    </section>
+
+    <section class="group" id="requested">
+      <h2 th:insert="~{consent-ui :: t('asked')}"></h2>
+      <div class="area panel" th:each="ctx : ${contexts}" th:attr="data-uri=${ctx.uri}">
+        <bdi class="areaName" th:text="${ctx.relativePath}"></bdi>
+        <p class="sub" th:if="${ctx.reachedVia != null}">
+          <span th:insert="~{consent-ui :: t('via')}"></span> <bdi th:text="${ctx.reachedVia}"></bdi>
+        </p>
+        <label class="grid" th:unless="${ctx.options.isEmpty()}">
+          <span th:insert="~{consent-ui :: t('contents')}"></span>
+          <select name="scope">
+            <option value="" data-choice="none" th:if="${ctx.noAccess}" selected th:attr="data-alt=${other.none}" th:text="${msg.none}"></option>
+            <option th:each="opt : ${ctx.options}" th:value="${opt.value}" th:selected="${opt.selected}"
+                    th:attr="data-choice=${opt.choice.name()},data-alt=${other[opt.choice.name()]}" th:text="${msg[opt.choice.name()]}"></option>
+          </select>
+          <span class="note" th:if="${ctx.writesUnread}" th:insert="~{consent-ui :: t('blindNote')}"></span>
+          <span class="note" th:if="${ctx.writes and !ctx.writesUnread}" th:insert="~{consent-ui :: t('editNote')}"></span>
+        </label>
+        <label class="choice" th:if="${ctx.manageOffered}">
+          <input type="checkbox" name="scope" th:value="${ctx.manageGrant}" th:checked="${ctx.manageGranted}"/>
+          <span th:insert="~{consent-ui :: t('manageArea')}"></span>
+        </label>
+      </div>
+      <!-- Each on its own: approving the areas above never approves the whole pod. -->
+      <div class="area panel" th:each="all : ${namespaceChoices}" th:attr="data-namespace=${all.manages ? 'manage' : 'read'}">
+        <label class="choice">
+          <input type="checkbox" name="scope" th:value="${all.grant}" th:checked="${all.granted}"/>
+          <span><span th:insert="~{consent-ui :: t(${all.manages ? 'manageAll' : 'readAll'})}"></span>
+            <span class="note" th:insert="~{consent-ui :: t('allNote')}"></span></span>
+        </label>
+      </div>
+      <div class="area panel" th:if="${publicReadAvailable}" data-public="">
+        <label class="choice">
+          <input type="checkbox" id="publicReadToggle" name="scope" th:value="${publicReadScope}" th:checked="${publicReadPreselected}"/>
+          <span th:insert="~{consent-ui :: t('publicAreas')}"></span>
+        </label>
+        <p class="sub" th:insert="~{consent-ui :: t(${beforePublication ? 'beforePublication' : 'publicNote'})}"></p>
+      </div>
+      <p class="sub" id="onlyYours" th:insert="~{consent-ui :: t(${nothingOffered ? 'nothingYours' : 'onlyYours'})}"></p>
+    </section>
+
+    <div id="manageNotice" class="warning" th:if="${manageOffered}">
+      <h2 class="inline"><svg aria-hidden="true"><use href="#warn"/></svg> <span th:insert="~{consent-ui :: t('manage')}"></span></h2>
+      <p><span th:insert="~{consent-ui :: t('reach')}"></span> <span th:if="${contextLifecycle}" th:insert="~{consent-ui :: t('areaLifecycle')}"></span></p>
+      <p th:if="${othersAccess}" th:insert="~{consent-ui :: t('areaApp')}"></p>
+      <p th:insert="~{consent-ui :: t('noRead')}"></p>
+      <p class="endsEarlier" th:insert="~{consent-ui :: t('endsEarlier')}"></p>
+    </div>
+    <th:block th:unless="${nothingOffered}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
+  </div>
+  <footer>
+    <button th:replace="~{consent-ui :: cancel}"></button>
+    <button type="submit" id="authorizeBtn" class="primary" th:insert="~{consent-ui :: t(${nothingOffered ? 'toApp' : 'share'})}"></button>
+  </footer>
+</th:block>
+<script th:fragment="script" th:inline="none" xmlns:th="http://www.thymeleaf.org">
+  (() => {
+    const form = document.querySelector("form");
+    const choices = [...form.querySelectorAll('[name="scope"]')];
+    const chosen = field => field.type === "checkbox" ? field.checked : Boolean(field.value);
+    const update = () => { document.getElementById("authorizeBtn").disabled = choices.length > 0 && !choices.some(chosen); };
+    form.addEventListener("change", update);
+    update();
+  })();
+</script>

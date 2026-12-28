@@ -1311,7 +1311,7 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       "after ${ConsentLanguage.EN.duration(durable.idle)} of inactivity",
       "Up to ${ConsentLanguage.EN.duration(session.absolute)}",
       "after ${ConsentLanguage.EN.duration(session.idle)} of inactivity",
-      "This choice applies to this sign-in only",
+      "This duration applies to this sign-in only",
     )) {
       assertTrue(expected in page, "the dialog has to say '$expected' — it is what the server enforces")
     }
@@ -3342,8 +3342,8 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .setFollowRedirect(false)
       .execute()
 
-    assertEquals(303, response.statusCode)
-    assertTrue("error=invalid_request" in response.getHeader("Location").orEmpty(), response.getHeader("Location"))
+    assertEquals(400, response.statusCode, response.responseBody)
+    assertNull(response.getHeader("Location"), "a refused form is not sent on to the client")
     val contexts = podContextsDao.fetchByPod(checkNotNull(pod.id))
     assertTrue(contexts.none { it.contextUri.endsWith("ok/one") }, "the valid one is not created either")
     assertTrue(
@@ -3482,8 +3482,8 @@ class PodAuthEndpointHttpTest : SempodsIntegrationTest() {
       .execute()
 
     // Refused whole: a bad name does not leave the valid one half-done beside it.
-    assertEquals(303, response.statusCode)
-    assertTrue("error=invalid_request" in response.getHeader("Location").orEmpty(), response.getHeader("Location"))
+    assertEquals(400, response.statusCode, response.responseBody)
+    assertNull(response.getHeader("Location"), "a refused form is not sent on to the client")
     val contexts = podContextsDao.fetchByPod(checkNotNull(pod.id)).map { it.contextUri }
     assertTrue(contexts.none { it == contextUri(pod.name, "fine/one") }, "nothing is created: $contexts")
     assertTrue(contexts.none { it.contains("#") }, "no context IRI may carry a fragment: $contexts")

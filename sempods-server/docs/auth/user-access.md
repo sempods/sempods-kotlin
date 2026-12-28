@@ -13,8 +13,9 @@ token identifying both the app and Alice. It can access only the contexts she ap
 1. The app identifies itself with a registered `dyn:*` client or an origin-bound `did:web:*` ID.
 2. It opens the pod's authorization URL with S256 PKCE and a fresh `state`.
 3. The pod signs Alice in through its [identity provider](../../../sempods-auth/README.md) if needed.
-4. Alice selects context permissions in the pod's consent screen. Confirming replaces the
-   app's existing explicit selection; cancelling leaves it unchanged.
+4. Alice selects context permissions in the pod's consent screen. Confirming replaces what the
+   app holds, or adds to it where the app [named areas](oauth.md#asking-for-named-areas);
+   cancelling leaves it unchanged.
 5. The browser returns an authorization code to the app's redirect URI.
 6. The app validates the callback and redeems the code with its PKCE verifier.
 7. It sends the access token as a bearer on requests to that pod.
@@ -43,7 +44,9 @@ val consentUrl = authorization.authorizationUrl(clientId, redirectUri, "", state
 
 Register once and retain `clientId` for later logins. Open `consentUrl` in the user's browser.
 The empty scope asks for ordinary context consent: **the person selects contexts in the UI**.
-Do not put context IRIs in this `/authorize` request's `scope`.
+Do not put context IRIs in this `/authorize` request's `scope`. To
+[ask for areas by name](oauth.md#asking-for-named-areas), add the parameter to the URL with
+`consentUrl.newBuilder().addQueryParameter("authorization_details", details).build()`.
 
 After the callback, pass its raw, still URL-encoded query as `callbackQuery`, using the saved
 values from the same attempt:
@@ -67,7 +70,8 @@ as an ordinary outcome; the example's `check` simply stops before token exchange
 lifetime choices, refresh rotation and sign-out.
 
 The current JVM `SempodsTokenResponse` exposes the access token, type, expiry and scope only.
-It does **not** expose `refresh_token`, and `SempodsPodTokens` has no refresh-grant method.
+It does **not** expose `refresh_token` or the granted `authorization_details`, and `SempodsPodTokens`
+has no refresh-grant method.
 For durable login, the application must read and store the full token response (for example via
 `authorizationCodeJson`) and implement refresh through the client's HTTP extension points.
 `SempodsRequestAuth.refreshable` invokes a supplied credential provider; it does not implement

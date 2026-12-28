@@ -11,7 +11,10 @@ import org.sempods.SempodsIntegrationTest
 import org.sempods.SempodsModule
 import org.sempods.SempodsUriBuilder
 import org.sempods.api.assertPodBearerChallenge
+import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
+import org.sempods.pods.mongo.persist.toHostedPod
 import org.sempods.pods.oauth.PodConsentDecisionStore
+import org.sempods.pods.oauth.PodManagementAuthorityStore
 import org.sempods.pods.oauth.PodTokenIssuer
 import org.sempods.client.SempodsContextCreate
 import org.sempods.client.SempodsGraphFormat
@@ -58,6 +61,9 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
 
   @Inject
   private lateinit var consentDecisionStore: PodConsentDecisionStore
+
+  @Inject
+  private lateinit var managementAuthorities: PodManagementAuthorityStore
 
   private val jsonUtil = JsonUtil(JsonMappers.default())
 
@@ -144,7 +150,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   fun `get returns the context at its own IRI, and only the registry's view of it`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     http.preparePut(contextManageUrl(pod.name, "apps/example/tasks"))
       .addHeader("Content-Type", "application/json")
       .addHeader("Authorization", "Bearer $ownerToken")
@@ -194,7 +200,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   fun `put allows free names but reserves type names and the operation segment`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
 
     fun put(path: String) = http.preparePut(contextManageUrl(pod.name, path))
       .addHeader("Content-Type", "application/json")
@@ -228,7 +234,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     val response = http.preparePut(contextManageUrl(pod.name, "apps/example/tasks"))
       .addHeader("Content-Type", "application/json")
@@ -246,7 +252,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   fun `a context is created once, read back under its tag, and replaced under it`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     val tasks = contextUri(pod.name, "apps/example/tasks")
     val label = "Tâches \"öffentlich\" \\ ✓"
     val contexts = podAs(pod.name, bearer = ownerToken).contexts()
@@ -307,7 +313,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     // nothing else.
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser, createPublicContext = false)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     // `null` is the request that carries no body at all — `TestHttpRequest` then sends
     // `Content-Length: 0`, which is the case `SPS-CTX-027` names explicitly.
@@ -347,7 +353,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
     val tasks = contextUri(pod.name, "apps/example/tasks")
     val contexts = podAs(pod.name, bearer = ownerToken).contexts()
     assertEquals(201, contexts.create(tasks).status)
@@ -362,7 +368,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val podId = checkNotNull(pod.id)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     createContextViaDao(podId = podId, podName = pod.name, contextPath = "apps/notes")
     val registered = podServiceClientStore.register(
       pod = pod.hosted,
@@ -397,7 +403,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val podId = checkNotNull(pod.id)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     createContextViaDao(podId = podId, podName = pod.name, contextPath = "apps/notes")
     createContextViaDao(podId = podId, podName = pod.name, contextPath = "apps/other")
     val survivingScope = "${contextUri(pod.name, "apps/other")}#read"
@@ -422,7 +428,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     val response = http.prepareDelete(contextManageUrl(pod.name, "apps/missing/tasks"))
       .addHeader("Authorization", "Bearer $ownerToken")
@@ -434,7 +440,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   fun `the owner deletes the last context, reads an empty catalogue and creates again`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser, createPublicContext = false)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(ownerUser.email))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(ownerUser.email))
     val first = contextUri(pod.name, "first")
     val contexts = podAs(pod.name, bearer = ownerToken).contexts()
 
@@ -545,27 +551,25 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `the owner's contexts authority creates a context outside any service-client sandbox`() = withSetup {
+  fun `an app that manages every context creates one outside any service-client sandbox`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     val created = podAs(pod.name, bearer = ownerToken).contexts().create(contextUri(pod.name, "apps/other/owner-only"))
 
-    assertEquals(201, created.status, "contexts:manage reaches every context")
+    assertEquals(201, created.status, "manage** on the namespace reaches every context")
   }
 
   @Test
-  fun `the owner's contexts authority makes the first context, with nothing granted and no contexts yet`() = withSetup {
-    // Ownership is not a grant — the authority follows from `podDbo.owner`, compared against the
-    // URIs the dialog recognised the person by. So an owner with an empty grant set, on a pod that
-    // has no contexts at all, can still make the first one from a program.
+  fun `an app that manages every context makes the first one`() = withSetup {
+    // `SPS-CTX-019`: on a pod that has no contexts at all, there is no context to grant.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser, createPublicContext = false)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
 
-    val created = podAs(pod.name, bearer = mintContextsManagerToken(pod.name, ownerWebId)).contexts().create(contextUri(pod.name, "first"))
+    val created = podAs(pod.name, bearer = mintNamespaceManagerToken(pod.name, ownerWebId)).contexts().create(contextUri(pod.name, "first"))
 
     assertEquals(201, created.status)
   }
@@ -625,15 +629,44 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a contexts authority for somebody who is not the owner reaches nothing`() {
+  fun `an app token of 0_3 that carries contexts-manage manages nothing`() {
+    // 0.3 gave an app this scope for an hour. A token from before the upgrade may still arrive.
+    val ownerUser = sempodsTestFactory.newOwner()
+    val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
+    val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
+    createContextViaDao(checkNotNull(pod.id), pod.name, "contacts")
+    val clientId = "did:web:old-app.example"
+    val podId = pod.toHostedPod(sempodsUriBuilder).id
+    val disconnects = consentDecisionStore.recordWithoutLifetime(podId, clientId, ownerWebId).disconnects
+    val issued = podTokenIssuer.issueWithId(
+      pod = pod.name, webId = ownerWebId, clientId = clientId, scopes = setOf(CONTEXTS_MANAGE_SCOPE),
+      ttlSeconds = PodTokenIssuer.USER_TOKEN_TTL_SECONDS,
+    )
+    managementAuthorities.record(podId, issued.jti, clientId, ownerWebId, disconnects, setOf(ownerWebId), consent = 1)
+    val token = issued.token
+
+    val put = http.preparePut(contextManageUrl(pod.name, "projects"))
+      .addHeader("Content-Type", "application/json")
+      .addHeader("Authorization", "Bearer $token")
+      .setBody("{}")
+      .execute()
+    val delete = http.prepareDelete(contextManageUrl(pod.name, "contacts")).addHeader("Authorization", "Bearer $token").execute()
+
+    assertTrue(put.statusCode in 401..403 && delete.statusCode in 401..403, "${put.statusCode} ${delete.statusCode}")
+    assertNull(podContextsDao.fetchByContextUri(checkNotNull(pod.id), contextUri(pod.name, "projects")))
+    assertNotNull(podContextsDao.fetchByContextUri(checkNotNull(pod.id), contextUri(pod.name, "contacts")))
+  }
+
+  @Test
+  fun `managing every context for somebody who does not manage them reaches nothing`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val strangerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(sempodsTestFactory.newOwner().email))
 
-    // A valid pod token carrying the scope, correct pod, just a different person.
+    // A valid pod token of an app that holds the grant, delegated by a person who does not.
     val response = http.preparePut(contextManageUrl(pod.name, "apps/other/not-yours"))
       .addHeader("Content-Type", "application/json")
-      .addHeader("Authorization", "Bearer ${mintContextsManagerToken(pod.name, strangerWebId)}")
+      .addHeader("Authorization", "Bearer ${mintNamespaceManagerToken(pod.name, strangerWebId)}")
       .setBody("{}")
       .execute()
 
@@ -641,14 +674,14 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a contexts authority recognised through a linked alias is the owner's`() = withSetup {
+  fun `managing every context stands on a linked alias of the owner`() = withSetup {
     // The bearer carries the URI the person signed in under; the dialog recognised the owner's
     // address beside it, and that set is what the check reads.
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
     val alias = "https://accounts.example/alice#me"
-    val token = mintContextsManagerToken(pod.name, alias, subjectUris = setOf(alias, ownerWebId))
+    val token = mintNamespaceManagerToken(pod.name, alias, subjectUris = setOf(alias, ownerWebId))
 
     val created = podAs(pod.name, bearer = token).contexts().create(contextUri(pod.name, "projects"))
 
@@ -656,24 +689,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a contexts authority ends when the app is disconnected`() {
-    val ownerUser = sempodsTestFactory.newOwner()
-    val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
-    val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val token = mintContextsManagerToken(pod.name, ownerWebId)
-    consentDecisionStore.recordDisconnect(pod.hosted.id, CONTEXTS_MANAGER_CLIENT_ID, ownerWebId)
-
-    val response = http.preparePut(contextManageUrl(pod.name, "projects"))
-      .addHeader("Content-Type", "application/json")
-      .addHeader("Authorization", "Bearer $token")
-      .setBody("{}")
-      .execute()
-
-    assertPodBearerChallenge(response, pod.name)
-  }
-
-  @Test
-  fun `a contexts authority lists the registry and reaches no data`() {
+  fun `an app that manages every context lists the registry and reaches no data`() {
     // What it may create and delete is every registered context, and nothing in them, so the
     // catalogue says `manage` alone (`SPS-CTX-034`).
     val ownerUser = sempodsTestFactory.newOwner()
@@ -682,7 +698,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     createContextViaDao(checkNotNull(pod.id), pod.name, "contacts")
     val contacts = contextUri(pod.name, "contacts")
     val entry = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(contacts))
-    val token = mintContextsManagerToken(pod.name, ownerWebId)
+    val token = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     val listed = registryGet(contextsBaseUrl(pod.name), token, "application/json")
     assertEquals(200, listed.statusCode, listed.responseBody)
@@ -690,7 +706,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     assertTrue(payload.contexts.any { it.contextIri == contacts }, listed.responseBody)
     payload.contexts.forEach {
       assertEquals(listOf("manage"), it.permissions, it.contextIri)
-      assertEquals("owner", it.source, it.contextIri)
+      assertEquals("manage", it.source, it.contextIri)
     }
     assertEquals(emptyList(), payload.writableContexts)
 
@@ -718,12 +734,12 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a contexts authority withdrawn by a disconnect is told so, whether a context exists or not`() {
+  fun `a bearer whose connection has ended is told so, whether a context exists or not`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val token = mintContextsManagerToken(pod.name, ownerWebId)
-    consentDecisionStore.recordDisconnect(pod.hosted.id, CONTEXTS_MANAGER_CLIENT_ID, ownerWebId)
+    val token = mintNamespaceManagerToken(pod.name, ownerWebId)
+    consentDecisionStore.endConnections(pod.hosted.id, NAMESPACE_MANAGER_CLIENT_ID, ownerWebId)
 
     createContextViaDao(checkNotNull(pod.id), pod.name, "contacts")
 
@@ -731,16 +747,22 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     for (url in listOf(contextsBaseUrl(pod.name), contextManageUrl(pod.name, "contacts"), contextManageUrl(pod.name, "nowhere"))) {
       assertPodBearerChallenge(registryGet(url, token, "application/json"), pod.name)
     }
+    val created = http.preparePut(contextManageUrl(pod.name, "projects"))
+      .addHeader("Content-Type", "application/json")
+      .addHeader("Authorization", "Bearer $token")
+      .setBody("{}")
+      .execute()
+    assertPodBearerChallenge(created, pod.name)
   }
 
   @Test
-  fun `a contexts authority for somebody who is not the owner lists nothing`() {
+  fun `managing every context for somebody who does not manage them lists nothing`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     createContextViaDao(checkNotNull(pod.id), pod.name, "contacts")
     val strangerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(sempodsTestFactory.newOwner().email))
 
-    val listed = registryGet(contextsBaseUrl(pod.name), mintContextsManagerToken(pod.name, strangerWebId), "application/json")
+    val listed = registryGet(contextsBaseUrl(pod.name), mintNamespaceManagerToken(pod.name, strangerWebId), "application/json")
 
     assertEquals(200, listed.statusCode, listed.responseBody)
     assertFalse(listed.responseBody.contains(contextUri(pod.name, "contacts")), listed.responseBody)
@@ -770,14 +792,14 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     podContextsDao.fetchByPod(checkNotNull(pod.id)).map { it.contextUri }.toSet()
 
   @Test
-  fun `a contexts authority's catalogue in N-Quads states manage alone`() = withSetup {
+  fun `the catalogue of an app that manages every context states manage alone in N-Quads`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
     createContextViaDao(checkNotNull(pod.id), pod.name, "contacts")
     val registered = registeredContexts(pod)
 
-    val catalogue = podAs(pod.name, bearer = mintContextsManagerToken(pod.name, ownerWebId)).contexts().listText(SempodsGraphFormat.N_QUADS)
+    val catalogue = podAs(pod.name, bearer = mintNamespaceManagerToken(pod.name, ownerWebId)).contexts().listText(SempodsGraphFormat.N_QUADS)
     assertEquals(200, catalogue.status)
     val quads = catalogue.body.orEmpty().lines()
 
@@ -786,7 +808,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a contexts authority reads and writes no data`() {
+  fun `an app that manages every context reads and writes no data`() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
@@ -798,7 +820,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val writer = mintScopedToken(pod.name, listOf("$contacts#read", "$contacts#write"), webId = ownerWebId)
     val uploaded = uploadMedia(pod.name, contacts, writer)
     val mediaId = checkNotNull(objectMapper.readTree(uploaded.responseBody).path("id").stringValue()) { uploaded.responseBody }
-    val token = mintContextsManagerToken(pod.name, ownerWebId)
+    val token = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     // The same reads succeed for an app the owner granted `contacts`, so the refusals below are the
     // bearer's and not an unreadable fixture.
@@ -835,7 +857,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
-  fun `a contexts authority over MCP lists every context as manageable and reaches no data`() {
+  fun `an app that manages every context sees them over MCP as manageable and reaches no data`() {
     // MCP `list_contexts` is this route's catalogue, read over the wire, so it reports what the
     // catalogue reports. The data tools stay where they were: nothing.
     val ownerUser = sempodsTestFactory.newOwner()
@@ -845,7 +867,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val contacts = contextUri(pod.name, "contacts")
     val name = "contact-${TestUtil.randomId()}"
     val event = sempodsTestFactory.seedEvent(pod = pod.name, context = URI(contacts), name = name)
-    val token = mintContextsManagerToken(pod.name, ownerWebId)
+    val token = mintNamespaceManagerToken(pod.name, ownerWebId)
 
     val listed = objectMapper.readTree(mcpToolText(pod.name, token, "list_contexts", emptyMap()))
     assertEquals(registeredContexts(pod), listed.path("contexts").values().map { it.path("context_iri").asString() }.toSet())
@@ -895,7 +917,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     assertEquals(200, lodGet(draft, app).statusCode, "inside the root")
     assertEquals(404, lodGet(contact, app).statusCode, "beside the root")
 
-    val owner = mintContextsManagerToken(pod.name, ownerWebId)
+    val owner = mintNamespaceManagerToken(pod.name, ownerWebId)
     assertEquals(registeredContexts(pod), listedByJson(pod.name, owner).contexts.map { it.contextIri }.toSet())
     assertEquals(404, lodGet(draft, owner).statusCode, "the owner's authority reads no data")
   }
@@ -1096,7 +1118,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   fun `a context named in a caller's own language is created, read and removed`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     // `SPS-CTX-009`: a freely chosen name that breaks no structural rule. The path carries it
     // percent-encoded and the endpoint takes it back decoded, so the IRI is the one the pod stored.
     val iri = contextUri(pod.name, "grüße/例")
@@ -1120,7 +1142,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val podId = checkNotNull(pod.id)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     val plain = contextUri(pod.name, "notes/a")
     val semicolon = contextUri(pod.name, "notes/a;b")
     // The consent dialog registers what `ContextPathRules.resolve` gives it, `;` included.
@@ -1240,7 +1262,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val podId = checkNotNull(pod.id)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
     val path = "apps/example/turtle"
 
     val refused = http.preparePut(contextManageUrl(pod.name, path))
@@ -1341,7 +1363,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
     val ownerWebId = webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email))
-    val ownerToken = mintContextsManagerToken(pod.name, ownerWebId)
+    val ownerToken = mintNamespaceManagerToken(pod.name, ownerWebId)
     val path = "apps/example/tasks"
     fun put(label: String) = http.preparePut(contextManageUrl(pod.name, path))
       .addHeader("Content-Type", "application/json")
@@ -1499,7 +1521,7 @@ class PodContextsEndpointHttpTest : SempodsIntegrationTest() {
   fun `the RDF4J adapter creates a context, reads the registry as models and replaces under its tag`() = withSetup {
     val ownerUser = sempodsTestFactory.newOwner()
     val pod = sempodsTestFactory.newPod(ownerUser = ownerUser)
-    val ownerToken = mintContextsManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
+    val ownerToken = mintNamespaceManagerToken(pod.name, webIdUriDeriver.deriveFromEmail(checkNotNull(ownerUser.email)))
     val tasks = contextUri(pod.name, "apps/example/tasks")
     val tasksIri = Values.iri(tasks)
 

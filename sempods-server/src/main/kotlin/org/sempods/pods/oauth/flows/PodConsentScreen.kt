@@ -25,12 +25,16 @@ import org.sempods.pods.oauth.ConnectionTerms
  *   approves a capability like managing the pod's service clients by choosing it, never by leaving a box
  *   as it was found.
  * @param managesAll whether this app already holds `manage**` on the context namespace for the
- *   signed-in WebID, and [readsAll] whether it holds `read**` there. Saving this dialog keeps both.
+ *   signed-in WebID, and [readsAll] whether it holds `read**` there. An ordinary dialog shows each as
+ *   a ticked box, which the person can clear.
  * @param contextLifecycle whether this pod serves context creation, changes and deletion.
  * @param durableSuggested whether the longer duration comes from the request and no previous choice.
  * @param manageGivesAccess whether a `manage**` this dialog delegates lets the app give others access
  *   ([PodGrantManagement.setPerson]): only where this pod serves the grant routes
  *   (`:sempods-pod-management`). Without them the dialog says nothing about others' access.
+ * @param namespaceChoices what a named dialog offers on the context namespace. [heldAccess] and
+ *   [publicReadHeld] are what the app holds already, which that dialog lists and leaves alone. All
+ *   empty on any other.
  */
 internal data class PodConsentScreen(
   val podName: String,
@@ -54,10 +58,25 @@ internal data class PodConsentScreen(
   val managesAll: Boolean,
   val readsAll: Boolean,
   val durableSuggested: Boolean,
+  val namespaceChoices: List<NamespaceChoice> = emptyList(),
+  val heldAccess: List<HeldAccess> = emptyList(),
+  val publicReadHeld: Boolean = false,
 ) {
+  /** Whether the request named its grants: what this dialog posts is added to what the app holds. */
+  val named: Boolean get() = binding.requestedGrants != null
+
   /** Data and namespace grants start ordinary connections. Privileged scopes last one hour. */
   val lifetimeAvailable: Boolean get() = privilegedFeatures.isEmpty()
 }
+
+/** A grant on the context namespace a named dialog offers. [granted] is whether the app holds it now. */
+internal data class NamespaceChoice(val grant: String, val manages: Boolean, val granted: Boolean)
+
+/**
+ * What an app holds at one anchor: [name] is the context's path, `null` for the namespace, which stands
+ * for every context.
+ */
+internal data class HeldAccess(val name: String?, val choice: DataChoice?, val manages: Boolean)
 
 /**
  * One context in the dialog: a choice of data access on it, and a separate box for `manage**`, which
@@ -78,6 +97,10 @@ internal data class PodConsentContext(
   /** Whether no choice of data access is preset: the recipient holds none anchored here. */
   val noAccess: Boolean get() = options.none { it.selected }
 
+  /** Whether a choice writes, and [writesUnread] whether one writes what the recipient cannot read. */
+  val writes: Boolean get() = options.any { it.choice.writes }
+  val writesUnread: Boolean get() = options.any { it.choice.readable != it.choice }
+
   /** What the management box posts. */
   val manageGrant: String get() = GrantReach.grant(uri, ScopePermission.manageSubtree).raw
 
@@ -88,6 +111,7 @@ internal data class PodConsentContext(
 
 /**
  * One choice of data access on a row: [value] is what it posts, one grant or two separated by a
- * space ([DataChoice]), and [selected] whether the recipient holds exactly that now.
+ * space ([DataChoice]), and [selected] whether the recipient holds exactly that now. A named dialog's
+ * choice posts nothing where the recipient holds it and the request does not name it.
  */
 internal data class GrantOption(val value: String, val choice: DataChoice, val selected: Boolean)

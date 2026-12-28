@@ -761,8 +761,9 @@ class ManageDelegationGrantsHttpTest : SempodsIntegrationTest() {
     scope: String? = null,
     cookie: String = owned.cookie,
   ): String {
-    val authority = if (owned.everyContext in scopes) "manage-areas" else null
-    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope, authority = authority))
+    // Managing every context is offered to an app that asks for it, and to no other.
+    val details = if (owned.everyContext in scopes) DelegatedAccessFlow.detailsOf(scopes) else null
+    val page = ConsentPage.of(flow.authorize(owned.pod, app, cookie, scope = scope, details = details))
     val submitted = flow.submit(page, cookie, scopes = scopes)
     assertEquals(303, submitted.statusCode, submitted.responseBody)
     return flow.codeFrom(submitted)

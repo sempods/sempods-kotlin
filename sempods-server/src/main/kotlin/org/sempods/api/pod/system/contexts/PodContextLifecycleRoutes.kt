@@ -146,13 +146,13 @@ class PodContextLifecycleRoutes @Inject internal constructor(
    * (`SPS-CTX-019`).
    *
    * Two allow paths, both read off the same pod access token:
-   * 1. The owner's own authority, through a bearer carrying [CONTEXTS_MANAGE_SCOPE] whose recorded
-   *    authority still stands and names the pod's current owner ([PodOwnerAuthority]). It reaches
-   *    every context, registered or not, and needs nothing granted — which is what lets a fresh pod
-   *    get its first context from a program (`SPS-CTX-019`).
+   * 1. The owner's own authority, held by a service that manages the pod: its token carries
+   *    [CONTEXTS_MANAGE_SCOPE], and the authority still stands and names the pod's current owner
+   *    ([PodOwnerAuthority]). It reaches every context, registered or not, and needs nothing granted.
    * 2. A `manage**` grant reaching [contextUri] — on it, on an ancestor by the slash-delimited rule, or
    *    on the context namespace — a service client, or an app the owner or another person delegated
-   *    it to, as far as that person still holds it ([PodManageReach]). It needs no write grant:
+   *    it to, as far as that person still holds it ([PodManageReach]). On the namespace it lets an
+   *    app give a fresh pod its first context (`SPS-CTX-019`). It needs no write grant:
    *    replacing or deleting a context is administration, not a write into it (`SPS-CTX-019`). The
    *    grant routes ask the same.
    *

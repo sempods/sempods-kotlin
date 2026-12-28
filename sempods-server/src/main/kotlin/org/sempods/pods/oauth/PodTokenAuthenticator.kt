@@ -5,6 +5,7 @@ import org.sempods.pods.oauth.spi.PodResourceRequest
 import org.sempods.pods.oauth.spi.PodTokenAuthentication
 import org.sempods.pods.oauth.spi.PodTokenRejection
 import org.sempods.pods.oauth.spi.PodAccessToken
+import org.sempods.pods.oauth.spi.CONSENT_GENERATION_CLAIM
 import org.sempods.pods.oauth.spi.SERVICE_CLIENT_TYPE
 import org.sempods.pods.oauth.spi.SERVICE_REGISTRATION_CLAIM
 import com.google.inject.Inject
@@ -116,6 +117,7 @@ class PodTokenAuthenticator @Inject constructor(
         jti = claims.jwtid?.takeIf { it.isNotBlank() },
         issuedAt = claims.issueTime?.toInstant(),
         registrationId = if (isServiceClient) claims.stringClaimOrNull(SERVICE_REGISTRATION_CLAIM) else null,
+        consentGeneration = if (isServiceClient) null else runCatching { claims.getLongClaim(CONSENT_GENERATION_CLAIM) }.getOrNull(),
       )
     )
   }

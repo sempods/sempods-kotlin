@@ -17,7 +17,7 @@ import org.sempods.retrieval.FindAdapterObserver
 import org.sempods.pods.store.PodGraphStoresObserver
 import org.sempods.pods.ContextRemovalStepsObserver
 import org.sempods.commons.lifecycle.AsyncWorkObserver
-import org.sempods.pods.grants.CONTEXTS_MANAGE_SCOPE
+import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.SERVICE_CLIENTS_MANAGE_SCOPE
 import org.sempods.pods.oauth.PrivilegedAuthorityRows
 import org.sempods.pods.oauth.PodConsentDecisionStore
@@ -195,28 +195,40 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
    *
    * Ownership is not a grant, and it is not this token's either: an app holding it reaches what the
    * owner approved for that app — here nothing. What the owner may do in person reaches a program
-   * through [mintContextsManagerToken] instead.
+   * through [mintServiceClientsManagerToken] instead.
    */
   protected fun mintOwnerPodToken(podName: String, ownerWebId: String): String =
     mintScopedToken(podName, scopes = emptyList(), webId = ownerWebId)
 
   /**
-   * A bearer carrying [CONTEXTS_MANAGE_SCOPE], with the authority the owner's dialog would have
-   * recorded behind it — what the exchange writes, without the browser round trip.
-   * `PodContextsManagementHttpTest` walks that round trip once, which keeps this shortcut honest.
+   * The token of an app that holds `manage**` on every context and nothing else, as the owner's named
+   * consent gives it. `NamedConsentHttpTest` walks that round trip.
    *
+   * @param webId the person who gave it. It manages while they do, so for anybody but the owner it
+   *   manages nothing.
    * @param subjectUris every URI the dialog recognised the person by; [webId] among them.
    */
-  protected fun mintContextsManagerToken(
+  protected fun mintNamespaceManagerToken(
     podName: String,
     webId: String,
     subjectUris: Set<String> = setOf(webId),
-    clientId: String = CONTEXTS_MANAGER_CLIENT_ID,
-  ): String = mintManagerToken(podName, webId, CONTEXTS_MANAGE_SCOPE, subjectUris, clientId, PrivilegedAuthorityRows.FIRST_CONSENT)
+  ): String {
+    val pod = checkNotNull(podDao.fetchByName(podName)) { "no pod named '$podName'" }
+    podGrantsDao.replaceGrants(
+      podId = checkNotNull(pod.id),
+      appId = NAMESPACE_MANAGER_CLIENT_ID,
+      webId = webId,
+      grants = setOf(GrantReach(pod.toHostedPod(sempodsUriBuilder).baseUrl).manageAll),
+      subjectUris = subjectUris.toList(),
+      grantedBy = webId,
+    )
+    return podTokenIssuer.issue(pod = podName, webId = webId, clientId = NAMESPACE_MANAGER_CLIENT_ID, scopes = emptySet())
+  }
 
   /**
-   * The same for [SERVICE_CLIENTS_MANAGE_SCOPE]. `PodServiceClientsEndpointHttpTest` walks the round
-   * trip.
+   * A bearer carrying [SERVICE_CLIENTS_MANAGE_SCOPE], with the authority the owner's dialog would have
+   * recorded behind it — what the exchange writes, without the browser round trip.
+   * `PodServiceClientsEndpointHttpTest` walks that round trip once, which keeps this shortcut honest.
    *
    * @param consent the consent text the owner approved; an earlier one stands for an authority from
    *   before that text.
@@ -225,26 +237,18 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
     podName: String,
     webId: String,
     consent: Int = PrivilegedAuthorityRows.SERVICE_CLIENTS_CONSENT,
-  ): String = mintManagerToken(podName, webId, SERVICE_CLIENTS_MANAGE_SCOPE, setOf(webId), SERVICE_CLIENTS_MANAGER_CLIENT_ID, consent)
-
-  private fun mintManagerToken(
-    podName: String,
-    webId: String,
-    scope: String,
-    subjectUris: Set<String>,
-    clientId: String,
-    consent: Int,
   ): String {
+    val clientId = SERVICE_CLIENTS_MANAGER_CLIENT_ID
     val podId = checkNotNull(podDao.fetchByName(podName)) { "no pod named '$podName'" }.toHostedPod(sempodsUriBuilder).id
     val disconnects = consentDecisionStore.recordWithoutLifetime(podId, clientId, webId).disconnects
     val issued = podTokenIssuer.issueWithId(
       pod = podName,
       webId = webId,
       clientId = clientId,
-      scopes = setOf(scope),
+      scopes = setOf(SERVICE_CLIENTS_MANAGE_SCOPE),
       ttlSeconds = PodTokenIssuer.USER_TOKEN_TTL_SECONDS,
     )
-    managementAuthorities.record(podId, issued.jti, clientId, webId, disconnects, subjectUris, consent)
+    managementAuthorities.record(podId, issued.jti, clientId, webId, disconnects, setOf(webId), consent)
     return issued.token
   }
 
@@ -422,8 +426,8 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
 
   companion object {
 
-    /** The app [mintContextsManagerToken] issues to unless told otherwise. */
-    const val CONTEXTS_MANAGER_CLIENT_ID = "did:web:contexts-manager.example"
+    /** The app [mintNamespaceManagerToken] issues its bearer to. */
+    const val NAMESPACE_MANAGER_CLIENT_ID = "did:web:contexts-manager.example"
 
     /** The app [mintServiceClientsManagerToken] issues its bearer to. */
     const val SERVICE_CLIENTS_MANAGER_CLIENT_ID = "did:web:service-clients-manager.example"

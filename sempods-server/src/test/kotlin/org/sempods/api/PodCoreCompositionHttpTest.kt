@@ -68,7 +68,7 @@ class PodCoreCompositionHttpTest : SempodsCoreIntegrationTest() {
   @Test
   fun `creating and deleting a context answer 405, and the reads stay`() {
     val pod = sempodsTestFactory.newPod(ownerUser = sempodsTestFactory.newOwner())
-    val token = mintContextsManagerToken(pod.name, pod.owner)
+    val token = mintNamespaceManagerToken(pod.name, pod.owner)
     val notes = "${podBase(pod)}/_system/contexts/notes"
 
     val created = http.preparePut(notes).bearer(token).addHeader("Content-Type", "application/json").setBody("{}").execute()

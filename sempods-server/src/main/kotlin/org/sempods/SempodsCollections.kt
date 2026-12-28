@@ -73,6 +73,9 @@ internal object SempodsCollections {
   /** What a person decided about an app's credential lifetime — `(podId, appId, webId)`. */
   const val OAUTH_CONSENT_DECISIONS = "oauth.consentDecisions"
 
+  /** Which consent submission is being written now, one per app and pod. Rows live for seconds. */
+  const val OAUTH_CONSENT_LEASES = "oauth.consentLeases"
+
   /** Refresh-token families, with rotation and reuse detection. */
   const val OAUTH_REFRESH_TOKENS = "oauth.refreshTokens"
 
@@ -121,6 +124,7 @@ internal object SempodsCollections {
     OAUTH_CLIENT_REGISTRATIONS,
     OAUTH_SIGNING_KEYS,
     OAUTH_CONSENT_DECISIONS,
+    OAUTH_CONSENT_LEASES,
     OAUTH_REFRESH_TOKENS,
     OAUTH_REFRESH_FAMILY_SEQUENCE,
     OAUTH_SIGN_OUTS,

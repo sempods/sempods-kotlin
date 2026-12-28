@@ -38,7 +38,7 @@ select other contexts or create a private one. Confirming replaces the individua
 and activates a provisional registration. An empty selection clears those grants and keeps the
 registration active. Cancelling leaves the registration and its grants unchanged.
 
-For [management of all areas](oauth.md#managing-all-areas), open the service consent URL with
+For management of all areas, open the service consent URL with
 `authority=manage-areas`. This adds `manage**` on the context namespace on its own and keeps the
 service's other grants. An ordinary selection leaves what the service holds there in place. Both changes apply to tokens
 already issued. The separate [pod management authority](#managing-a-pod-as-a-service) can also
@@ -187,7 +187,7 @@ the owner grants once. For Alice's pod and the console `did:web:console.example`
 | 1. Register | [As a `did:web` service](#didweb-services) | A provisional registration with no grants |
 | 2. Ask Alice | `GET /_system/auth/service-consent?client_id=did%3Aweb%3Aconsole.example&state=…&authority=manage` | The owner checks the approval box and confirms the authority. This also activates the registration. |
 | 3. Get a token | `POST /_system/auth/token` with Client Credentials, no `scope` | The token carries `contexts:manage grants:manage`; `grants:manage` alone where Alice approved it on a pod that serves no [context management](oauth.md#managing-contexts) |
-| 4. Manage contexts | `GET`, `PUT` and `DELETE /_system/contexts…` | As with [`contexts:manage`](oauth.md#managing-contexts): every context shows as `manage` alone |
+| 4. Manage contexts | `GET`, `PUT` and `DELETE /_system/contexts…` | [Create, replace and delete](oauth.md#managing-contexts) any context; every context shows as `manage` alone |
 | 5. Manage grants | `GET`, `PUT` and `DELETE /_system/auth/grants…` | [The grants on each context](#managing-grants), withdrawing a direct one, and setting a person's |
 
 Only a service registered at the pod, `svc:` or `did:web`, is offered it; for an operator-provisioned
@@ -231,7 +231,7 @@ revokes an app entirely. The routes take one of two bearers:
 
 | Bearer | What it manages |
 |---|---|
-| An application holding `manage**`: the owner delegates `{pod}/_system/contexts#manage**` in the [consent dialog](oauth.md#managing-all-areas) as the whole pod, or someone delegates `manage**` on a subtree. A service whose own grants include `manage**` takes the same row | The grants anchored at or below that anchor. An application also sets a person's there; a service sets none |
+| An application holding `manage**`: the owner delegates `{pod}/_system/contexts#manage**`, the whole pod, when it [asks for that by name](oauth.md#asking-for-named-areas), or someone delegates `manage**` on a subtree. A service whose own grants include `manage**` takes the same row | The grants anchored at or below that anchor. An application also sets a person's there; a service sets none |
 | A service holding the [management authority](#managing-a-pod-as-a-service), whose token carries `grants:manage`. An authorization request naming that scope is refused `invalid_scope` | Every grant. It also sets a person's |
 
 The routes are experimental and specific to this implementation:

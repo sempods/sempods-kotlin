@@ -17,10 +17,12 @@ import org.sempods.pods.oauth.serviceclients.ServiceManagementAuthority
  *
  * A bearer whose `sub` names the owner is still an application, and holds what was approved for
  * it. The owner's own authority over the pod reaches a program only through a privileged scope the
- * owner approved for exactly that operation — `service-clients:manage`, `contexts:manage`. This is
- * the check both run: the scope by name, then the authority recorded for the bearer's `jti`, then
- * the pod's *current* owner against the URIs the dialog recognised the person by. The bearer's one
- * URI may not name the owner where that set does.
+ * owner approved for exactly that operation. This is the check each runs: the scope by name, then the
+ * authority recorded for it, then the pod's *current* owner against the URIs the dialog recognised
+ * the person by. The bearer's one URI may not name the owner where that set does.
+ *
+ * An app's bearer holds the one scope a request can ask for, `service-clients:manage`, under the
+ * authority recorded for its `jti`.
  *
  * A service client's token is the other way in: the authority is the one its registration holds
  * ([ServiceManagementAuthority]), lasting until the registration goes, and reaches only the scopes
@@ -56,7 +58,7 @@ class PodOwnerAuthority @Inject internal constructor(
       return PodOwnerAuthorityCheck.Refused(PodOwnerAuthorityRefusal.SCOPE_REQUIRED)
     }
     val authority = (if (caller.isServiceToken) serviceAuthority(pod, caller, scope) else null)
-      ?: caller.tokenJti?.let { authorities.standing(pod.id, it) }
+      ?: caller.tokenJti?.takeIf { scope in served.requestablePrivilegedScopes }?.let { authorities.standing(pod.id, it) }
       ?: return PodOwnerAuthorityCheck.Refused(PodOwnerAuthorityRefusal.AUTHORITY_WITHDRAWN)
     if (authority.subjectUris.none { podGrantsFacade.isPodOwner(pod, it) }) {
       logger.info { "[oauth/owner-authority] refused: no URI this authority names owns pod '${pod.name}'" }

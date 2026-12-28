@@ -15,7 +15,6 @@ import org.sempods.auth.core.Pkce
 import org.sempods.auth.core.RefreshTokenStore
 import org.sempods.commons.identity.WebIdUriDeriver
 import org.sempods.pods.HostedPod
-import org.sempods.pods.PodId
 import org.sempods.pods.oauth.didweb.DidWebAssertion
 import org.sempods.pods.oauth.didweb.DidWebClientAuthentication
 import org.sempods.pods.oauth.serviceclients.ServiceClientRegistration
@@ -63,14 +62,19 @@ class PodTokenExchange @Inject internal constructor(
   private val served: ServedModules,
 ) {
 
+  /**
+   * @param requestedGrants the grants the request's `authorization_details` name, or `null` where it
+   *   sent none ([disagrees]).
+   */
   internal fun redeemCode(
-    pod: PodId,
-    podName: String,
+    pod: HostedPod,
     code: String?,
     redirectUri: String?,
     clientId: String?,
     codeVerifier: String?,
+    requestedGrants: Set<String>? = null,
   ): PodTokenResult {
+    val podName = pod.name
     val normalizedCode = code?.trim()?.takeIf { it.isNotBlank() }
       ?: return PodTokenResult.Refused(OAuthErrorCode.INVALID_REQUEST, "missing code")
     val normalizedRedirectUri = redirectUri?.trim()?.takeIf { it.isNotBlank() }
@@ -125,7 +129,8 @@ class PodTokenExchange @Inject internal constructor(
         "[oauth/token] public-read token issued: pod='${podName}', " +
             "clientId='${entry.clientId}', webId='${entry.subject}'"
       }
-      dynamicClientStore.touchLastAuthorized(pod, entry.clientId)
+      if (disagrees(pod, requestedGrants, emptySet())) return OTHER_GRANTS_REQUESTED
+      dynamicClientStore.touchLastAuthorized(pod.id, entry.clientId)
       return publicReadToken(podName = podName, clientId = entry.clientId, webId = entry.subject)
     }
 
@@ -137,7 +142,7 @@ class PodTokenExchange @Inject internal constructor(
     // code only where one is on record — so a code without a generation is the debris of a
     // half-written consent or older than the control itself. The anonymous `public-read` exchange
     // has no person and no answer, and returned above.
-    val decision = consentDecisionStore.find(pod, entry.clientId, listOf(entry.subject))
+    val decision = consentDecisionStore.find(pod.id, entry.clientId, listOf(entry.subject))
     val issuedUnder = entry.consentGeneration
     if (decision == null || issuedUnder == null || decision.generation != issuedUnder) {
       logger.info {
@@ -147,6 +152,8 @@ class PodTokenExchange @Inject internal constructor(
       }
       return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "authorization code superseded by a later consent")
     }
+
+    if (disagrees(pod, requestedGrants, currentGrants(pod, entry.clientId, entry.subject))) return OTHER_GRANTS_REQUESTED
 
     // Hard guarantee the access token is slim: keep only feature scopes, whatever the
     // authorization-code entry happens to carry. Context permissions are resolved per request
@@ -173,7 +180,6 @@ class PodTokenExchange @Inject internal constructor(
       }
       return privilegedToken(
         pod = pod,
-        podName = podName,
         entry = entry,
         scopes = privileged,
         issuedUnder = issuedUnder,
@@ -199,12 +205,13 @@ class PodTokenExchange @Inject internal constructor(
       else PodRefreshTokenStore.Lifetime.SESSION
 
     val issuedRefresh = refreshTokenStore.issueNewFamily(
-      pod = pod,
+      pod = pod.id,
       podName = podName,
       clientId = entry.clientId,
       webId = entry.subject,
       scopes = featureScopes,
       lifetime = lifetime,
+      consentGeneration = issuedUnder,
     )
 
     // Signed before the check below and sent only if it passes. A sign-out moves the generation
@@ -217,24 +224,25 @@ class PodTokenExchange @Inject internal constructor(
       webId = entry.subject,
       scopes = featureScopes,
       familyEndsAt = issuedRefresh.token.endsAt,
+      consentGeneration = issuedUnder,
     )
 
     // The decision is read once more after the insert. Every write raises the generation,
     // so a consent change landing mid-exchange has already moved what this code carries.
     // A later lifetime choice applies only to its own new family.
     //
-    // **Every exchange passes here, whatever lifetime it carries.** A consent change cannot recall an
-    // access token, so the only moment to refuse one is before it goes out (`SPS-AUTH-062`,
-    // `SPS-AUTH-063`) — and a bearer with a fresh `jti` and `iat` satisfies
-    // `ReauthorizeChallengeStore`, so a client that got past this reads "already authorized" and
-    // never meets the forced consent screen.
+    // **Every exchange passes here, whatever lifetime it carries.** Only a consent that widens
+    // administration recalls an access token (`SPS-AUTH-082`), so for every other one the moment to
+    // refuse it is before it goes out (`SPS-AUTH-062`, `SPS-AUTH-063`) — and a bearer with a fresh
+    // `jti` and `iat` satisfies `ReauthorizeChallengeStore`, so a client that got past this reads
+    // "already authorized" and never meets the forced consent screen.
     //
     // Two gaps remain and neither grants authority the client did not hold: this read and the mint
     // are two moments, and the raise is one `updateMany` over the person's alias documents, atomic
     // per document. Closing them needs a generation spanning a person rather than a URI, bound to
     // issuance rather than compared before it; `recordDecision` keeps one answer per URI so a code
     // issued under an alias can go stale on its own.
-    val standing = consentDecisionStore.find(pod, entry.clientId, listOf(entry.subject))
+    val standing = consentDecisionStore.find(pod.id, entry.clientId, listOf(entry.subject))
     if (standing?.generation != issuedUnder) {
       val revoked = refreshTokenStore.revokeFamily(issuedRefresh.token.familyId, reason = RevocationReason.CONSENT_CHANGED)
       logger.info {
@@ -251,7 +259,7 @@ class PodTokenExchange @Inject internal constructor(
     // SPS-AUTH-063: write the new family before retiring any excess. The cap bounds repeated
     // reconnects while allowing the same app to stay connected on several devices.
     refreshTokenStore.enforceConnectionLimit(
-      pod = pod,
+      pod = pod.id,
       clientId = entry.clientId,
       webIds = webIdUriDeriver.derivableAliases(entry.subject),
       newFamilyId = issuedRefresh.token.familyId,
@@ -274,12 +282,13 @@ class PodTokenExchange @Inject internal constructor(
     // after it — so a connection stays as live under the short lifetime as under the long one, and
     // the shorter window is not mistaken for an abandoned app. Best-effort: did:web clients have no
     // DCR row and return false here, which is fine.
-    dynamicClientStore.touchLastAuthorized(pod, entry.clientId)
+    dynamicClientStore.touchLastAuthorized(pod.id, entry.clientId)
 
     return issued(
       accessToken = accessToken,
       scopes = featureScopes,
       refreshToken = issuedRefresh.plaintext,
+      grants = currentGrants(pod, entry.clientId, entry.subject),
     )
   }
 
@@ -298,12 +307,12 @@ class PodTokenExchange @Inject internal constructor(
    * @param issuedUnder the consent generation the code was minted under, compared once more here.
    */
   private fun privilegedToken(
-    pod: PodId,
-    podName: String,
+    pod: HostedPod,
     entry: AuthorizationCodeStore.Entry,
     scopes: Set<String>,
     issuedUnder: Long,
   ): PodTokenResult {
+    val podName = pod.name
     // Signed before the check below, the rule the two family exchanges follow and for the same
     // reason: a sign-out moves the generation before it writes its last instant, so a token that
     // passes was signed before that instant. `familyEndsAt` is null because there is no family —
@@ -315,10 +324,11 @@ class PodTokenExchange @Inject internal constructor(
         webId = entry.subject,
         scopes = scopes,
         familyEndsAt = null,
+        consentGeneration = issuedUnder,
       ),
     ) { "an access token with no family deadline always has a lifetime" }
 
-    val standing = consentDecisionStore.find(pod, entry.clientId, listOf(entry.subject))
+    val standing = consentDecisionStore.find(pod.id, entry.clientId, listOf(entry.subject))
     if (standing?.generation != issuedUnder) {
       logger.info {
         "[oauth/token] privileged code superseded by a later consent: pod='$podName', " +
@@ -334,7 +344,7 @@ class PodTokenExchange @Inject internal constructor(
     // approves again. Written first, it would leave a live authority behind a token this exchange
     // then refused to hand out.
     managementAuthorities.record(
-      pod = pod,
+      pod = pod.id,
       jti = accessToken.jti,
       clientId = entry.clientId,
       webId = entry.subject,
@@ -350,9 +360,14 @@ class PodTokenExchange @Inject internal constructor(
           "webId='${entry.subject}', scopes='${scopes.sorted().joinToString(" ")}'"
     }
 
-    dynamicClientStore.touchLastAuthorized(pod, entry.clientId)
+    dynamicClientStore.touchLastAuthorized(pod.id, entry.clientId)
 
-    return issued(accessToken = accessToken, scopes = scopes, refreshToken = null)
+    return issued(
+      accessToken = accessToken,
+      scopes = scopes,
+      refreshToken = null,
+      grants = currentGrants(pod, entry.clientId, entry.subject),
+    )
   }
 
   /**
@@ -363,12 +378,14 @@ class PodTokenExchange @Inject internal constructor(
    *
    * @param requestedScope rejected outright when present, rather than narrowed — see
    *   [issueServiceToken].
+   * @param requestedGrants the grants the request's `authorization_details` name, or `null`.
    */
   internal fun exchangeServiceClient(
     pod: HostedPod,
     clientId: String,
     secret: String,
     requestedScope: String?,
+    requestedGrants: Set<String>? = null,
   ): PodTokenResult {
     val client = serviceClients.authenticate(pod.id, clientId, secret)
     if (client == null) {
@@ -378,7 +395,7 @@ class PodTokenExchange @Inject internal constructor(
       }
       return PodTokenResult.ClientAuthenticationRequired("unknown client_id or invalid secret")
     }
-    return issueServiceToken(pod, client, requestedScope)
+    return issueServiceToken(pod, client, requestedScope, requestedGrants)
   }
 
   /**
@@ -396,6 +413,7 @@ class PodTokenExchange @Inject internal constructor(
     clientId: String,
     assertion: String,
     requestedScope: String?,
+    requestedGrants: Set<String>? = null,
   ): PodTokenResult {
     val client = serviceClients.find(pod.id, clientId)?.takeIf { it.authenticatesWithKeys }
     val verified = client?.let {
@@ -412,7 +430,7 @@ class PodTokenExchange @Inject internal constructor(
       }
       return PodTokenResult.Refused(OAuthErrorCode.INVALID_CLIENT, reason)
     }
-    return issueServiceToken(pod, checkNotNull(client), requestedScope)
+    return issueServiceToken(pod, checkNotNull(client), requestedScope, requestedGrants)
   }
 
   /** What a client assertion may name as its audience: the token endpoint, or the issuer it belongs to. */
@@ -426,6 +444,7 @@ class PodTokenExchange @Inject internal constructor(
     pod: HostedPod,
     client: ServiceClientRegistration,
     requestedScope: String?,
+    requestedGrants: Set<String>?,
   ): PodTokenResult {
     val podName = pod.name
     // Down-scoping is NOT supported on client_credentials. A slim service token carries no
@@ -469,6 +488,10 @@ class PodTokenExchange @Inject internal constructor(
     if (client.scopes.isEmpty() && management.isEmpty()) {
       return PodTokenResult.Refused(OAuthErrorCode.INVALID_SCOPE, "no scopes registered for this client")
     }
+    // A management token acts with no grant, whatever the registration holds.
+    if (disagrees(pod, requestedGrants, if (client.management == null) podGrantsFacade.contextGrants(pod, client.scopes) else emptySet())) {
+      return OTHER_GRANTS_REQUESTED
+    }
 
     // Only feature scopes travel in a slim service token: the management authority's, and none
     // a registration holds, since feature scopes are rejected there.
@@ -493,16 +516,20 @@ class PodTokenExchange @Inject internal constructor(
       expiresInSeconds = PodTokenIssuer.SERVICE_TOKEN_TTL_SECONDS,
       scopes = tokenFeatureScopes,
       statesEmptyScope = true,
+      // RFC 9396 §7: a request that names its details is answered with them.
+      grants = requestedGrants,
     )
   }
 
+  /** @param requestedGrants as in [redeemCode]. */
   internal fun refresh(
-    pod: PodId,
-    podName: String,
+    pod: HostedPod,
     refreshToken: String?,
     clientId: String?,
     requestedScope: String?,
+    requestedGrants: Set<String>? = null,
   ): PodTokenResult {
+    val podName = pod.name
     val normalizedToken = refreshToken?.trim()?.takeIf { it.isNotBlank() }
       ?: return PodTokenResult.Refused(OAuthErrorCode.INVALID_REQUEST, "missing refresh_token")
     // Same rule as the authorization-code branch above, and load-bearing here: the refusals below
@@ -562,7 +589,7 @@ class PodTokenExchange @Inject internal constructor(
 
     // Bind the token to its original pod + client. Prevents a client from taking a refresh
     // token issued for another pod/client and presenting it here.
-    if (token.owner.pod != pod) {
+    if (token.owner.pod != pod.id) {
       logger.warn {
         "[oauth/token] refresh_token pod mismatch: tokenPod='${token.owner.podName}', requestPod='${podName}', " +
             "clientId='$normalizedClientId'"
@@ -577,11 +604,15 @@ class PodTokenExchange @Inject internal constructor(
       return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "refresh token does not belong to this client")
     }
 
+    // Asked of the family's own generation, beside the revocation that the ending consent sweeps
+    // through: a family inserted after that sweep is live, and has ended all the same.
+    if (connectionEnded(pod, token)) return refuseEndedConnection(pod, token)
+
     // Context permissions are resolved per request from the durable grant store, so a partial
     // revocation needs no token change. The session is dead only when the user has revoked
     // EVERY grant for this app (context grants and feature scopes both live in the store) —
     // then force re-consent and revoke the family so a stray rotation cannot re-hydrate it.
-    val currentGrants = podGrantsFacade.appGrants(pod, token.owner.clientId, listOf(token.owner.webId))
+    val currentGrants = podGrantsFacade.appGrants(pod.id, token.owner.clientId, listOf(token.owner.webId))
     if (currentGrants.isEmpty()) {
       refreshTokenStore.revokeFamily(token.familyId, reason = RevocationReason.WITHDRAWN_GRANT)
       logger.info {
@@ -624,6 +655,7 @@ class PodTokenExchange @Inject internal constructor(
       }
       requestedFeatures
     }
+    if (disagrees(pod, requestedGrants, podGrantsFacade.contextGrants(pod, currentGrants))) return OTHER_GRANTS_REQUESTED
 
     // Validate ownership, grants and requested scopes before spending either rotation or grace.
     // One concurrent loser may claim grace; every further replay ends the family.
@@ -656,6 +688,9 @@ class PodTokenExchange @Inject internal constructor(
       // still carries none — capping against that would hand out a full hour past a deadline that
       // came into existence one statement ago.
       familyEndsAt = issuedRefresh.token.endsAt,
+      // The connection's generation, however many consents have been answered since: a refresh begins
+      // no new connection, so what ends this one ends its next token too.
+      consentGeneration = token.owner.consentGeneration,
     )
 
     // A retirement landing between the rotation and that insert revoked the rows it found, and this
@@ -678,13 +713,15 @@ class PodTokenExchange @Inject internal constructor(
     if (refreshTokenStore.noLongerStands(issuedRefresh.token.tokenHash)) {
       return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, refreshTokenStore.revocationDescription(token.familyId))
     }
+    if (connectionEnded(pod, token)) return refuseEndedConnection(pod, token)
 
     // The grant cascade also needs a check after insertion. `currentGrants` was read before
     // any of this, and a context deletion writes in between: it removes the app's last grant, names
     // this family's live row, then finds it rotated and leaves it alone — deliberately, so that
     // reuse outside grace still ends the family. What that leaves behind is a successor for an
     // app holding nothing, and this is the last moment it can be answered for.
-    if (podGrantsFacade.appGrants(pod, token.owner.clientId, listOf(token.owner.webId)).isEmpty()) {
+    val remainingGrants = podGrantsFacade.appGrants(pod.id, token.owner.clientId, listOf(token.owner.webId))
+    if (remainingGrants.isEmpty()) {
       val revoked = refreshTokenStore.revokeFamily(token.familyId, reason = RevocationReason.WITHDRAWN_GRANT)
       logger.info {
         "[oauth/token] grants revoked mid-rotation — successor revoked: pod='${podName}', " +
@@ -698,14 +735,40 @@ class PodTokenExchange @Inject internal constructor(
           "webId='${token.owner.webId}', scopes=${finalScopes.size}, familyId='${token.familyId}'"
     }
 
-    dynamicClientStore.touchLastAuthorized(pod, token.owner.clientId)
+    dynamicClientStore.touchLastAuthorized(pod.id, token.owner.clientId)
 
     return issued(
       accessToken = accessToken,
       scopes = finalScopes,
       refreshToken = issuedRefresh.plaintext,
+      grants = podGrantsFacade.contextGrants(pod, remainingGrants),
     )
   }
+
+  private fun connectionEnded(pod: HostedPod, token: PodRefreshToken): Boolean =
+    !consentDecisionStore.connectionStands(pod.id, token.owner.clientId, token.owner.webId, token.owner.consentGeneration)
+
+  private fun refuseEndedConnection(pod: HostedPod, token: PodRefreshToken): PodTokenResult.Refused {
+    val revoked = refreshTokenStore.revokeFamily(token.familyId, reason = RevocationReason.ADMINISTRATION_WIDENED)
+    logger.info {
+      "[oauth/token] connection ended by a consent that widened administration: pod='${pod.name}', " +
+          "clientId='${token.owner.clientId}', familyId='${token.familyId}', revokedRows=$revoked"
+    }
+    return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, RevocationReason.ADMINISTRATION_WIDENED.description)
+  }
+
+  /** The context grants [clientId] holds for [webId] now: what the answer reports (`SPS-AUTH-083`). */
+  private fun currentGrants(pod: HostedPod, clientId: String, webId: String): Set<String> =
+    podGrantsFacade.contextGrants(pod, podGrantsFacade.appGrants(pod.id, clientId, listOf(webId)))
+
+  /**
+   * Whether the request's `authorization_details` ask for more or less than [current], the grants the
+   * token acts with (`SPS-AUTH-084`). Compared by what they allow, so `notes#read` beside
+   * `notes#read**` makes no difference.
+   */
+  private fun disagrees(pod: HostedPod, requested: Set<String>?, current: Set<String>): Boolean =
+    requested != null &&
+        !(podGrantsFacade.covers(pod, current, requested) && podGrantsFacade.covers(pod, requested, current))
 
   /** Called for a presented credential, never for an issuer discovering its own superseded row. */
   private fun refuseRefreshReuse(
@@ -749,6 +812,7 @@ class PodTokenExchange @Inject internal constructor(
       ),
       expiresInSeconds = PodTokenIssuer.USER_TOKEN_TTL_SECONDS,
       scopes = setOf(PUBLIC_READ_SCOPE),
+      grants = emptySet(),
     )
 
   /**
@@ -783,6 +847,7 @@ class PodTokenExchange @Inject internal constructor(
     webId: String,
     scopes: Set<String>,
     familyEndsAt: Instant?,
+    consentGeneration: Long,
   ): SignedAccessToken? {
     val ttlSeconds = accessTokenTtl(familyEndsAt) ?: return null
     val issued = podTokenIssuer.issueWithId(
@@ -791,6 +856,7 @@ class PodTokenExchange @Inject internal constructor(
       clientId = clientId,
       scopes = scopes,
       ttlSeconds = ttlSeconds,
+      consentGeneration = consentGeneration,
     )
     return SignedAccessToken(issued.token, ttlSeconds, issued.jti)
   }
@@ -799,6 +865,7 @@ class PodTokenExchange @Inject internal constructor(
     accessToken: SignedAccessToken?,
     scopes: Set<String>,
     refreshToken: String?,
+    grants: Set<String>,
   ): PodTokenResult {
     // Refused here only in the millisecond the deadline itself falls on: `RefreshTokenStore.lookup`
     // compares with `isBefore`, so a row is still ACTIVE exactly at its expiry, and the clamp holds
@@ -811,11 +878,17 @@ class PodTokenExchange @Inject internal constructor(
       expiresInSeconds = accessToken.ttlSeconds,
       scopes = scopes,
       refreshToken = refreshToken,
+      grants = grants,
     )
   }
 
   private companion object {
     private val logger = KotlinLogging.logger {}
+
+    val OTHER_GRANTS_REQUESTED = PodTokenResult.Refused(
+      OAuthErrorCode.INVALID_AUTHORIZATION_DETAILS,
+      "a token acts with the current grants; leave authorization_details out or name exactly those",
+    )
   }
 }
 
@@ -845,6 +918,11 @@ internal sealed interface PodTokenResult {
      * success shapes differ here and why making them agree would narrow this one.
      */
     val statesEmptyScope: Boolean = false,
+    /**
+     * The context grants the app holds for this person at this moment, or `null` where the answer
+     * reports none: a service's, unless its request named them.
+     */
+    val grants: Set<String>? = null,
   ) : PodTokenResult
 
   data class Refused(val code: OAuthErrorCode, val description: String) : PodTokenResult

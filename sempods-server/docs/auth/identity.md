@@ -32,8 +32,8 @@ An identity-service token cannot be used as a pod access token. Sessions are iso
 even when two pods share one host. [Sign-out](connections.md#signing-out) also applies per pod.
 
 The signed-in owner can approve all contexts. An app does not inherit owner authority just
-because its token names the owner: it needs grants or an explicitly approved capability such as
-[`contexts:manage`](oauth.md#managing-contexts).
+because its token names the owner: it needs [grants](oauth.md#asking-for-named-areas) or an
+explicitly approved capability such as [`service-clients:manage`](oauth.md#managing-service-clients).
 
 ### Equivalent identities
 

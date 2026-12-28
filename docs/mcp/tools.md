@@ -46,7 +46,7 @@ Argument: `reauthorize: boolean` (optional, default `false`).
 Returns the contexts (named graphs) this session can see, with the
 permission level on each. None of `read`, `write` and `manage` implies
 another. An entry with `manage` alone administers the
-context and reads or writes nothing — from a `manage**` grant or the owner's
+context and reads or writes nothing — from a `manage**` grant or a service's
 [`contexts:manage`](../../sempods-server/docs/auth/oauth.md#managing-contexts) authority — and is
 no reason to reauthorize for data. One with `write` and no `read` takes
 writes, and every read of it comes back empty.

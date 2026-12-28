@@ -108,7 +108,6 @@ class PodSignInCompletion @Inject internal constructor(
             clientId = pending.clientId,
             redirectUri = pending.redirectUri,
             state = pending.clientState,
-            authority = pending.serviceAuthority,
             // What the flow wrote when it parked the request, after reading it: nothing to refuse.
             terms = PodAuthorizeTerms.Read(
               responseType = setOf("code"),
@@ -116,6 +115,7 @@ class PodSignInCompletion @Inject internal constructor(
               codeChallengeMethod = pending.codeChallengeMethod,
               prompt = OAuthSyntax.parsePrompt(pending.prompt),
               scopes = OAuthSyntax.parseScope(pending.scope),
+              details = pending.requestedGrants?.let(PodAuthorizationDetails::Requested),
             ),
           ),
           session = session,

@@ -458,6 +458,90 @@
       "withdrawn": false
     },
     {
+      "id": "SPS-AUTH-074",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "An authorization server that accepts authorization details of the type `https://schema.sempods.org/authorization/context-access` MUST list this type in `authorization_details_types_supported` of its [metadata](#SPS-AUTH-066).",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-075",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "An authorization server that lists this type MUST answer `invalid_authorization_details` to an authorization request whose `authorization_details` is an empty array.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-076",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "The pod MUST bind that token to the authorization request its screen shows.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-077",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "When the person confirms an ordinary consent, the pod MUST replace the application's grants with the result of [`SPS-GRANT-013`](grants.md#SPS-GRANT-013) for the confirmed selection.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-078",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "When the person confirms a named consent, the pod MUST add the result of [`SPS-GRANT-013`](grants.md#SPS-GRANT-013) to the application's grants.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-079",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "A named consent MUST offer only access that the request covers and the person can delegate.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-080",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "Where a named consent offers a grant anchored at the context namespace, the person MUST be able to decide on it separately from everything else.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-081",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "The pod MUST leave the application's grants and connections as they are in each of these cases:",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-082",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "When a consent widens the reach of the application's `manage**` grants, the pod MUST end every earlier connection of this application and this person on this pod.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-083",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "An authorization server that lists the type of [`SPS-AUTH-074`](#SPS-AUTH-074) MUST return `authorization_details` on every successful code exchange and refresh.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-084",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "An authorization server that lists the type of [`SPS-AUTH-074`](#SPS-AUTH-074) MUST answer `invalid_authorization_details` to a token request whose `authorization_details` ask for more or less than the current grants the token acts with.",
+      "withdrawn": false
+    },
+    {
+      "id": "SPS-AUTH-085",
+      "part": "core",
+      "chapter": "spec/core/auth.md",
+      "summary": "Where a request with `authorization_details` asks for access that the application's grants do not cover, the pod MUST ask the person.",
+      "withdrawn": false
+    },
+    {
       "id": "SPS-CORE-001",
       "part": "core",
       "chapter": "spec/core/index.md",

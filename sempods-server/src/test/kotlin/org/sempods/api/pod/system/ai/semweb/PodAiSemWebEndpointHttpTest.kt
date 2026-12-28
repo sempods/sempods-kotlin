@@ -103,7 +103,7 @@ class PodAiSemWebEndpointHttpTest : SempodsIntegrationTest() {
   @Test
   fun `an authority for one named operation does not reach the routes`() {
     val pod = sempodsTestFactory.newPod()
-    val manager = mintContextsManagerToken(pod.name, webId = pod.owner)
+    val manager = mintServiceClientsManagerToken(pod.name, webId = pod.owner)
 
     for (route in routes) {
       val answer = post(pod.name, route, "Bearer $manager")

@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import org.sempods.SempodsIntegrationTest
 import org.sempods.api.pod.system.auth.DelegatedAccessFlow.ConsentPage
 import org.sempods.commons.identity.WebIdUriDeriver
+import org.sempods.commons.okhttp.TestHttpResponse
 import org.sempods.pods.contexts.persist.PodContextsDao
 import org.sempods.pods.grants.PUBLIC_READ_SCOPE
 import org.sempods.pods.grants.PodGrantsFacade
@@ -92,7 +93,7 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
     val late = owned.context("late")
     val posted = flow.submit(page, owned.cookie, scopes = setOf("$notes#write"), extra = listOf("scope" to "$late#read"))
 
-    assertEquals("invalid_scope", flow.query(posted)["error"], posted.getHeader("Location"))
+    assertRefusedInPlace(posted)
     assertEquals(setOf("$notes#read"), grants(owned, app), "the grants stay as they were")
   }
 
@@ -112,7 +113,7 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
 
     val posted = flow.submit(page, signIn(owned.pod.name, bob).cookie, scopes = emptySet(), extra = listOf("scope" to "$notes#write"))
 
-    assertEquals("invalid_scope", flow.query(posted)["error"], posted.getHeader("Location"))
+    assertRefusedInPlace(posted)
     assertEquals(emptySet(), podGrantsFacade.appGrants(owned.pod.podId(), app.clientId, listOf(bob)).filterTo(mutableSetOf()) { '#' in it })
   }
 
@@ -127,7 +128,7 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
       newContexts = mapOf("fine/one" to setOf("read"), "apps/claimed" to setOf("read")),
     )
 
-    assertEquals("invalid_request", flow.query(posted)["error"], posted.getHeader("Location"))
+    assertRefusedInPlace(posted)
     val contexts = podContextsDao.fetchByPod(checkNotNull(owned.pod.id)).map { it.contextUri }
     assertTrue(contexts.none { it.endsWith("/fine/one") || it.endsWith("/apps/claimed") }, "$contexts")
     assertEquals(emptySet(), grants(owned, app))
@@ -147,7 +148,7 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
       extra = listOf("new_context" to "theirs", "new_context_scope" to "theirs#read"),
     )
 
-    assertEquals("invalid_request", flow.query(posted)["error"], posted.getHeader("Location"))
+    assertRefusedInPlace(posted)
     val contexts = podContextsDao.fetchByPod(checkNotNull(owned.pod.id)).map { it.contextUri }
     assertTrue(contexts.none { it.endsWith("/theirs") }, "$contexts")
   }
@@ -162,7 +163,7 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
 
     val posted = flow.submit(page, owned.cookie, scopes = emptySet(), newContexts = mapOf("later" to setOf("write")))
 
-    assertEquals("invalid_request", flow.query(posted)["error"], posted.getHeader("Location"))
+    assertRefusedInPlace(posted)
     assertEquals(emptySet(), grants(owned, app))
   }
 
@@ -181,11 +182,11 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
       ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, state = "r")), owned.cookie,
       extra = listOf("scope" to "${owned.context("unseen")}#read"),
     )
-    assertEquals("invalid_scope", flow.query(refused)["error"])
+    assertRefusedInPlace(refused)
     assertEquals(setOf("$notes#read"), grants(owned, app), "a refused submission changes nothing")
 
     val empty = flow.submit(ConsentPage.of(flow.authorize(owned.pod, app, owned.cookie, state = "e")), owned.cookie, scopes = emptySet())
-    assertEquals(mapOf("error" to "access_denied", "error_description" to "app disconnected", "state" to "e", "iss" to flow.podBase(owned.pod)), flow.query(empty))
+    assertEquals(mapOf("error" to "consent_required", "error_description" to "app disconnected", "state" to "e", "iss" to flow.podBase(owned.pod)), flow.query(empty))
     assertEquals(emptySet(), grants(owned, app), "confirming nothing ends the access")
   }
 
@@ -224,6 +225,13 @@ class DelegatedConsentBindingHttpTest : SempodsIntegrationTest() {
   }
 
   // ── Fixture ─────────────────────────────────────────────────────────────────
+
+  /** `SPS-AUTH-076`: a page of the pod's own, and nothing sent to the client. */
+  private fun assertRefusedInPlace(response: TestHttpResponse) {
+    assertEquals(400, response.statusCode, "${response.getHeader("Location")} ${response.responseBody}")
+    assertNull(response.getHeader("Location"))
+    assertTrue("this selection cannot be saved and nothing was changed" in response.responseBody, response.responseBody)
+  }
 
   private inner class Owned(val pod: PodDbo, val webId: String) {
     val cookie: String get() = signIn(pod.name, webId).cookie

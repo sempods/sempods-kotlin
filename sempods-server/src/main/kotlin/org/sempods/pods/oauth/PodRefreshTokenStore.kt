@@ -63,6 +63,9 @@ class PodRefreshTokenStore internal constructor(
    * @param familyOrder the immutable issuance order, shared by every row of a family. Allocated
    *   atomically in MongoDB before seeding, independent of clocks and rotations. Zero denotes a
    *   family issued before this field existed; new families always sort after those families.
+   * @param consentGeneration the consent generation the connection began under
+   *   (`PodConsentDecisionStore.Decision`), shared by every row of the family. Zero for a family
+   *   issued before this field existed.
    */
   internal data class Owner(
     val pod: PodId,
@@ -70,6 +73,7 @@ class PodRefreshTokenStore internal constructor(
     val clientId: String,
     val webId: String,
     val familyOrder: Long = 0,
+    val consentGeneration: Long = 0,
   )
 
   private val tokens = db.getCollection(collectionName)
@@ -87,6 +91,7 @@ class PodRefreshTokenStore internal constructor(
       put(FIELD_CLIENT_ID, it.clientId)
       put(FIELD_WEB_ID, it.webId)
       put(FIELD_FAMILY_ORDER, it.familyOrder)
+      put(FIELD_CONSENT_GENERATION, it.consentGeneration)
     },
     clock = clock,
     readOwner = {
@@ -96,6 +101,7 @@ class PodRefreshTokenStore internal constructor(
         clientId = getString(FIELD_CLIENT_ID),
         webId = getString(FIELD_WEB_ID),
         familyOrder = getLong(FIELD_FAMILY_ORDER) ?: 0L,
+        consentGeneration = getLong(FIELD_CONSENT_GENERATION) ?: 0L,
       )
     },
   )
@@ -121,6 +127,7 @@ class PodRefreshTokenStore internal constructor(
     REUSE("reuse"),
     WITHDRAWN_GRANT("withdrawn grant"),
     CONSENT_CHANGED("consent changed"),
+    ADMINISTRATION_WIDENED("administration widened", "connection ended: the app has since been given more to manage"),
     RETIRED("retired"),
     SIGN_OUT("sign-out"),
     REAUTHORIZATION("reauthorization"),
@@ -161,6 +168,8 @@ class PodRefreshTokenStore internal constructor(
    *
    * No `ttlSeconds` beside it. The class decides how long the family lives, and a second lever next
    * to it is how a caller would set one of the two numbers and forget the other.
+   *
+   * @param consentGeneration see [Owner.consentGeneration].
    */
   internal fun issueNewFamily(
     pod: PodId,
@@ -169,10 +178,18 @@ class PodRefreshTokenStore internal constructor(
     webId: String,
     scopes: Set<String>,
     lifetime: Lifetime,
+    consentGeneration: Long = 0,
   ): RefreshTokenStore.Issued<Owner> {
     val terms = termsOf(lifetime)
     return store.issueNewFamily(
-      owner = Owner(pod = pod, podName = podName, clientId = clientId, webId = webId, familyOrder = nextFamilyOrder()),
+      owner = Owner(
+        pod = pod,
+        podName = podName,
+        clientId = clientId,
+        webId = webId,
+        familyOrder = nextFamilyOrder(),
+        consentGeneration = consentGeneration,
+      ),
       scopes = scopes,
       kind = lifetime.kind,
       endsAt = clock().plus(terms.absolute),
@@ -513,5 +530,6 @@ class PodRefreshTokenStore internal constructor(
     /** The aggregation's output field in [lastIssuedPerConnection]; never stored. */
     const val FIELD_LAST_ISSUED = "lastIssued"
     const val FIELD_FAMILY_ORDER = "familyOrder"
+    const val FIELD_CONSENT_GENERATION = "consentGeneration"
   }
 }

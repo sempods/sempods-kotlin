@@ -234,7 +234,7 @@ optional `context-management` module, ships as `:sempods-context-management`. Th
 registry's reads, and the module adds `PUT` and `DELETE` on the same path. Its
 `ContextManagementModule` sets a Guice `OptionalBinder` the server declares
 (`ContextManagementInstalled`), and the server reads that signal to decide what it advertises:
-without the module there is no `contexts:manage` to request
+without the module no service is offered `contexts:manage`
 ([Managing contexts](../../sempods-server/docs/auth/oauth.md#managing-contexts)). A `manage**` grant is
 reported in the registry with or without the module (`SPS-CTX-034`).
 Who may manage a context, the naming rules and what deleting one removes stay in the server,

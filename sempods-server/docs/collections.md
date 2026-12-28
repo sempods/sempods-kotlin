@@ -73,6 +73,10 @@ disconnect. `consent` records the version of the consent text the person approve
 (`PrivilegedAuthorityRows.consentTextOf`); a row without it reads as the first,
 `PrivilegedAuthorityRows.FIRST_CONSENT`.
 
+`oauth.consentLeases` holds one row per app and pod while a consent submission for it is saved:
+`_id` is the pod's id and the client ID, `holder` the submission. The next one waits until the row is
+deleted or past `expiresAt`, where a TTL index removes it. An operator may delete its rows.
+
 `oauth.clientAssertionJtis` holds the `jti`s `did:web` services spent on client assertions and
 software statements. `_id` is the SHA-256 of issuer and `jti`; the insert is the check, so of two
 requests with one assertion only one succeeds. A TTL index on `expiresAt` removes a row after seven

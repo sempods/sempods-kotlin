@@ -8,8 +8,8 @@
         <p><span th:replace="~{consent-ui :: t('ongoingNote')}"></span></p>
       </div>
       <div th:if="${manageAreas}">
-        <h2 th:insert="~{consent-ui :: t(${service ? 'ongoing' : 'beyond'})}"></h2>
-        <p th:insert="~{consent-ui :: t(${service ? 'serviceBeyond' : 'beyondNote'})}"></p>
+        <h2 th:insert="~{consent-ui :: t('ongoing')}"></h2>
+        <p th:insert="~{consent-ui :: t('serviceBeyond')}"></p>
       </div>
       <div th:if="${!management and !manageAreas}">
         <h2><span th:replace="~{consent-ui :: t('oneHour')}"></span></h2>
@@ -30,12 +30,11 @@
           <li><svg aria-hidden="true"><use href="#globe"/></svg> <span th:replace="~{consent-ui :: t('publish')}"></span></li>
           <li><svg aria-hidden="true"><use href="#trash"/></svg> <span th:replace="~{consent-ui :: t('delete')}"></span></li>
         </th:block>
-        <li id="sharing" th:if="${management or (manageAreas and othersAccess and !service)}"><svg aria-hidden="true"><use href="#people"/></svg> <span th:replace="~{consent-ui :: t('sharing')}"></span></li>
-        <li th:if="${manageAreas and othersAccess and service}"><svg aria-hidden="true"><use href="#people"/></svg> <span th:replace="~{consent-ui :: t('areaService')}"></span></li>
+        <li id="sharing" th:if="${management}"><svg aria-hidden="true"><use href="#people"/></svg> <span th:replace="~{consent-ui :: t('sharing')}"></span></li>
+        <li th:if="${manageAreas and othersAccess}"><svg aria-hidden="true"><use href="#people"/></svg> <span th:replace="~{consent-ui :: t('areaService')}"></span></li>
       </th:block>
     </ul>
     <p class="sub pad" th:unless="${clients}" th:insert="~{consent-ui :: t(${management ? 'serviceLimited' : 'noRead'})}"></p>
-    <th:block th:if="${manageAreas and !service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
     <div class="agreement" th:if="${!management or !held or renewable}">
       <label class="choice">
         <th:block th:if="${management}">
@@ -44,11 +43,10 @@
         </th:block>
         <th:block th:if="${manageAreas}">
           <input type="checkbox" required name="scope" th:value="${namespaceGrant}" id="areasToggle"/>
-          <span th:replace="~{consent-ui :: t(${service ? 'ackServiceAll' : 'ackAll'})}"></span>
+          <span th:replace="~{consent-ui :: t('ackServiceAll')}"></span>
         </th:block>
         <th:block th:if="${!management and !manageAreas}">
-          <input type="checkbox" required name="scope" th:value="${feature}"
-                 th:id="${clients ? 'managementToggle' : 'contextsManagementToggle'}"/>
+          <input type="checkbox" required name="scope" th:value="${feature}" id="managementToggle"/>
           <span th:replace="~{consent-ui :: t('ackHour')}"></span>
         </th:block>
       </label>

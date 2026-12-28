@@ -80,6 +80,14 @@ class SempodsPodAuthorization(
    * [scope] is space-separated, as it goes on the wire. [state] is the caller's, and comes back with
    * the answer; make it unguessable and check it with [readRedirect].
    *
+   * To ask for areas by name (SPS-AUTH-075), add the parameter to the URL:
+   *
+   * ```java
+   * consent.newBuilder().addQueryParameter("authorization_details", details).build();
+   * ```
+   *
+   * The token response says what was approved ([SempodsPodTokens.authorizationCodeJson]).
+   *
    * @throws IllegalArgumentException when [redirectUri] is not a URI, or its query carries a member of
    *   the authorization answer.
    */

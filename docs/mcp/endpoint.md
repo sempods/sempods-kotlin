@@ -232,8 +232,9 @@ Notes:
   `PodConnection.displayName`. `description` is `PodDbo.description` when set.
 - `scopes_supported` is the whole of what a client may put in `scope`. It
   is short because per-context permissions are grants — agreed in the
-  consent dialog and resolved per request, never asked for through
-  `scope` — and it carries `offline_access`, the durable-connection
+  consent dialog, asked for by name in
+  [`authorization_details`](../../sempods-server/docs/auth/oauth.md#asking-for-named-areas)
+  and resolved per request — and it carries `offline_access`, the durable-connection
   extension ([User connections](../../sempods-server/docs/auth/connections.md#offline_access)).
   `openid` is absent: a pod issues no `id_token`.
 
@@ -251,6 +252,7 @@ Authorization-server metadata (RFC 8414):
   "scopes_supported":                      ["public-read", "offline_access"],
   "code_challenge_methods_supported":      ["S256"],
   "token_endpoint_auth_methods_supported": ["none", "client_secret_basic", "private_key_jwt"],
+  "authorization_details_types_supported": ["https://schema.sempods.org/authorization/context-access"],
   "sempods_service_management_scopes":     ["contexts:manage", "grants:manage"]
 }
 ```

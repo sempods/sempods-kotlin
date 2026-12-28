@@ -33,6 +33,7 @@ import org.sempods.admin.AdminAuthorizer
 import org.sempods.pods.grants.GrantStorePodAuthorizer
 import org.sempods.pods.grants.PodAuthorizer
 import org.sempods.pods.oauth.PodConsentDecisionStore
+import org.sempods.pods.oauth.PodConsentLeases
 import org.sempods.pods.oauth.PodManagementAuthorityStore
 import org.sempods.pods.oauth.DynamicClientRegistrationDao
 import org.sempods.pods.oauth.DynamicClientStore
@@ -263,6 +264,7 @@ class SempodsModule : BaseModule() {
     bind<TemplateRenderer>().asSingleton()
     bind<OAuthSigningKeyDao>().asSingleton()
     bind<PodConsentDecisionStore>().asSingleton()
+    bind<PodConsentLeases>().asSingleton()
     bind<PodManagementAuthorityStore>().asSingleton()
     bind<ClientAssertionJtiStore>().asSingleton()
     bind<DidWebClientAuthentication>().asSingleton()

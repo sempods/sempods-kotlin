@@ -120,7 +120,7 @@ class PodGrantsEndpointHttpTest : SempodsIntegrationTest() {
     for (bearer in listOf(
       mintOwnerPodToken(owned.pod.name, owned.webId),
       mintScopedToken(owned.pod.name, listOf("$notes#read"), webId = bob),
-      mintContextsManagerToken(owned.pod.name, owned.webId),
+      mintServiceClientsManagerToken(owned.pod.name, owned.webId),
     )) {
       for (response in everyRoute(owned, notes, bearer)) {
         assertEquals(403, response.statusCode, response.responseBody)

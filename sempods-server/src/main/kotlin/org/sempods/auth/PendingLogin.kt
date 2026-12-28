@@ -11,7 +11,7 @@ package org.sempods.auth
  *   into another sign-in.
  * @param redirectUri `null` only on a service consent opened without one.
  */
-data class PendingLogin(
+data class PendingLogin @JvmOverloads constructor(
   val clientId: String,
   val redirectUri: String?,
   val clientState: String?,
@@ -21,8 +21,10 @@ data class PendingLogin(
   val codeChallengeMethod: String?,
   /** Whether this is a parked service consent for the service [clientId]; else an `/authorize`. */
   val serviceConsent: Boolean = false,
-  /** The `authority` to resume on either consent route. The stored field keeps its original name. */
+  /** The `authority` a parked service consent asked for; `null` on an `/authorize`. */
   val serviceAuthority: String? = null,
+  /** The grants an `/authorize` named in `authorization_details`; `null` where it sent none. */
+  val requestedGrants: Set<String>? = null,
 ) {
   /**
    * Where a sign-in that failed is reported: [redirectUri] for an `/authorize`, and nowhere for a

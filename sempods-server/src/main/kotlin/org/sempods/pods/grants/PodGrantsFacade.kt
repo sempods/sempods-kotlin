@@ -92,6 +92,27 @@ class PodGrantsFacade @Inject constructor(
   internal fun appGrants(pod: PodId, appId: String, webIds: Collection<String>): Set<String> =
     podGrantsDao.fetchGrantStrings(pod.objectId(), appId, webIds.toList())
 
+  /** The grants on contexts and on the namespace among [grants], as stored; `public-read` is none. */
+  internal fun contextGrants(pod: HostedPod, grants: Collection<String>): Set<String> =
+    podContextPermissionResolver.parse(grants, pod.baseUrl).mapTo(linkedSetOf()) { it.raw }
+
+  /** Whether each of [wanted] is backed whole by one of [held] ([GrantReach.backs]). Context grants only. */
+  internal fun covers(pod: HostedPod, held: Collection<String>, wanted: Collection<String>): Boolean {
+    val reach = GrantReach(pod.baseUrl)
+    val standing = podContextPermissionResolver.parse(held, pod.baseUrl)
+    return podContextPermissionResolver.parse(wanted, pod.baseUrl).all { reach.backs(standing, it) }
+  }
+
+  /**
+   * Whether [after] administers anything [before] did not. Judged over reach, contexts that do not
+   * exist yet included, so `manage**` on the namespace widens one on every registered context
+   * (`SPS-AUTH-082`).
+   */
+  internal fun widensAdministration(pod: HostedPod, before: Collection<String>, after: Collection<String>): Boolean {
+    val administers = podContextPermissionResolver.parse(after, pod.baseUrl).filter { it.permission.administers }
+    return !covers(pod, before, administers.map { it.raw })
+  }
+
   /**
    * [webIds], plus every URI [webId]'s rows for [appId] were consented under
    * ([PodGrantDbo.subjectUris]). A check of whether those rows are still backed judges them over
@@ -421,13 +442,14 @@ class PodGrantsFacade @Inject constructor(
   // ── recipient level: what an app or a service may do ─────────────────────────
 
   /**
-   * Replaces the grants named by [GrantRecipient.Delegation.part], or all grants for a service.
-   * [grantedBy] is the deciding person's WebID. [GrantRecipient] states each recipient's conflict rule.
+   * Makes [selection] the recipient's grants, or adds it to them where the recipient says so
+   * ([GrantRecipient.Delegation.adds]). [grantedBy] is the deciding person's WebID. [GrantRecipient]
+   * states each recipient's conflict rule.
    *
    * **Checks again after writing**, because a revocation or context deletion can land between the
    * caller's read and this write, and its cascade then finds nothing to sweep. With no transaction
    * (standalone Mongo), both sides write first and check second, so one always sees the other.
-   * [GrantReplacement.Replaced.granted] is what survived that check.
+   * [GrantReplacement.Replaced.granted] is what the recipient holds after that check.
    *
    * - A delegation is re-derived from the person's authority ([cascadeToAppGrants]), for the app it
    *   is given to alone. That is all the race can leave unbacked: the revocation's own cascade has
@@ -475,14 +497,13 @@ class PodGrantsFacade @Inject constructor(
     selection: Set<String>,
     grantedBy: String,
   ): GrantReplacement.Replaced {
-    val reach = GrantReach(pod.baseUrl)
-    // Do not copy the other screen's grants out of a snapshot. A concurrent withdrawal must stand.
-    if (recipient.part == GrantRecipient.Part.MANAGEMENT) {
-      require(selection == setOf(reach.manageAll))
+    // Added row by row, never as a replace with the held grants copied in: a withdrawal landing
+    // beside this must stand.
+    if (recipient.adds) {
       podGrantsDao.addGrants(pod.id.objectId(), recipient.clientId, recipient.webId, selection, recipient.aliases, grantedBy)
+      // A row that stood already keeps the URIs it was consented under, and gains this sign-in's.
+      podGrantsDao.addSubjectUris(pod.id.objectId(), recipient.clientId, recipient.webId, recipient.aliases)
     } else {
-      val preserve = if (recipient.part == GrantRecipient.Part.DATA) reach.namespaceGrants else emptySet()
-      require(preserve.none(selection::contains))
       podGrantsDao.replaceGrants(
         podId = pod.id.objectId(),
         appId = recipient.clientId,
@@ -490,7 +511,6 @@ class PodGrantsFacade @Inject constructor(
         grants = selection,
         subjectUris = recipient.aliases,
         grantedBy = grantedBy,
-        preserve = preserve,
       )
     }
 
@@ -501,7 +521,7 @@ class PodGrantsFacade @Inject constructor(
     )
     // Re-read rather than subtract where the cascade changed anything: it reports counts, and the
     // caller needs the exact surviving set to decide whether issuing a token still makes sense.
-    val stored = if (cascade.deletedAppGrants == 0L && recipient.part == GrantRecipient.Part.ALL) {
+    val stored = if (cascade.deletedAppGrants == 0L && !recipient.adds) {
       selection
     } else {
       podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId)).toSet()
