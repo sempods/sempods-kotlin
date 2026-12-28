@@ -55,9 +55,12 @@ those of the WebID in its token. Alice has linked `/e/91c2` and `/oidc/7b40`:
 | Clears `notes#read` in the ordinary dialog, signed in as either | It under neither |
 | Connected it under each before she linked them, then approves `family#read` for a [named area](oauth.md#asking-for-named-areas) | Both earlier sets and `family#read` under both |
 
+In the last row the app may gain management under one of the two WebIDs. Its
+[connections there then end](oauth.md#when-an-app-may-manage-more), and the dialog says so.
+
 A later sign-in with fewer aliases revokes nothing by itself. What Alice then clears in the ordinary
-dialog also goes under the WebIDs an earlier consent recorded. What she gives does not reach them, as
-the link may have been removed.
+dialog also goes under the WebIDs an earlier consent recorded, and any answer of hers refuses the
+codes issued under them before. What she gives does not reach them, as the link may have been removed.
 
 [OidcRelyingParty](../../../sempods-auth-core/src/main/kotlin/org/sempods/auth/core/OidcRelyingParty.kt)
 owns claim validation and the trust switch;

@@ -484,6 +484,28 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
     assertEquals(alone.grants(setOf("notes#read")), linked.held(DID_WEB))
   }
 
+  @TestFactory
+  fun `an answer refuses the code from before it under a URI the sign-in no longer names`(): List<DynamicTest> =
+    listOf("ordinary", "named", "privileged").map { kind ->
+      dynamicTest(kind) {
+        val pod = scenario().pod
+        val (_, linked) = linked(pod)
+        val pending = linked.approve(DID_WEB, setOf("notes#read", "family#read"), named = true)
+
+        val alone = scenario(pod = pod, webId = pod.owner)
+        when (kind) {
+          "ordinary" -> alone.approve(DID_WEB, setOf("notes#read"), named = false)
+          "named" -> alone.approve(DID_WEB, setOf("family-archive#read"), named = true)
+          else -> {
+            val page = ConsentPage.of(alone.authorize(DID_WEB, details = null, scope = SERVICE_CLIENTS_MANAGE_SCOPE))
+            flow.codeFrom(flow.submit(page, alone.cookie, setOf(SERVICE_CLIENTS_MANAGE_SCOPE)))
+          }
+        }
+
+        assertEquals("invalid_grant", alone.error(flow.exchangeCode(pod, DID_WEB, pending)))
+      }
+    }
+
   @Test
   fun `another lifetime or more access to data leaves the other devices connected`() {
     val s = scenario()
@@ -676,6 +698,36 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
       assertTrue(sentence in s.authorize(DID_WEB, details = null, language = language).responseBody, language)
     }
   }
+
+  @TestFactory
+  fun `either dialog says that joining what the app holds under two URIs ends connections`(): List<DynamicTest> =
+    listOf(true, false).map { named ->
+      dynamicTest(kind(named)) {
+        val pod = scenario().pod
+        val other = "https://id.test/oidc/${pod.name}"
+        scenario(pod = pod, webId = other, person = setOf("family#manage**")).connect(DID_WEB, setOf("family#manage**"))
+        val (alice, _) = linked(pod)
+        val details = if (named) detailsOf(alice.grant("family-archive#read")) else null
+        fun page(language: String) = alice.authorize(DID_WEB, details, prompt = "consent", language = language)
+
+        assertFalse(ConsentPage.of(page("en")).has("joinsLinked"), "no connection under the owner's URI yet")
+
+        val phone = scenario(pod = pod, webId = pod.owner).connect(DID_WEB, setOf("notes#read"))
+        for ((language, sentence) in mapOf(
+          "en" to "Where it may then manage more than before, its earlier connections end",
+          "de" to "Wo sie dadurch mehr verwalten darf als bisher, enden ihre früheren Verbindungen",
+        )) {
+          assertTrue(sentence in page(language).responseBody.substringAfter("id=\"joinsLinked\"", ""), language)
+        }
+
+        // Confirmed as it opens, the ordinary dialog posts what it shows as held.
+        val confirmed = if (named) setOf("family-archive#read") else setOf("notes#read", "family#manage**")
+        alice.approve(DID_WEB, confirmed, named = named)
+        alice.assertEnded(DID_WEB, phone)
+
+        assertFalse(ConsentPage.of(page("en")).has("joinsLinked"), "the app holds the same under both now")
+      }
+    }
 
   @Test
   fun `the page looks the same whether a context is missing or out of the person's reach`() {

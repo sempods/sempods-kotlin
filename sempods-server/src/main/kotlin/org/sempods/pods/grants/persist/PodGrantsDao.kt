@@ -157,6 +157,12 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
       .map { it.getString(PodGrantDboFields.scope) }
       .toSet()
 
+  /** [fetchGrantStrings], apart for each of [webIds] the app holds a grant under. */
+  internal fun fetchGrantStringsByWebId(podId: ObjectId, appId: String, webIds: Collection<String>): Map<String, Set<String>> =
+    grantRows.find(appFilter(podId, appId, webIds))
+      .groupBy({ it.getString(PodGrantDboFields.webId) }, { it.getString(PodGrantDboFields.scope) })
+      .mapValues { (_, grants) -> grants.toSet() }
+
   /**
    * Every row on [podId] belonging to a person identified by any of [webIds], **across all apps**.
    *

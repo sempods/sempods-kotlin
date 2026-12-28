@@ -20,12 +20,14 @@ import org.sempods.pods.oauth.ConnectionTerms
  *   the dialog cannot state a term the deployment does not keep.
  * @param disconnectAvailable whether this app holds anything for this person — whether the way out
  *   is worth offering.
+ * @param joiningEndsConnection whether confirming the dialog as it opens ends a connection of the app,
+ *   because it holds different grants under the person's linked WebIDs ([ConsentSubjects]).
  * @param privilegedFeatures the privileged feature scopes this request asked for, in the order the
  *   dialog shows them — empty on an ordinary authorization. Each is offered unticked: a person
  *   approves a capability like managing the pod's service clients by choosing it, never by leaving a box
  *   as it was found.
  * @param managesAll whether this app already holds `manage**` on the context namespace for the
- *   signed-in WebID, and [readsAll] whether it holds `read**` there. An ordinary dialog shows each as
+ *   person, and [readsAll] whether it holds `read**` there. An ordinary dialog shows each as
  *   a ticked box, which the person can clear.
  * @param contextLifecycle whether this pod serves context creation, changes and deletion.
  * @param durableSuggested whether the longer duration comes from the request and no previous choice.
@@ -52,6 +54,7 @@ internal data class PodConsentScreen(
   val sessionTerms: ConnectionTerms,
   val durableTerms: ConnectionTerms,
   val disconnectAvailable: Boolean,
+  val joiningEndsConnection: Boolean,
   val privilegedFeatures: List<String>,
   val manageGivesAccess: Boolean,
   val contextLifecycle: Boolean,

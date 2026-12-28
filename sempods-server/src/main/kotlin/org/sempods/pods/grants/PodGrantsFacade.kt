@@ -92,6 +92,10 @@ class PodGrantsFacade @Inject constructor(
   internal fun appGrants(pod: PodId, appId: String, webIds: Collection<String>): Set<String> =
     podGrantsDao.fetchGrantStrings(pod.objectId(), appId, webIds.toList())
 
+  /** [appGrants], apart for each of [webIds] the app holds a grant under. */
+  internal fun appGrantsByUri(pod: PodId, appId: String, webIds: Collection<String>): Map<String, Set<String>> =
+    podGrantsDao.fetchGrantStringsByWebId(pod.objectId(), appId, webIds)
+
   /** The grants on contexts and on the namespace among [grants], as stored; `public-read` is none. */
   internal fun contextGrants(pod: HostedPod, grants: Collection<String>): Set<String> =
     podContextPermissionResolver.parse(grants, pod.baseUrl).mapTo(linkedSetOf()) { it.raw }
@@ -491,10 +495,10 @@ class PodGrantsFacade @Inject constructor(
    * they are what lets a later owner-level revocation find these rows when the owner-level grant was
    * written under an alias.
    *
-   * An addition also levels the person's WebIDs: a grant the app holds under one of them is written
-   * under the others. A withdrawal landing between that read and the write can be undone under the
-   * others. That needs two WebIDs linked since the app's last consent, and closing it needs grant
-   * writes serialized per pod ([#523](https://github.com/sempods/sempods-kotlin/issues/523)).
+   * **A known gap.** A withdrawal landing after [GrantRecipient.Delegation.joined] was read is undone
+   * under the WebIDs it is written to. That needs two WebIDs linked since the app's last consent.
+   * Closing it needs grant writes serialized per pod
+   * ([#523](https://github.com/sempods/sempods-kotlin/issues/523)).
    */
   private fun replaceDelegated(
     pod: HostedPod,
@@ -503,16 +507,13 @@ class PodGrantsFacade @Inject constructor(
     grantedBy: String,
   ): GrantReplacement.Replaced {
     val storedPodId = pod.id.objectId()
-    val webIds = recipient.sharedWith + recipient.webId
+    val webIds = recipient.alsoUnder + recipient.webId
     // Added row by row, never as a replace with the held grants copied in: a withdrawal landing
     // beside this must stand.
     if (recipient.adds) {
-      val held = webIds.associateWith { podGrantsDao.fetchGrantStrings(storedPodId, recipient.clientId, listOf(it)) }
-      val heldUnderAny = held.values.flatten().toSet()
-      held.forEach { (webId, here) ->
-        podGrantsDao.addGrants(
-          storedPodId, recipient.clientId, webId, selection + (heldUnderAny - here), recipient.aliases, grantedBy,
-        )
+      webIds.forEach { webId ->
+        val grants = selection + recipient.joined[webId].orEmpty()
+        podGrantsDao.addGrants(storedPodId, recipient.clientId, webId, grants, recipient.aliases, grantedBy)
         // A row that stood already keeps the URIs it was consented under, and gains this sign-in's.
         podGrantsDao.addSubjectUris(storedPodId, recipient.clientId, webId, recipient.aliases)
       }

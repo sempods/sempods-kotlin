@@ -177,6 +177,7 @@ class PodConsentFlow @Inject internal constructor(
     // every URI that names the person, as the grants listing groups them: an authority approved
     // under a WebID linked to this sign-in's is theirs too, and the disconnect ends it.
     val personUris = holders.personUris(pod, identity.allUris)
+    val subjects = ConsentSubjects(podGrantsFacade, pod, normalizedClientId, identity, known = personUris, named = named)
     val holdsAnything = appHoldings.holdsAnything(pod.id, normalizedClientId, personUris)
     if (transaction.disconnects != (standingDecision?.disconnects ?: 0L)) {
       logger.info {
@@ -217,6 +218,7 @@ class PodConsentFlow @Inject internal constructor(
         pod = pod,
         clientId = normalizedClientId,
         identity = identity,
+        subjects = subjects,
         form = form,
         request = request,
         target = redirectTarget,
@@ -246,7 +248,9 @@ class PodConsentFlow @Inject internal constructor(
       // Where the app now manages more, this ends the connections that began since
       // [endEarlierConnections] too: a silent code between the two would otherwise act with grants
       // approved after it.
-      val decision = recordDecision(pod, normalizedClientId, identity, form.durable, ended)
+      val decision = recordDecision(pod, normalizedClientId, identity, subjects) { uri ->
+        consentDecisionStore.record(pod.id, normalizedClientId, uri, form.durable, endsEarlier = uri in ended)
+      }
       val publicRead = PUBLIC_READ_SCOPE in persistedScopes
 
       logger.info {
@@ -273,18 +277,6 @@ class PodConsentFlow @Inject internal constructor(
         session = session,
       ).asResult()
     }
-
-    // One set of grants for the person: given under every WebID this sign-in names (`SPS-AUTH-052`).
-    // One it does not name, that an earlier consent recorded, only loses what the person cleared: its
-    // link may have been removed since, so nothing new is given there.
-    val recipient = GrantRecipient.Delegation(
-      clientId = normalizedClientId,
-      webId = identity.webId,
-      aliases = identity.allUris,
-      adds = named,
-      sharedWith = identity.webIds - identity.webId,
-      narrowed = personUris - identity.webIds,
-    )
 
     // ── The grant selection, which every consent dialog shares ────────────
     // A screen that did not say what `manage**` lets the app do with others' access posts none: the
@@ -320,9 +312,8 @@ class PodConsentFlow @Inject internal constructor(
     }
 
     // Refuse an unusable selection before writing it.
-    val kept = if (named) podGrantsFacade.appGrants(pod.id, normalizedClientId, identity.webIds) else emptySet()
     if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.all { it.permissions.isEmpty() } &&
-      !consentSelection.hasAccess(pod, kept + selection.scopes)
+      !consentSelection.hasAccess(pod, subjects.after(selection.scopes))
     ) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -336,12 +327,12 @@ class PodConsentFlow @Inject internal constructor(
     val applied = consentSelection.apply(
       pod = pod,
       selection = selection,
-      recipient = recipient,
+      recipient = subjects.recipient,
       approverUris = identity.allUris,
       approver = identity.webId,
       beforeWrite = { grants ->
         chosen = grants
-        ended = managingMore(pod, normalizedClientId, identity, personUris, after = kept + grants)
+        ended = subjects.ending(grants)
         if (ended.isNotEmpty()) endEarlierConnections(pod, normalizedClientId, ended)
       },
     )
@@ -372,34 +363,17 @@ class PodConsentFlow @Inject internal constructor(
   }
 
   /**
-   * The URIs whose connections end once the app holds [after]: every one of the person's where it
-   * manages more than under any of them (`SPS-AUTH-082`). Where one of them has it all, only the
-   * WebIDs that gain it now, such as one linked since.
-   */
-  private fun managingMore(
-    pod: HostedPod,
-    clientId: String,
-    identity: PersonIdentity,
-    personUris: Set<String>,
-    after: Set<String>,
-  ): Set<String> {
-    fun widens(webIds: Collection<String>) =
-      podGrantsFacade.widensAdministration(pod, before = podGrantsFacade.appGrants(pod.id, clientId, webIds), after = after)
-    return if (widens(personUris)) personUris else identity.webIds.filterTo(mutableSetOf()) { widens(listOf(it)) }
-  }
-
-  /**
-   * Ends every connection this app holds under [webIds], because it is about to manage more there than
-   * it did (`SPS-AUTH-082`). A connection acts with the app's current grants, so an earlier one would
-   * gain what is approved here, on a device the person may have forgotten.
+   * Ends every connection this app holds under [uris] ([ConsentSubjects.ending]), because it is about to
+   * manage more than it did (`SPS-AUTH-082`). A connection acts with the app's current grants, so an
+   * earlier one would gain what is approved here, on a device the person may have forgotten.
    *
    * **Before the grants are written**, so no earlier token acts with them. An exchange already under
    * way finds the moved mark when it checks after its write (`SPS-AUTH-063`).
    */
-  private fun endEarlierConnections(pod: HostedPod, clientId: String, webIds: Set<String>) {
-    webIds.forEach { consentDecisionStore.endConnections(pod.id, clientId, it) }
+  private fun endEarlierConnections(pod: HostedPod, clientId: String, uris: Set<String>) {
+    uris.forEach { consentDecisionStore.endConnections(pod.id, clientId, it) }
     val revoked = refreshTokenStore.revokeForUser(
-      pod.id, clientId, webIds, reason = PodRefreshTokenStore.RevocationReason.ADMINISTRATION_WIDENED,
+      pod.id, clientId, uris, reason = PodRefreshTokenStore.RevocationReason.ADMINISTRATION_WIDENED,
     )
     logger.info {
       "[oauth/consent] The app is given more to manage, so its earlier connections end: pod='${pod.name}', " +
@@ -425,6 +399,7 @@ class PodConsentFlow @Inject internal constructor(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
+    subjects: ConsentSubjects,
     form: PodConsentForm,
     request: ConsentRequest,
     target: Redirectable,
@@ -460,7 +435,10 @@ class PodConsentFlow @Inject internal constructor(
       return failed(target, OAuthErrorCode.ACCESS_DENIED, "'$asked' declined", state)
     }
 
-    val decision = recordDecisionWithoutLifetime(pod, clientId, identity)
+    // No lifetime question was put to the person, so none is answered.
+    val decision = recordDecision(pod, clientId, identity, subjects) { uri ->
+      consentDecisionStore.recordWithoutLifetime(pod.id, clientId, uri)
+    }
     logger.info {
       "[oauth/consent] Privileged authority granted: pod='${pod.name}', clientId='$clientId', " +
           "webId='${identity.webId}', scopes='${submitted.sorted().joinToString(" ")}', " +
@@ -507,8 +485,8 @@ class PodConsentFlow @Inject internal constructor(
     }
 
   /**
-   * Write the answer under every URI that names this person, and hand back the one for the URI they
-   * are signed in as.
+   * Write the answer with [record] under every URI this sign-in names, and hand back the one for the
+   * URI they are signed in as.
    *
    * One document per URI rather than one per person, because that is how the rows this sits beside
    * are keyed — and because the alternative is worse than the duplication: a code issued while an
@@ -516,36 +494,19 @@ class PodConsentFlow @Inject internal constructor(
    * can move when the person answers again under their canonical WebID. Without that, the older
    * code would still compare equal and redeem against a consent that has been replaced.
    *
-   * @param ended the URIs whose earlier connections the answer ends ([PodConsentDecisionStore.record]).
+   * Under the person's other URIs nothing is answered. Their generation rises all the same, which
+   * spends the codes from before this answer (`SPS-AUTH-062`).
    */
   private fun recordDecision(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
-    durable: Boolean,
-    ended: Set<String>,
+    subjects: ConsentSubjects,
+    record: (uri: String) -> PodConsentDecisionStore.Decision,
   ): PodConsentDecisionStore.Decision {
-    val forSubject = consentDecisionStore.record(pod.id, clientId, identity.webId, durable, endsEarlier = identity.webId in ended)
-    identity.allUris.filterNot { it == identity.webId }.forEach { alias ->
-      consentDecisionStore.record(pod.id, clientId, alias, durable, endsEarlier = alias in ended)
-    }
-    return forSubject
-  }
-
-  /**
-   * [recordDecision] for a dialog that put no lifetime question to the person.
-   *
-   * Written under every URI that names them for the same reason the other one is.
-   */
-  private fun recordDecisionWithoutLifetime(
-    pod: HostedPod,
-    clientId: String,
-    identity: PersonIdentity,
-  ): PodConsentDecisionStore.Decision {
-    val forSubject = consentDecisionStore.recordWithoutLifetime(pod.id, clientId, identity.webId)
-    identity.allUris.filterNot { it == identity.webId }.forEach { alias ->
-      consentDecisionStore.recordWithoutLifetime(pod.id, clientId, alias)
-    }
+    val forSubject = record(identity.webId)
+    identity.allUris.filterNot { it == identity.webId }.forEach { record(it) }
+    consentDecisionStore.bumpGeneration(pod.id, clientId, subjects.known - identity.allUris.toSet())
     return forSubject
   }
 

@@ -393,7 +393,7 @@ class PodAuthorizeFlow @Inject internal constructor(
         publicContexts = emptyList(),
         durableRequested = false,
         userGrants = emptySet(),
-        existingGrants = emptySet(),
+        subjects = null,
         isOwner = true,
         privilegedFeatures = privilegedRequested.sorted(),
       )
@@ -538,9 +538,11 @@ class PodAuthorizeFlow @Inject internal constructor(
     }
 
     val publicContextsForUi = podFacade.getPublicContexts(podName = pod.name).map { it.toString() }.sorted()
+    val subjects = ConsentSubjects(
+      podGrantsFacade, pod, normalizedClientId, identity,
+      known = holders.personUris(pod, identity.allUris), named = named != null,
+    )
     if (named != null) {
-      // What the app keeps: a named consent holds under every WebID this sign-in names.
-      val kept = podGrantsFacade.appGrants(pod.id, normalizedClientId, identity.webIds)
       // Shown even where the person has nothing to give, for the same reason.
       val delegable = podGrantsFacade.delegatable(pod, userGrants, named)
       return consentScreen(
@@ -552,19 +554,16 @@ class PodAuthorizeFlow @Inject internal constructor(
         codeChallenge = codeChallenge,
         codeChallengeMethod = codeChallengeMethod,
         publicContexts = publicContextsForUi,
-        publicReadOffered = PUBLIC_READ_SCOPE in requestedScopes && PUBLIC_READ_SCOPE !in kept,
+        publicReadOffered = PUBLIC_READ_SCOPE in requestedScopes && PUBLIC_READ_SCOPE !in subjects.existing,
         durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
         userGrants = delegable - podGrantsFacade.unanchored(pod, delegable),
-        existingGrants = kept,
+        subjects = subjects,
         isOwner = isOwner,
         requestedGrants = named,
       )
     }
-    // What confirming replaces: an ordinary consent decides on all the app holds for the person.
-    val personUris = holders.personUris(pod, identity.allUris)
-    val replaced = podGrantsFacade.appGrants(pod.id, normalizedClientId, personUris)
     val publicReadOffered = publicContextsForUi.isNotEmpty() || PUBLIC_READ_SCOPE in requestedScopes ||
-        PUBLIC_READ_SCOPE in replaced
+        PUBLIC_READ_SCOPE in subjects.existing
     if (!isOwner && userGrants.isEmpty() && publicContextsForUi.isEmpty()) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -583,13 +582,8 @@ class PodAuthorizeFlow @Inject internal constructor(
       publicReadOffered = publicReadOffered,
       durableRequested = OFFLINE_ACCESS_SCOPE in requestedScopes,
       userGrants = userGrants,
-      existingGrants = replaced,
+      subjects = subjects,
       isOwner = isOwner,
-      // Removing an app's access is only on offer where there is something to remove. Saying it
-      // happened on a first authorization would be the same lie as saying nothing happened on a
-      // later one. Asked over the person rather than over this URI, because that is what the
-      // action itself clears: every URI that names them, as the grants listing groups them.
-      disconnectAvailable = appHoldings.holdsAnything(pod.id, normalizedClientId, personUris),
     )
   }
 
@@ -600,8 +594,8 @@ class PodAuthorizeFlow @Inject internal constructor(
    *   carries one carries nothing else: no lifetime control, because an hour-long authority must
    *   not be turned into a renewable one by an ordinary tick, and no way out, because ending an
    *   authorization this screen is not about is not one click's worth of decision.
-   * @param existingGrants what the dialog shows as held, under any URI its consent decides about.
-   * @param disconnectAvailable whether the dialog offers to end the app's access.
+   * @param subjects what the app holds for the person and what the consent does to it, `null` on a
+   *   dialog about a privileged feature scope, which changes no grant.
    * @param userGrants what the person can delegate. On a named dialog, what of it the request names.
    * @param requestedGrants the grants the request names, `null` on every dialog but a named one. That
    *   one creates no contexts and ends no authorization.
@@ -617,13 +611,13 @@ class PodAuthorizeFlow @Inject internal constructor(
     publicContexts: List<String>,
     durableRequested: Boolean,
     userGrants: Set<String>,
-    existingGrants: Set<String>,
+    subjects: ConsentSubjects?,
     isOwner: Boolean,
     privilegedFeatures: List<String> = emptyList(),
     requestedGrants: Set<String>? = null,
     publicReadOffered: Boolean = false,
-    disconnectAvailable: Boolean = false,
   ): PodAuthorizeResult {
+    val existingGrants = subjects?.existing.orEmpty()
     val named = requestedGrants != null
     val ordinary = !named && privilegedFeatures.isEmpty()
     val contexts = when {
@@ -712,7 +706,13 @@ class PodAuthorizeFlow @Inject internal constructor(
         durablePreselected = durablePreselected,
         sessionTerms = refreshTokenStore.termsOf(PodRefreshTokenStore.Lifetime.SESSION),
         durableTerms = refreshTokenStore.termsOf(PodRefreshTokenStore.Lifetime.DURABLE),
-        disconnectAvailable = disconnectAvailable,
+        // Removing an app's access is only on offer where there is something to remove. Saying it
+        // happened on a first authorization would be the same lie as saying nothing happened on a
+        // later one. Asked over the person rather than over this URI, because that is what the
+        // action itself clears: every URI that names them, as the grants listing groups them.
+        disconnectAvailable = ordinary && subjects != null &&
+            appHoldings.holdsAnything(pod.id, normalizedClientId, subjects.known),
+        joiningEndsConnection = subjects?.joiningEndsConnection(existingGrants.intersect(binding.offeredGrants)) == true,
         privilegedFeatures = privilegedFeatures,
         durableSuggested = durableRequested && recordedDurable == null,
         managesAll = GrantReach(pod.baseUrl).manageAll in existingGrants,

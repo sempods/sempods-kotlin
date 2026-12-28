@@ -69,6 +69,7 @@
         <p><span th:replace="~{consent-ui :: t('noRead')}"></span></p>
         <p class="endsEarlier" th:unless="${service}" th:insert="~{consent-ui :: t('endsEarlier')}"></p>
       </div>
+      <p class="warning" id="joinsLinked" th:if="${joiningEndsConnection}" th:insert="~{consent-ui :: t('joinsLinked')}"></p>
       <th:block th:unless="${service}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
       <p class="sub pad" th:if="${managesAll or readsAll or held}" id="dataRemoved" hidden
          th:insert="~{consent-ui :: t(${readsAll ? 'onlyAll' : 'onlyManagement'})}"></p>

@@ -70,6 +70,7 @@
       <p th:insert="~{consent-ui :: t('noRead')}"></p>
       <p class="endsEarlier" th:insert="~{consent-ui :: t('endsEarlier')}"></p>
     </div>
+    <p class="warning" id="joinsLinked" th:if="${joiningEndsConnection and !nothingOffered}" th:insert="~{consent-ui :: t('joinsLinked')}"></p>
     <th:block th:unless="${nothingOffered}"><div th:replace="~{consent-ui :: connection}"></div></th:block>
   </div>
   <footer>

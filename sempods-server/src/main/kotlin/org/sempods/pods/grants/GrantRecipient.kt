@@ -14,17 +14,19 @@ internal sealed interface GrantRecipient<out R : GrantReplacement> {
    *
    * @param adds whether the selection is added to what the app holds, as a named consent does
    *   (`SPS-AUTH-078`), instead of replacing it (`SPS-AUTH-077`).
-   * @param sharedWith the person's other WebIDs, where the decision holds under each of them: the app
-   *   then holds the same grants under all (`SPS-AUTH-052`).
-   * @param narrowed URIs the pod knows the person by, but this sign-in did not name. A replacement
-   *   takes away there what it does not select, and gives nothing.
+   * @param alsoUnder the person's other WebIDs the grants are written under as well, so the app holds
+   *   the same under each (`SPS-AUTH-052`).
+   * @param joined for an addition, what the app holds under others of the WebIDs and not yet under the
+   *   one that is the key. It is written there beside the selection.
+   * @param narrowed URIs where a replacement takes away what it does not select, and gives nothing.
    */
   data class Delegation(
     val clientId: String,
     val webId: String,
     val aliases: Collection<String>,
     val adds: Boolean = false,
-    val sharedWith: Set<String> = emptySet(),
+    val alsoUnder: Set<String> = emptySet(),
+    val joined: Map<String, Set<String>> = emptyMap(),
     val narrowed: Set<String> = emptySet(),
   ) : GrantRecipient<GrantReplacement.Replaced>
 
