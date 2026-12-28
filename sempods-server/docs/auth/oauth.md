@@ -99,7 +99,8 @@ shows where the browser will return. The pod name opens the account and client d
 
 The consent form requires the pod session cookie and a single-use token bound to that screen's
 client, callback, `state`, PKCE parameters, `authorization_details` and the grants its rows offered.
-An ordinary dialog replaces what the app holds for the signed-in WebID. One for
+An ordinary dialog replaces what the app holds for the person, under
+[each of their WebIDs](identity.md#equivalent-identities). One for
 [named areas](#asking-for-named-areas) only adds to it:
 
 | Submission | Result |
@@ -109,7 +110,7 @@ An ordinary dialog replaces what the app holds for the signed-in WebID. One for
 | Nothing selected in the ordinary dialog, or "Disconnect app" | Disconnect the app and remove its grants and refresh tokens under [every WebID that names the person](service-clients.md#managing-grants). `consent_required` for the empty selection, `access_denied` for the button. |
 | Nothing selected for named areas | Leave grants unchanged; `consent_required`. |
 | Cancel, or "Sign out everywhere" | Leave grants unchanged; `access_denied`. |
-| No selected row the person can still delegate | `consent_required`; contexts created stay private, without grants. |
+| No selected row the person can still delegate | `consent_required`. An ordinary dialog still disconnects the app, one for named areas leaves grants unchanged. Contexts created stay private, without grants. |
 | Something the dialog did not offer, or a new context the pod refuses | A `400` page, with no redirect; nothing is written. |
 | No session, a spent, foreign or outdated form token, a form for another request, or an unknown client or redirect | A `400`, `401` or `403` page, with no redirect. |
 

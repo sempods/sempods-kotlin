@@ -490,6 +490,11 @@ class PodGrantsFacade @Inject constructor(
    * [PodGrantDbo.subjectUris] are the recipient's aliases, the consenting identity's full URI set;
    * they are what lets a later owner-level revocation find these rows when the owner-level grant was
    * written under an alias.
+   *
+   * An addition also levels the person's WebIDs: a grant the app holds under one of them is written
+   * under the others. A withdrawal landing between that read and the write can be undone under the
+   * others. That needs two WebIDs linked since the app's last consent, and closing it needs grant
+   * writes serialized per pod ([#523](https://github.com/sempods/sempods-kotlin/issues/523)).
    */
   private fun replaceDelegated(
     pod: HostedPod,
@@ -497,21 +502,32 @@ class PodGrantsFacade @Inject constructor(
     selection: Set<String>,
     grantedBy: String,
   ): GrantReplacement.Replaced {
+    val storedPodId = pod.id.objectId()
+    val webIds = recipient.sharedWith + recipient.webId
     // Added row by row, never as a replace with the held grants copied in: a withdrawal landing
     // beside this must stand.
     if (recipient.adds) {
-      podGrantsDao.addGrants(pod.id.objectId(), recipient.clientId, recipient.webId, selection, recipient.aliases, grantedBy)
-      // A row that stood already keeps the URIs it was consented under, and gains this sign-in's.
-      podGrantsDao.addSubjectUris(pod.id.objectId(), recipient.clientId, recipient.webId, recipient.aliases)
+      val held = webIds.associateWith { podGrantsDao.fetchGrantStrings(storedPodId, recipient.clientId, listOf(it)) }
+      val heldUnderAny = held.values.flatten().toSet()
+      held.forEach { (webId, here) ->
+        podGrantsDao.addGrants(
+          storedPodId, recipient.clientId, webId, selection + (heldUnderAny - here), recipient.aliases, grantedBy,
+        )
+        // A row that stood already keeps the URIs it was consented under, and gains this sign-in's.
+        podGrantsDao.addSubjectUris(storedPodId, recipient.clientId, webId, recipient.aliases)
+      }
     } else {
-      podGrantsDao.replaceGrants(
-        podId = pod.id.objectId(),
-        appId = recipient.clientId,
-        webId = recipient.webId,
-        grants = selection,
-        subjectUris = recipient.aliases,
-        grantedBy = grantedBy,
-      )
+      podGrantsDao.deleteAllBut(storedPodId, recipient.clientId, recipient.narrowed, selection)
+      webIds.forEach { webId ->
+        podGrantsDao.replaceGrants(
+          podId = storedPodId,
+          appId = recipient.clientId,
+          webId = webId,
+          grants = selection,
+          subjectUris = recipient.aliases,
+          grantedBy = grantedBy,
+        )
+      }
     }
 
     val cascade = cascadeToAppGrants(
@@ -524,14 +540,14 @@ class PodGrantsFacade @Inject constructor(
     val stored = if (cascade.deletedAppGrants == 0L && !recipient.adds) {
       selection
     } else {
-      podGrantsDao.fetchGrantStrings(pod.id.objectId(), recipient.clientId, listOf(recipient.webId)).toSet()
+      podGrantsDao.fetchGrantStrings(storedPodId, recipient.clientId, listOf(recipient.webId))
     }
     // A context deleted while the page was open: a subtree grant above it still backs a grant
     // anchored there, so the cascade keeps it, and a context created at that IRI later would
     // inherit it. The deletion's own sweep is the other half of this check (`SPS-GRANT-017`).
     val unanchored = unanchored(pod, stored)
     if (unanchored.isNotEmpty()) {
-      podGrantsDao.deleteGrants(podId = pod.id.objectId(), appId = recipient.clientId, webId = recipient.webId, grants = unanchored)
+      webIds.forEach { podGrantsDao.deleteGrants(storedPodId, recipient.clientId, it, unanchored) }
       logger.warn {
         "[grants/consent] A context deletion raced this delegation — dropped its grants: " +
             "pod='${pod.name}', clientId='${recipient.clientId}', webId='${recipient.webId}', dropped=${unanchored.sorted()}"

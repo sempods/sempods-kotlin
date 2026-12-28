@@ -323,7 +323,7 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
    * rendered page, which is what keeps this shortcut honest.
    */
   protected fun signIn(pod: String, webId: String, alsoKnownAs: List<String> = emptyList()): SignedInBrowser =
-    browsers.getOrPut(pod to webId) {
+    browsers.getOrPut(Triple(pod, webId, alsoKnownAs)) {
       SignedInBrowser(
         cookie = "sempods_pod_session=${podTokenIssuer.issueSession(pod, webId, alsoKnownAs)}",
         webId = webId,
@@ -343,14 +343,14 @@ open class SempodsIntegrationTest : SempodsTest(injector = sempodsInjector) {
     }"
 
   /**
-   * One session per person per pod, for the length of a test.
+   * One session per person, linked WebIDs and pod, for the length of a test.
    *
    * Remembered rather than minted per call so that `signIn(...).cookie` and `signIn(...).csrf` at
    * two places in the same request describe the *same* browser — which is the whole point of the
    * pair. Minting twice would produce a cookie and a token from different sessions, and the
    * request would be refused for a reason that has nothing to do with what the test is about.
    */
-  private val browsers = mutableMapOf<Pair<String, String>, SignedInBrowser>()
+  private val browsers = mutableMapOf<Triple<String, String, List<String>>, SignedInBrowser>()
 
   @Inject
   private lateinit var consentTransactionStore: ConsentTransactionStore

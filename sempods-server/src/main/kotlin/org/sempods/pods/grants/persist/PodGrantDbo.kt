@@ -25,8 +25,8 @@ internal data class PodGrantDbo(
   /**
    * Every identity URI the consenting person was known by at consent time — `identity.allUris`
    * (their WebID plus its aliases). [webId] alone is not enough for revocation: a pod owner
-   * may have written the owner-level grant ([PodWebIdGrantDbo]) under an alias URI, while this
-   * row always carries the *primary* WebID. The equivalences live in sempods-auth (separate
+   * may have written the owner-level grant ([PodWebIdGrantDbo]) under an alias URI that no row of
+   * the app carries, such as a `urn:` twin. The equivalences live in sempods-auth (separate
    * service, separate database) and reach the pod only in a sign-in's ID Token, so the alias set
    * is recorded here at the one moment it is known.
    *

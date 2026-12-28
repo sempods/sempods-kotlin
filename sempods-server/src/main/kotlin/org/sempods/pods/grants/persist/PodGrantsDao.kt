@@ -247,6 +247,14 @@ class PodGrantsDao internal constructor(db: MongoDatabase, collectionName: Strin
     addGrants(podId, appId, webId, grants, subjectUris, grantedBy)
   }
 
+  /** Removes what [appId] holds on [podId] under any of [webIds], except [grants]. */
+  internal fun deleteAllBut(podId: ObjectId, appId: String, webIds: Collection<String>, grants: Collection<String>): Long {
+    if (webIds.isEmpty()) return 0L
+    return grantRows.deleteMany(
+      Filters.and(appFilter(podId, appId, webIds.distinct()), Filters.nin(PodGrantDboFields.scope, grants.toList())),
+    ).deletedCount
+  }
+
   /**
    * Adds [subjectUris] to every row [webId] holds for [appId] on [podId], leaving the grants and
    * their `grantedAt` as they are. A row written before [PodGrantDbo.subjectUris] existed reads as

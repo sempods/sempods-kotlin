@@ -6,11 +6,13 @@ import com.nimbusds.oauth2.sdk.id.Identifier
 import com.nimbusds.oauth2.sdk.rar.Action
 import com.nimbusds.oauth2.sdk.rar.AuthorizationDetail
 import com.nimbusds.oauth2.sdk.rar.AuthorizationType
-import com.nimbusds.oauth2.sdk.util.JSONArrayUtils
 import org.sempods.pods.contexts.ContextPathRules
 import org.sempods.pods.grants.GrantReach
 import org.sempods.pods.grants.ScopePermission
 import org.sempods.pods.oauth.flows.PodAuthorizationDetails
+import tools.jackson.core.JacksonException
+import tools.jackson.core.StreamReadFeature
+import tools.jackson.databind.json.JsonMapper
 
 /**
  * `authorization_details` (RFC 9396) of the one type this pod knows, read into the grants it names
@@ -25,7 +27,8 @@ import org.sempods.pods.oauth.flows.PodAuthorizationDetails
  * is `https://example.org/alice/_system/contexts/notes#read`.
  *
  * The SDK reads the JSON and the `type`. It leaves out what it does not understand, an `actions`
- * that is no array say, so the shape of an object is checked here on top.
+ * that is no array say, and keeps the last of two equal fields. So the shape of an object is checked
+ * here on top.
  */
 internal object PodAuthorizationDetailsMessages {
 
@@ -44,10 +47,12 @@ internal object PodAuthorizationDetailsMessages {
     val details = try {
       AuthorizationDetail.parseList(value).also {
         // The SDK passes over a `null` between the objects.
-        if (it.size != JSONArrayUtils.parse(value).size) return malformed("an entry is not an object")
+        if (it.size != STRICT_JSON.readTree(value).size()) return malformed("an entry is not an object")
       }
     } catch (e: ParseException) {
       return malformed(e.message ?: "not a JSON array of objects")
+    } catch (_: JacksonException) {
+      return malformed("not valid JSON, or an object names a field twice")
     }
     if (details.isEmpty() && !emptyAllowed) return malformed("the array has no object")
     val grants = linkedSetOf<String>()
@@ -97,4 +102,6 @@ internal object PodAuthorizationDetailsMessages {
     PodAuthorizationDetails.Malformed(ErrorObject.removeIllegalChars("authorization_details: $description"))
 
   private val FIELDS = setOf("type", "identifier", "actions")
+
+  private val STRICT_JSON = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()
 }

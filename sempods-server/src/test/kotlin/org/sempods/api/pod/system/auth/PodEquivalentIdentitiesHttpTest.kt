@@ -54,8 +54,11 @@ class PodEquivalentIdentitiesHttpTest : SempodsIntegrationTest() {
 
     assertEquals(303, submitted.statusCode)
     assertEquals(setOf("$ctx#read"), appGrants(pod, signedInAs), "the owner may delegate any context")
-    val recorded = podGrantsDao.fetchGrantsForSubject(checkNotNull(pod.id), listOf(signedInAs)).single().subjectUris.orEmpty()
-    assertTrue(ownerWebId in recorded, "the consent records the URIs it recognised: $recorded")
+    val rows = podGrantsDao.fetchGrantsByPod(checkNotNull(pod.id))
+    assertEquals(setOf(signedInAs, ownerWebId), rows.mapTo(mutableSetOf()) { it.webId }, "one row under each WebID, none under a URN")
+    rows.forEach { row ->
+      assertTrue(row.subjectUris.orEmpty().containsAll(listOf(signedInAs, ownerWebId)), "each records the URIs recognised: ${row.subjectUris}")
+    }
   }
 
   @Test

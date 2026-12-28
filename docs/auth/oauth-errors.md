@@ -43,7 +43,7 @@ grants than the app holds (RFC 9396 §5).
 |---|---|
 | Either | not a JSON array of objects, or a value URL-encoded twice |
 | `/authorize` | an empty array. At `/token` it names no grants |
-| Either | an object without exactly `type`, `identifier` and `actions`, or with another `type` |
+| Either | an object without exactly `type`, `identifier` and `actions`, one that names a field twice, or one with another `type` |
 | Either | an `identifier` that is no context of this pod: another pod's, the pod itself, one with a fragment, a query, percent-encoding or a slash at the end |
 | Either | `actions` that is empty, no array, names a permission twice or names none of the five; on all areas, anything but `read**` and `manage**` |
 | `/token` | the parameter names more or less than the app's current grants. The refresh token still works; a code is spent |
@@ -99,7 +99,7 @@ below; a submitted form is single-use, so restart authorization rather than subm
 | `no app-specific scopes; re-authorize with scope=public-read for read-only access` | `prompt=none`, no grants for this user, but the pod has public contexts | re-run without `prompt=none`; the consent page renders |
 | `user has not granted access to this app` | `prompt=none`, and the person holds grants but none this app may reuse silently ([which apps may](../../sempods-server/docs/auth/oauth.md#dyn--dynamically-registered-apps)) | re-run without `prompt=none`; the consent page renders |
 | `'<scope>' is granted at the dialog` | `prompt=none` asked for a privileged scope | re-run without `prompt=none` |
-| `granted access changed while consenting; please re-authorize` | the user's grants moved between the consent page being rendered and submitted | start a fresh `/authorize`; the page is rebuilt from what they now hold |
+| `granted access changed while consenting; please re-authorize` | nothing the person selected can be given any more, for example because the area was deleted while the page was open. After an ordinary consent the app holds nothing | start a fresh `/authorize`; the page is rebuilt from what they now hold |
 | `pod has no public-read contexts and no per-context scopes were selected` | only `public-read` would remain and the pod has no public context | restart `/authorize` and select a context or wait for publication |
 | `no app-specific scopes available for this user` | the person has no grants on a pod with no public contexts | the owner needs to grant access or publish a context |
 

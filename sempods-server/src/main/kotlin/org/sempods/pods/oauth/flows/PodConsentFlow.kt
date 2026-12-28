@@ -230,7 +230,7 @@ class PodConsentFlow @Inject internal constructor(
       )
     }
 
-    var widened = false
+    var ended = emptySet<String>()
     fun issue(persistedScopes: Set<String>): PodConsentResult {
       // **The answer is written after the grants, and a run dying between them leaves the safe
       // half.** What survives is the selection the person just made, under the answer that stood
@@ -246,7 +246,7 @@ class PodConsentFlow @Inject internal constructor(
       // Where the app now manages more, this ends the connections that began since
       // [endEarlierConnections] too: a silent code between the two would otherwise act with grants
       // approved after it.
-      val decision = recordDecision(pod, normalizedClientId, identity, form.durable, endsEarlier = widened)
+      val decision = recordDecision(pod, normalizedClientId, identity, form.durable, ended)
       val publicRead = PUBLIC_READ_SCOPE in persistedScopes
 
       logger.info {
@@ -274,8 +274,16 @@ class PodConsentFlow @Inject internal constructor(
       ).asResult()
     }
 
+    // One set of grants for the person: given under every WebID this sign-in names (`SPS-AUTH-052`).
+    // One it does not name, that an earlier consent recorded, only loses what the person cleared: its
+    // link may have been removed since, so nothing new is given there.
     val recipient = GrantRecipient.Delegation(
-      clientId = normalizedClientId, webId = identity.webId, aliases = identity.allUris, adds = named,
+      clientId = normalizedClientId,
+      webId = identity.webId,
+      aliases = identity.allUris,
+      adds = named,
+      sharedWith = identity.webIds - identity.webId,
+      narrowed = personUris - identity.webIds,
     )
 
     // ── The grant selection, which every consent dialog shares ────────────
@@ -312,9 +320,9 @@ class PodConsentFlow @Inject internal constructor(
     }
 
     // Refuse an unusable selection before writing it.
-    val standing = podGrantsFacade.appGrants(pod.id, normalizedClientId, listOf(identity.webId))
+    val kept = if (named) podGrantsFacade.appGrants(pod.id, normalizedClientId, identity.webIds) else emptySet()
     if (selection.scopes == setOf(PUBLIC_READ_SCOPE) && selection.pending.all { it.permissions.isEmpty() } &&
-      !consentSelection.hasAccess(pod, if (named) standing + selection.scopes else selection.scopes)
+      !consentSelection.hasAccess(pod, kept + selection.scopes)
     ) {
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
@@ -333,11 +341,11 @@ class PodConsentFlow @Inject internal constructor(
       approver = identity.webId,
       beforeWrite = { grants ->
         chosen = grants
-        widened = podGrantsFacade.widensAdministration(pod, before = standing, after = grants)
-        if (widened) endEarlierConnections(pod, normalizedClientId, personUris)
+        ended = managingMore(pod, normalizedClientId, identity, personUris, after = kept + grants)
+        if (ended.isNotEmpty()) endEarlierConnections(pod, normalizedClientId, ended)
       },
     )
-    // No replacement: nothing ticked is still the person's to delegate, and nothing was written.
+    // No replacement: nothing ticked is still the person's to delegate.
     val persistedScopes = applied.replacement?.granted.orEmpty()
 
     // What an app held before a named consent is no answer to it: one of the additions has to stand.
@@ -349,6 +357,9 @@ class PodConsentFlow @Inject internal constructor(
             "pod='${pod.name}', clientId='$normalizedClientId', webId='${identity.webId}', " +
             "created=${applied.created}"
       }
+      // In the ordinary dialog the person confirmed that the app keeps only this, so it loses the rest,
+      // as with an empty selection (`SPS-AUTH-077`). A named one leaves what the app held.
+      if (!named && holdsAnything) disconnect(pod, normalizedClientId, identity, personUris)
       return failed(
         redirectTarget, OAuthErrorCode.CONSENT_REQUIRED,
         "granted access changed while consenting; please re-authorize" +
@@ -361,17 +372,34 @@ class PodConsentFlow @Inject internal constructor(
   }
 
   /**
-   * Ends every connection this app holds for the person, because it is about to manage more than it
-   * did (`SPS-AUTH-082`). A connection acts with the app's current grants, so an earlier one would
+   * The URIs whose connections end once the app holds [after]: every one of the person's where it
+   * manages more than under any of them (`SPS-AUTH-082`). Where one of them has it all, only the
+   * WebIDs that gain it now, such as one linked since.
+   */
+  private fun managingMore(
+    pod: HostedPod,
+    clientId: String,
+    identity: PersonIdentity,
+    personUris: Set<String>,
+    after: Set<String>,
+  ): Set<String> {
+    fun widens(webIds: Collection<String>) =
+      podGrantsFacade.widensAdministration(pod, before = podGrantsFacade.appGrants(pod.id, clientId, webIds), after = after)
+    return if (widens(personUris)) personUris else identity.webIds.filterTo(mutableSetOf()) { widens(listOf(it)) }
+  }
+
+  /**
+   * Ends every connection this app holds under [webIds], because it is about to manage more there than
+   * it did (`SPS-AUTH-082`). A connection acts with the app's current grants, so an earlier one would
    * gain what is approved here, on a device the person may have forgotten.
    *
    * **Before the grants are written**, so no earlier token acts with them. An exchange already under
    * way finds the moved mark when it checks after its write (`SPS-AUTH-063`).
    */
-  private fun endEarlierConnections(pod: HostedPod, clientId: String, personUris: Set<String>) {
-    personUris.forEach { consentDecisionStore.endConnections(pod.id, clientId, it) }
+  private fun endEarlierConnections(pod: HostedPod, clientId: String, webIds: Set<String>) {
+    webIds.forEach { consentDecisionStore.endConnections(pod.id, clientId, it) }
     val revoked = refreshTokenStore.revokeForUser(
-      pod.id, clientId, personUris, reason = PodRefreshTokenStore.RevocationReason.ADMINISTRATION_WIDENED,
+      pod.id, clientId, webIds, reason = PodRefreshTokenStore.RevocationReason.ADMINISTRATION_WIDENED,
     )
     logger.info {
       "[oauth/consent] The app is given more to manage, so its earlier connections end: pod='${pod.name}', " +
@@ -488,18 +516,18 @@ class PodConsentFlow @Inject internal constructor(
    * can move when the person answers again under their canonical WebID. Without that, the older
    * code would still compare equal and redeem against a consent that has been replaced.
    *
-   * @param endsEarlier see [PodConsentDecisionStore.record].
+   * @param ended the URIs whose earlier connections the answer ends ([PodConsentDecisionStore.record]).
    */
   private fun recordDecision(
     pod: HostedPod,
     clientId: String,
     identity: PersonIdentity,
     durable: Boolean,
-    endsEarlier: Boolean,
+    ended: Set<String>,
   ): PodConsentDecisionStore.Decision {
-    val forSubject = consentDecisionStore.record(pod.id, clientId, identity.webId, durable, endsEarlier = endsEarlier)
+    val forSubject = consentDecisionStore.record(pod.id, clientId, identity.webId, durable, endsEarlier = identity.webId in ended)
     identity.allUris.filterNot { it == identity.webId }.forEach { alias ->
-      consentDecisionStore.record(pod.id, clientId, alias, durable, endsEarlier = endsEarlier)
+      consentDecisionStore.record(pod.id, clientId, alias, durable, endsEarlier = alias in ended)
     }
     return forSubject
   }
@@ -534,12 +562,16 @@ class PodConsentFlow @Inject internal constructor(
     state: String?,
     answer: OAuthErrorCode,
   ): PodConsentResult {
+    disconnect(pod, clientId, identity, personUris)
+    return failed(target, answer, "app disconnected", state)
+  }
+
+  private fun disconnect(pod: HostedPod, clientId: String, identity: PersonIdentity, personUris: Set<String>) {
     val ended = disconnection.disconnect(pod, clientId, identity.webId, personUris)
     logger.info {
       "[oauth/consent] App disconnected: pod='${pod.name}', clientId='$clientId', " +
           "webId='${identity.webId}', revokedRows=${ended.revokedRows}, generation=${ended.generation}"
     }
-    return failed(target, answer, "app disconnected", state)
   }
 
   /** This route's answer to whatever minting a code said. */

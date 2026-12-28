@@ -88,6 +88,9 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
       "actions as a string" to """[{"type":"$type","identifier":"${s.base}$notes","actions":"read"}]""",
       "an action that is no permission" to "[${detail("/_system/contexts/family", "manage")}]",
       "the same action twice" to "[${detail(notes, "read", "read")}]",
+      "two actions fields" to """[{"type":"$type","identifier":"${s.base}$notes","actions":["read"],"actions":["write"]}]""",
+      "two identifier fields" to """[{"type":"$type","identifier":"${s.base}$notes","identifier":"${s.base}$notes","actions":["read"]}]""",
+      "two type fields" to """[{"type":"$type","type":"$type","identifier":"${s.base}$notes","actions":["read"]}]""",
       "writing on the namespace" to "[${detail("/_system/contexts", "write**")}]",
       "a field the type does not have" to "[${detail(notes, "read", extra = ""","locations":["${s.base}"]""")}]",
       "a context of another pod" to "[${detail(notes, "read").replace(s.pod.name, "another")}]",
@@ -433,6 +436,54 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
   }
 
   @Test
+  fun `an ordinary consent under one URI of a person decides what the app holds under the other`() {
+    val pod = scenario().pod
+    val (alice, linked) = linked(pod)
+    val phone = linked.connect(DID_WEB, setOf("/#manage**", "notes#read"))
+    val held = alice.grants(setOf("/#manage**", "notes#read"))
+    assertEquals(held, alice.held(DID_WEB), "given under both")
+
+    assertEquals(held, ConsentPage.of(alice.authorize(DID_WEB, details = null, prompt = "consent")).ticked)
+    alice.approve(DID_WEB, setOf("notes#read"), named = false)
+
+    assertEquals(alice.grants(setOf("notes#read")), alice.held(DID_WEB))
+    assertEquals(alice.grants(setOf("notes#read")), linked.held(DID_WEB))
+    assertEquals(alice.grants(setOf("notes#read")), Tokens.of(flow.refresh(pod, DID_WEB, phone.refreshToken)).grants)
+  }
+
+  @Test
+  fun `a first consent after two URIs were linked joins what the app held under each`() {
+    // The app was connected under each URI while nothing linked them, so it holds two sets.
+    val pod = scenario().pod
+    val phone = scenario(pod = pod, webId = pod.owner).connect(DID_WEB, setOf("notes#read"))
+    val other = "https://id.test/oidc/${pod.name}"
+    val laptop = scenario(pod = pod, webId = other, person = setOf("family#manage**")).connect(DID_WEB, setOf("family#manage**"))
+
+    val (alice, linked) = linked(pod)
+    val joined = alice.connect(DID_WEB, setOf("family-archive#read"))
+
+    val all = alice.grants(setOf("notes#read", "family#manage**", "family-archive#read"))
+    assertEquals(all, joined.grants)
+    assertEquals(all, linked.held(DID_WEB))
+    // The phone would now manage the family area, which it did not when it connected. The laptop did.
+    alice.assertEnded(DID_WEB, phone)
+    assertEquals(all, Tokens.of(flow.refresh(pod, DID_WEB, laptop.refreshToken)).grants)
+  }
+
+  @Test
+  fun `a sign-in that no longer names the other URI takes away there and gives nothing`() {
+    val pod = scenario().pod
+    val (_, linked) = linked(pod)
+    linked.connect(DID_WEB, setOf("notes#read", "family#read"))
+
+    val alone = scenario(pod = pod, webId = pod.owner)
+    alone.approve(DID_WEB, setOf("notes#read", "family-archive#read"), named = false)
+
+    assertEquals(alone.grants(setOf("notes#read", "family-archive#read")), alone.held(DID_WEB))
+    assertEquals(alone.grants(setOf("notes#read")), linked.held(DID_WEB))
+  }
+
+  @Test
   fun `another lifetime or more access to data leaves the other devices connected`() {
     val s = scenario()
     val earlier = s.connect(DID_WEB, setOf("notes#read", "family#manage**"))
@@ -542,6 +593,27 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
     s.register("notes")
 
     assertEquals(setOf(s.grant("family#read")), Tokens.of(flow.exchangeCode(s.pod, DID_WEB, code)).grants)
+  }
+
+  @Test
+  fun `clearing a grant takes effect although the area selected beside it is gone by then`() {
+    val s = scenario()
+    fun answerAfterRemoving(area: String, submit: () -> TestHttpResponse): Map<String, String> {
+      contextRemoval.remove(s.pod.name, URI(s.context(area)))
+      return flow.query(submit())
+    }
+    val earlier = s.connect(DID_WEB, setOf("/#manage**"))
+    val named = ConsentPage.of(s.authorize(DID_WEB, detailsOf(s.grant("notes#read"))))
+    val ordinary = ConsentPage.of(s.authorize(DID_WEB, details = null, prompt = "consent"))
+
+    val kept = answerAfterRemoving("notes") { flow.submit(named, s.cookie, setOf(s.grant("notes#read"))) }
+    assertEquals("consent_required", kept["error"])
+    assertEquals(setOf(s.grant("/#manage**")), s.held(DID_WEB), "a named consent takes nothing away")
+
+    val cleared = answerAfterRemoving("family-archive") { flow.submit(ordinary, s.cookie, setOf(s.grant("family-archive#read"))) }
+    assertEquals("consent_required", cleared["error"])
+    assertEquals(emptySet(), s.held(DID_WEB))
+    assertEquals("invalid_grant", s.error(flow.refresh(s.pod, DID_WEB, earlier.refreshToken)))
   }
 
   // ── What the page says ──────────────────────────────────────────────────────
@@ -702,6 +774,13 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
     if (pod == null) registered.forEach(scenario::register)
     person?.let { podWebIdGrantsDao.addGrants(checkNotNull(at.id), scenario.webId, scenario.grants(it).toList(), grantedBy = at.owner) }
     return scenario
+  }
+
+  /** The owner of [pod], signed in under the owner's URI and under another one linked to it. */
+  private fun linked(pod: PodDbo): Pair<Scenario, Scenario> {
+    val other = "https://id.test/oidc/${pod.name}"
+    return scenario(pod = pod, webId = pod.owner, alsoKnownAs = listOf(other)) to
+        scenario(pod = pod, webId = other, alsoKnownAs = listOf(pod.owner))
   }
 
   private fun kind(named: Boolean) = if (named) "named" else "ordinary"
