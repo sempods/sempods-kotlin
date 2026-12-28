@@ -105,6 +105,10 @@ class OneTimeStore<T>(
   fun findLive(filter: Bson): T? =
     rows.find(Filters.and(filter, Filters.gt(FIELD_EXPIRES_AT, Date()))).first()?.readIfLive()
 
+  /** [findLive] for every row matching [filter]. */
+  internal fun listLive(filter: Bson): List<T> =
+    rows.find(Filters.and(filter, Filters.gt(FIELD_EXPIRES_AT, Date()))).mapNotNull { it.readIfLive() }
+
   /**
    * [peek], and slide the expiry out by a full [ttl] if the row is still alive.
    *

@@ -485,26 +485,48 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
   }
 
   @TestFactory
-  fun `an answer refuses the code from before it under a URI the sign-in no longer names`(): List<DynamicTest> =
-    listOf("ordinary", "named", "privileged").map { kind ->
-      dynamicTest(kind) {
-        val pod = scenario().pod
-        val (_, linked) = linked(pod)
-        val pending = linked.approve(DID_WEB, setOf("notes#read", "family#read"), named = true)
+  fun `an answer refuses the code from before it under a URI the sign-in no longer names`(): List<DynamicTest> {
+    // A management approval writes no grant, so until the exchange its code alone knows the link.
+    val earlier = mapOf<String, (Scenario) -> String>(
+      "data" to { it.approve(DID_WEB, setOf("notes#read", "family#read"), named = true) },
+      "management" to { it.approveServiceClients(DID_WEB) },
+    )
+    val answers = mapOf<String, (Scenario) -> Unit>(
+      "ordinary" to { it.approve(DID_WEB, setOf("notes#read"), named = false) },
+      "named" to { it.approve(DID_WEB, setOf("family-archive#read"), named = true) },
+      "named, managing more" to { it.approve(DID_WEB, setOf("family#manage**"), named = true) },
+      "management" to { it.approveServiceClients(DID_WEB) },
+    )
+    return earlier.flatMap { (code, approve) ->
+      answers.map { (answer, give) ->
+        dynamicTest("$code, then $answer") {
+          val pod = scenario().pod
+          val (_, linked) = linked(pod)
+          val pending = approve(linked)
 
-        val alone = scenario(pod = pod, webId = pod.owner)
-        when (kind) {
-          "ordinary" -> alone.approve(DID_WEB, setOf("notes#read"), named = false)
-          "named" -> alone.approve(DID_WEB, setOf("family-archive#read"), named = true)
-          else -> {
-            val page = ConsentPage.of(alone.authorize(DID_WEB, details = null, scope = SERVICE_CLIENTS_MANAGE_SCOPE))
-            flow.codeFrom(flow.submit(page, alone.cookie, setOf(SERVICE_CLIENTS_MANAGE_SCOPE)))
-          }
+          val alone = scenario(pod = pod, webId = pod.owner)
+          give(alone)
+
+          assertEquals("invalid_grant", alone.error(flow.exchangeCode(pod, DID_WEB, pending)))
         }
-
-        assertEquals("invalid_grant", alone.error(flow.exchangeCode(pod, DID_WEB, pending)))
       }
     }
+  }
+
+  @Test
+  fun `disconnecting the app refuses a management code approved under a URI the sign-in does not name`() {
+    val pod = scenario().pod
+    val alone = scenario(pod = pod, webId = pod.owner)
+    alone.connect(DID_WEB, setOf("notes#read"))
+    val (_, linked) = linked(pod)
+    val pending = linked.approveServiceClients(DID_WEB)
+
+    val page = ConsentPage.of(alone.authorize(DID_WEB, details = null, prompt = "consent"))
+    val answer = flow.submit(page, alone.cookie, scopes = emptySet(), action = "disconnect")
+
+    assertEquals("app disconnected", flow.query(answer)["error_description"])
+    assertEquals("invalid_grant", alone.error(flow.exchangeCode(pod, DID_WEB, pending)))
+  }
 
   @Test
   fun `another lifetime or more access to data leaves the other devices connected`() {
@@ -552,8 +574,7 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
     val held = s.grants(setOf("notes#read"))
     s.connect(DID_WEB, setOf("notes#read"))
     fun exchange(details: String): TestHttpResponse {
-      val page = ConsentPage.of(s.authorize(DID_WEB, details = null, scope = SERVICE_CLIENTS_MANAGE_SCOPE))
-      val code = flow.codeFrom(flow.submit(page, s.cookie, setOf(SERVICE_CLIENTS_MANAGE_SCOPE)))
+      val code = s.approveServiceClients(DID_WEB)
       return flow.exchangeCode(s.pod, DID_WEB, code, details = details)
     }
 
@@ -701,30 +722,35 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
 
   @TestFactory
   fun `either dialog says that joining what the app holds under two URIs ends connections`(): List<DynamicTest> =
-    listOf(true, false).map { named ->
-      dynamicTest(kind(named)) {
+    listOf(true, false).flatMap { named -> listOf("data", "management").map { named to it } }.map { (named, phoneHolds) ->
+      dynamicTest("${kind(named)}, $phoneHolds on the phone") {
         val pod = scenario().pod
         val other = "https://id.test/oidc/${pod.name}"
         scenario(pod = pod, webId = other, person = setOf("family#manage**")).connect(DID_WEB, setOf("family#manage**"))
+        val alone = scenario(pod = pod, webId = pod.owner)
+        val phone = if (phoneHolds == "data") {
+          alone.connect(DID_WEB, setOf("notes#read"))
+        } else {
+          Tokens.of(flow.exchangeCode(pod, DID_WEB, alone.approveServiceClients(DID_WEB)))
+        }
+        fun works() = if (phoneHolds == "data") alone.catalogue(phone).statusCode else alone.serviceClients(phone).statusCode
+        val held = if (phoneHolds == "data") setOf("notes#read", "family#manage**") else setOf("family#manage**")
+
         val (alice, _) = linked(pod)
         val details = if (named) detailsOf(alice.grant("family-archive#read")) else null
         fun page(language: String) = alice.authorize(DID_WEB, details, prompt = "consent", language = language)
-
-        assertFalse(ConsentPage.of(page("en")).has("joinsLinked"), "no connection under the owner's URI yet")
-
-        val phone = scenario(pod = pod, webId = pod.owner).connect(DID_WEB, setOf("notes#read"))
         for ((language, sentence) in mapOf(
           "en" to "Where it may then manage more than before, its earlier connections end",
           "de" to "Wo sie dadurch mehr verwalten darf als bisher, enden ihre früheren Verbindungen",
         )) {
           assertTrue(sentence in page(language).responseBody.substringAfter("id=\"joinsLinked\"", ""), language)
         }
+        assertEquals(200, works(), "opening the dialog ends nothing")
 
-        // Confirmed as it opens, the ordinary dialog posts what it shows as held.
-        val confirmed = if (named) setOf("family-archive#read") else setOf("notes#read", "family#manage**")
-        alice.approve(DID_WEB, confirmed, named = named)
-        alice.assertEnded(DID_WEB, phone)
+        // The ordinary dialog confirmed as it opens posts what it shows as held.
+        alice.approve(DID_WEB, if (named) setOf("family-archive#read") else held, named = named)
 
+        assertEquals(401, works())
         assertFalse(ConsentPage.of(page("en")).has("joinsLinked"), "the app holds the same under both now")
       }
     }
@@ -801,6 +827,12 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
       return flow.codeFrom(flow.submit(page, cookie, grants(grants), durable = durable))
     }
 
+    /** Confirms managing the pod's service clients and answers the code. */
+    fun approveServiceClients(app: DelegatedAccessFlow.App): String {
+      val page = ConsentPage.of(authorize(app, details = null, scope = SERVICE_CLIENTS_MANAGE_SCOPE))
+      return flow.codeFrom(flow.submit(page, cookie, setOf(SERVICE_CLIENTS_MANAGE_SCOPE)))
+    }
+
     /** [approve], then the exchange. */
     fun connect(app: DelegatedAccessFlow.App, grants: Set<String>, named: Boolean = true, durable: Boolean = false): Tokens {
       val exchanged = flow.exchangeCode(pod, app, approve(app, grants, named, durable))
@@ -810,6 +842,9 @@ class NamedConsentHttpTest : SempodsIntegrationTest() {
 
     fun catalogue(tokens: Tokens): TestHttpResponse =
       http.prepareGet("$base/_system/contexts").addHeader("Authorization", "Bearer ${tokens.accessToken}").execute()
+
+    fun serviceClients(tokens: Tokens): TestHttpResponse =
+      http.prepareGet("$base/_system/auth/service-clients").addHeader("Authorization", "Bearer ${tokens.accessToken}").execute()
 
     fun error(response: TestHttpResponse): String? {
       assertNotEquals(200, response.statusCode, response.responseBody)

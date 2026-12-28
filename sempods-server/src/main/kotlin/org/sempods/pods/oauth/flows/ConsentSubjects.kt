@@ -65,13 +65,5 @@ internal class ConsentSubjects(
     return if (widens(known)) known else identity.webIds.filterTo(mutableSetOf()) { widens(setOf(it)) }
   }
 
-  /**
-   * Whether confirming [preset], the dialog as it opens, ends a connection because the app holds
-   * different grants under the person's WebIDs. A URI it holds no grant under does not count: a
-   * connection there reaches no data.
-   */
-  fun joiningEndsConnection(preset: Set<String>): Boolean =
-    ending(preset).any { under(setOf(it)).isNotEmpty() }
-
   private fun under(uris: Set<String>): Set<String> = uris.flatMapTo(mutableSetOf()) { held[it].orEmpty() }
 }

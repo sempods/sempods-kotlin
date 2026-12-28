@@ -212,7 +212,7 @@ internal object PodAuthorizeResponses {
           "special" to (management || manageAreas),
           "clients" to false,
           "disconnectAvailable" to false,
-          "joiningEndsConnection" to false,
+          "joiningEndsConnections" to false,
           "publicReadAvailable" to false,
         ),
     )
@@ -256,7 +256,7 @@ internal object PodAuthorizeResponses {
           "durablePreselected" to durablePreselected,
           "durableSuggested" to durableSuggested,
           "disconnectAvailable" to disconnectAvailable,
-          "joiningEndsConnection" to joiningEndsConnection,
+          "joiningEndsConnections" to joiningEndsConnections,
           "special" to !lifetimeAvailable,
           "clients" to clients,
           "management" to false,

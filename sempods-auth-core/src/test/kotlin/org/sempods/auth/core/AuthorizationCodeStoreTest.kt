@@ -2,6 +2,7 @@ package org.sempods.auth.core
 
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Updates
 import org.sempods.commons.utils.HashUtil.sha256Hex
 import org.bson.Document
 import org.junit.jupiter.api.AfterAll
@@ -185,6 +186,24 @@ class AuthorizationCodeStoreTest {
       raw.listIndexes().any { it["key"] == Document("realm", 1).append("clientId", 1).append("subject", 1) },
       "realm, clientId and subject are indexed",
     )
+  }
+
+  @Test
+  fun `the URIs live codes recorded are answered per realm, until the code is exchanged or expires`() {
+    val realm = "pod-${UUID.randomUUID()}"
+    fun issue(realm: String, subject: String, uris: Set<String>) = store.issue(
+      subject = subject, realm = realm, clientId = "dyn:tool", scopes = setOf("manage"),
+      redirectUri = "http://127.0.0.1:1/cb", codeChallenge = null, codeChallengeMethod = null, subjectUris = uris,
+    )
+    val alice = issue(realm, "a", setOf("a", "b"))
+    issue(realm, "c", setOf("c", "d"))
+    issue(realm, "e", emptySet())
+    issue("$realm-other", "f", setOf("f", "g"))
+    raw.updateOne(Filters.eq("_id", sha256Hex(issue(realm, "h", setOf("h", "i")))), Updates.set("expiresAt", Date(System.currentTimeMillis() - 1_000)))
+
+    assertEquals(setOf(setOf("a", "b"), setOf("c", "d")), store.recognisedUris(realm).toSet())
+    assertNotNull(store.consume(alice))
+    assertEquals(listOf(setOf("c", "d")), store.recognisedUris(realm))
   }
 
   private fun issueAuthority(subject: String, alsoKnownAs: String, generation: Long): String = store.issue(

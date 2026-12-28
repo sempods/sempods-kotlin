@@ -712,7 +712,8 @@ class PodAuthorizeFlow @Inject internal constructor(
         // action itself clears: every URI that names them, as the grants listing groups them.
         disconnectAvailable = ordinary && subjects != null &&
             appHoldings.holdsAnything(pod.id, normalizedClientId, subjects.known),
-        joiningEndsConnection = subjects?.joiningEndsConnection(existingGrants.intersect(binding.offeredGrants)) == true,
+        // The dialog as it opens adds nothing, so what confirming it ends, it ends by joining.
+        joiningEndsConnections = subjects?.ending(existingGrants.intersect(binding.offeredGrants)).orEmpty().isNotEmpty(),
         privilegedFeatures = privilegedFeatures,
         durableSuggested = durableRequested && recordedDurable == null,
         managesAll = GrantReach(pod.baseUrl).manageAll in existingGrants,
