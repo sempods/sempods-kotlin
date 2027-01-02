@@ -4,6 +4,7 @@ import com.google.inject.Inject
 import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.Updates
+import org.bson.Document
 import org.bson.types.ObjectId
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -21,6 +22,7 @@ import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -272,6 +274,24 @@ class PodRefreshTokenStoreTest : SempodsStoreTest() {
 
     assertEquals(RefreshTokenStore.LookupState.ACTIVE, store.lookup(newest.plaintext).state)
     assertEquals(RefreshTokenStore.LookupState.REVOKED, store.lookup(legacy.plaintext).state)
+  }
+
+  @Test
+  fun `binding a family from before client authentication was recorded marks every row of it`() {
+    fun bound(plaintext: String) = assertNotNull(store.lookup(plaintext).token).owner.clientAuthenticated
+    val spent = issue()
+    val other = issue()
+    assertEquals(RefreshTokenStore.RotationResult.ROTATED, store.rotateWithGrace(spent.token.tokenHash))
+    val live = store.issueInFamily(spent.token, emptySet(), RefreshTokenStore.RotationResult.ROTATED)
+    db.getCollection(collection).updateMany(Document(), Updates.unset("clientAuthenticated"))
+    assertFalse(bound(live.plaintext), "a row without the field is a public client's")
+
+    val marked = store.bindToClient(assertNotNull(store.lookup(live.plaintext).token))
+
+    assertTrue(marked.owner.clientAuthenticated)
+    assertTrue(bound(live.plaintext))
+    assertTrue(bound(spent.plaintext), "so that presenting it without the key is no reuse")
+    assertFalse(bound(other.plaintext), "another family of the same app and person")
   }
 
   @Test

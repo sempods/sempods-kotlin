@@ -25,14 +25,14 @@ import org.sempods.pods.oauth.flows.PodTokenResult
  *    read. One it does not read may repeat, since it is ignored anyway.
  *  - **Three grants.** `GrantType` names the grant; the pod parses only those it offers, and
  *    answers every other `unsupported_grant_type`.
- *  - **Client credentials come from HTTP Basic or a client assertion, and only for
- *    `client_credentials`.** The other grants are public clients naming themselves in the form,
- *    whatever the header says.
+ *  - **A client authenticates with HTTP Basic for `client_credentials` alone, and with a client
+ *    assertion on every grant.** A code exchange or refresh without an assertion is a public
+ *    client's, naming itself in the form, whatever the header says.
  *
  * Not `TokenRequest.parse`, which carries a profile of its own where these three are: it refuses
  * any repeated parameter, read or not; it reads `client_secret_post` credentials from the form, a
- * method this pod does not offer, and a client assertion on every grant; it turns a Basic header on a code
- * exchange into a confidential client; and it validates `resource`, which the pod does not read.
+ * method this pod does not offer; it turns a Basic header on a code exchange into a confidential
+ * client; and it validates `resource`, which the pod does not read.
  *
  * What a parameter *means* — whether `client_id` names a client, what `scope` narrows to — is the
  * exchange's, so those two pass on as text. `authorization_details` passes on as the grants it names
@@ -60,24 +60,26 @@ internal object PodTokenMessages {
 
     return try {
       when (GrantType.parse(grantType)) {
-        GrantType.AUTHORIZATION_CODE -> AuthorizationCodeGrant.parse(params).let { grant ->
+        GrantType.AUTHORIZATION_CODE -> assertionFault(params, authorization) ?: AuthorizationCodeGrant.parse(params).let { grant ->
           PodTokenRead.AuthorizationCode(
             code = grant.authorizationCode.value,
             redirectUri = grant.redirectionURI?.toString(),
-            clientId = params["client_id"]?.single(),
+            clientId = clientId(params),
             codeVerifier = grant.codeVerifier?.value,
             grants = grants,
+            clientAssertion = params["client_assertion"]?.single(),
           )
         }
 
-        GrantType.REFRESH_TOKEN -> PodTokenRead.Refresh(
+        GrantType.REFRESH_TOKEN -> assertionFault(params, authorization) ?: PodTokenRead.Refresh(
           refreshToken = RefreshTokenGrant.parse(params).refreshToken.value,
-          clientId = params["client_id"]?.single(),
+          clientId = clientId(params),
           scope = params["scope"]?.single(),
           grants = grants,
+          clientAssertion = params["client_assertion"]?.single(),
         )
 
-        GrantType.CLIENT_CREDENTIALS -> clientCredentials(params, authorization, grants)
+        GrantType.CLIENT_CREDENTIALS -> assertionFault(params, authorization) ?: clientCredentials(params, authorization, grants)
 
         else -> refused(
           OAuthErrorCode.UNSUPPORTED_GRANT_TYPE,
@@ -94,16 +96,7 @@ internal object PodTokenMessages {
     }
   }
 
-  /**
-   * A `client_credentials` request's client authentication: HTTP Basic (`client_secret_basic`) or a
-   * client assertion (`private_key_jwt`, RFC 7523 §2.2), never both (RFC 6749 §2.3). An
-   * `Authorization` header beside an assertion is refused whatever it holds, so a request cannot
-   * leave the pod to choose which of two credentials it meant.
-   *
-   * Only the shape of an assertion is read here. Whether it verifies is
-   * `DidWebClientAuthentication`'s, and every answer about the JWT itself is `invalid_client`
-   * (RFC 7521 §4.2.1), the verifier's as well as this one's.
-   */
+  /** A `client_credentials` request, authenticated by HTTP Basic or by the assertion [assertionFault] passed. */
   private fun clientCredentials(
     params: Map<String, List<String>>,
     authorization: String?,
@@ -111,14 +104,34 @@ internal object PodTokenMessages {
   ): PodTokenRead {
     val scope = params["scope"]?.single()
     val assertion = params["client_assertion"]?.single()
-    val assertionType = params["client_assertion_type"]?.single()
-    if (assertion == null && assertionType == null) {
-      val basic = basicCredentials(authorization)
-        ?: return PodTokenRead.Refused(PodTokenResult.ClientAuthenticationRequired("HTTP Basic authentication or a client assertion required"))
-      return PodTokenRead.ClientCredentials(
-        clientId = basic.clientID.value, secret = basic.clientSecret.value, scope = scope, grants = grants,
+    if (assertion != null) {
+      return PodTokenRead.ClientAssertion(
+        clientId = checkNotNull(clientId(params)), assertion = assertion, scope = scope, grants = grants,
       )
     }
+    val basic = basicCredentials(authorization)
+      ?: return PodTokenRead.Refused(PodTokenResult.ClientAuthenticationRequired("HTTP Basic authentication or a client assertion required"))
+    return PodTokenRead.ClientCredentials(
+      clientId = basic.clientID.value, secret = basic.clientSecret.value, scope = scope, grants = grants,
+    )
+  }
+
+  /**
+   * What is wrong with the shape of a request's client assertion (`private_key_jwt`, RFC 7523
+   * §2.2), or `null` where it carries a well-formed one or none.
+   *
+   * A request authenticates one way (RFC 6749 §2.3). An `Authorization` header beside an assertion
+   * is refused whatever it holds, so a request cannot leave the pod to choose which of two
+   * credentials it meant.
+   *
+   * Only the shape is read here. Whether the assertion verifies is `DidWebClientAuthentication`'s,
+   * and every answer about the JWT itself is `invalid_client` (RFC 7521 §4.2.1), the verifier's as
+   * well as this one's.
+   */
+  private fun assertionFault(params: Map<String, List<String>>, authorization: String?): PodTokenRead.Refused? {
+    val assertion = params["client_assertion"]?.single()
+    val assertionType = params["client_assertion_type"]?.single()
+    if (assertion == null && assertionType == null) return null
     if (!authorization.isNullOrBlank()) {
       return refused(OAuthErrorCode.INVALID_REQUEST, "a client authenticates one way: HTTP Basic or a client assertion, not both")
     }
@@ -127,12 +140,16 @@ internal object PodTokenMessages {
     if (assertionType != JWTAuthentication.CLIENT_ASSERTION_TYPE) {
       return refused(OAuthErrorCode.INVALID_CLIENT, "client_assertion_type must be ${JWTAuthentication.CLIENT_ASSERTION_TYPE}")
     }
-    // RFC 7521 §4.2: `client_id` is optional beside an assertion and, where sent, names the client
-    // the assertion is issued by — the verifier holds it to that.
-    val clientId = params["client_id"]?.single() ?: assertionSubject(assertion)
-      ?: return refused(OAuthErrorCode.INVALID_CLIENT, "client_assertion is not a JWT naming its subject")
-    return PodTokenRead.ClientAssertion(clientId = clientId, assertion = assertion, scope = scope, grants = grants)
+    if (clientId(params) == null) return refused(OAuthErrorCode.INVALID_CLIENT, "client_assertion is not a JWT naming its subject")
+    return null
   }
+
+  /**
+   * The client a request names: its `client_id`, which is optional beside an assertion (RFC 7521
+   * §4.2), or the assertion's subject. Where both are sent, the verifier holds them to each other.
+   */
+  private fun clientId(params: Map<String, List<String>>): String? =
+    params["client_id"]?.single() ?: params["client_assertion"]?.single()?.let(::assertionSubject)
 
   /**
    * The client a `client_credentials` request names, read the way [read] reads it — so that the
@@ -142,14 +159,21 @@ internal object PodTokenMessages {
    * has to agree with the subject anyway, and reading it would give a caller a second name to vary.
    */
   fun clientCredentialsClientId(authorization: String?, clientAssertion: String?): String? =
-    basicClientId(authorization) ?: clientAssertion?.let { assertionSubject(it.trim()) }
+    basicClientId(authorization) ?: clientAssertion?.let(::assertionSubject)
 
   /** The client id an HTTP Basic header names, read the way [read] reads it. */
   fun basicClientId(authorization: String?): String? = basicCredentials(authorization)?.clientID?.value
 
+  /**
+   * The client a code exchange or refresh names, read the way [read] reads it and unverified: the
+   * form's `client_id`, or the subject of the client assertion sent without one.
+   */
+  fun delegatedClientId(clientId: String?, clientAssertion: String?): String? =
+    clientId?.trim()?.takeIf { it.isNotBlank() } ?: clientAssertion?.let(::assertionSubject)
+
   /** The `sub` of [assertion], unverified; `null` for anything that is not a JWT carrying one. */
   private fun assertionSubject(assertion: String): String? = try {
-    SignedJWT.parse(assertion).jwtClaimsSet.subject?.takeIf { it.isNotBlank() }
+    SignedJWT.parse(assertion.trim()).jwtClaimsSet.subject?.takeIf { it.isNotBlank() }
   } catch (_: java.text.ParseException) {
     null
   }
@@ -191,7 +215,8 @@ internal object PodTokenMessages {
 
 /**
  * A token request, read or refused. `grants` is what its `authorization_details` name, `null` where it
- * sent none.
+ * sent none. `clientAssertion` is the JWT a code exchange or refresh authenticates its client with, as
+ * sent, `null` for a public client's.
  */
 internal sealed interface PodTokenRead {
 
@@ -201,6 +226,7 @@ internal sealed interface PodTokenRead {
     val clientId: String?,
     val codeVerifier: String?,
     val grants: Set<String>? = null,
+    val clientAssertion: String? = null,
   ) : PodTokenRead
 
   data class Refresh(
@@ -208,6 +234,7 @@ internal sealed interface PodTokenRead {
     val clientId: String?,
     val scope: String?,
     val grants: Set<String>? = null,
+    val clientAssertion: String? = null,
   ) : PodTokenRead
 
   data class ClientCredentials(

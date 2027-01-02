@@ -135,20 +135,49 @@ class PodTokenMessagesTest {
   }
 
   @Test
-  fun `a client assertion beside Basic, or half of one, is refused`() {
-    val assertion = unsignedJwt(subject = "did:web:console.example")
-    fun code(vararg fields: Pair<String, String>, authorization: String? = null): OAuthErrorCode =
-      ((read(form("grant_type" to "client_credentials", *fields), authorization) as PodTokenRead.Refused)
-        .result as PodTokenResult.Refused).code
+  fun `a code exchange and a refresh pass on the assertion and the client it names`() {
+    val assertion = unsignedJwt(subject = "did:web:app.example")
+    val asserted = arrayOf("client_assertion_type" to JWT_BEARER, "client_assertion" to assertion)
+    val code = arrayOf("grant_type" to "authorization_code", "code" to "c", "redirect_uri" to "https://app.example/cb", *asserted)
+    val refresh = arrayOf("grant_type" to "refresh_token", "refresh_token" to "rt", *asserted)
 
-    assertEquals(
-      OAuthErrorCode.INVALID_REQUEST,
-      code("client_assertion_type" to JWT_BEARER, "client_assertion" to assertion, authorization = basic("svc%3Aa:s")),
+    for ((named, client) in listOf(
+      emptyArray<Pair<String, String>>() to "did:web:app.example",
+      arrayOf("client_id" to "did:web:other.example") to "did:web:other.example",
+    )) {
+      assertEquals(
+        PodTokenRead.AuthorizationCode("c", "https://app.example/cb", client, codeVerifier = null, clientAssertion = assertion),
+        read(form(*code, *named), authorization = null),
+      )
+      assertEquals(
+        PodTokenRead.Refresh("rt", client, scope = null, clientAssertion = assertion),
+        read(form(*refresh, *named), authorization = null),
+      )
+      assertEquals(client, PodTokenMessages.delegatedClientId(named.toMap()["client_id"], assertion), "the budget's key")
+    }
+  }
+
+  @Test
+  fun `a client assertion beside Basic, or half of one, is refused on every grant`() {
+    val assertion = unsignedJwt(subject = "did:web:console.example")
+    val grants = listOf(
+      arrayOf("grant_type" to "client_credentials"),
+      arrayOf("grant_type" to "authorization_code", "code" to "c", "redirect_uri" to "https://console.example/cb"),
+      arrayOf("grant_type" to "refresh_token", "refresh_token" to "rt"),
     )
-    assertEquals(OAuthErrorCode.INVALID_REQUEST, code("client_assertion" to assertion))
-    assertEquals(OAuthErrorCode.INVALID_REQUEST, code("client_assertion_type" to JWT_BEARER))
-    assertEquals(OAuthErrorCode.INVALID_CLIENT, code("client_assertion_type" to "urn:example:saml", "client_assertion" to assertion))
-    assertEquals(OAuthErrorCode.INVALID_CLIENT, code("client_assertion_type" to JWT_BEARER, "client_assertion" to "not-a-jwt"))
+    for (grant in grants) {
+      fun code(vararg fields: Pair<String, String>, authorization: String? = null): OAuthErrorCode =
+        refusal(read(form(*grant, *fields), authorization))
+
+      assertEquals(
+        OAuthErrorCode.INVALID_REQUEST,
+        code("client_assertion_type" to JWT_BEARER, "client_assertion" to assertion, authorization = basic("svc%3Aa:s")),
+      )
+      assertEquals(OAuthErrorCode.INVALID_REQUEST, code("client_assertion" to assertion))
+      assertEquals(OAuthErrorCode.INVALID_REQUEST, code("client_assertion_type" to JWT_BEARER))
+      assertEquals(OAuthErrorCode.INVALID_CLIENT, code("client_assertion_type" to "urn:example:saml", "client_assertion" to assertion))
+      assertEquals(OAuthErrorCode.INVALID_CLIENT, code("client_assertion_type" to JWT_BEARER, "client_assertion" to "not-a-jwt"))
+    }
   }
 
   /** A JWT with [subject], signed with nothing: this layer reads its shape, never its signature. */

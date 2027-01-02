@@ -34,7 +34,7 @@ S256 PKCE; services use Client Credentials.
 
 | Client | Setup | Authentication |
 |---|---|---|
-| `did:web:*` | Use a stable application origin; no registration | Authorization Code; PKCE strongly recommended |
+| `did:web:*` | Use a stable application origin; no registration | Authorization Code; PKCE strongly recommended. `private_key_jwt` is [optional](#authenticating-a-didweb-app) |
 | `dyn:*` | Public Dynamic Client Registration (DCR) | Authorization Code; PKCE required |
 | `svc:*` | Service registration, followed by owner consent | Client Credentials with `client_secret_basic` |
 | `did:web:*` service | [Registration with a software statement](#registering-a-didweb-service), followed by owner consent | Client Credentials with `private_key_jwt` |
@@ -61,7 +61,8 @@ For example, `did:web:notes.example` permits a callback on `https://notes.exampl
 port. `did:web:notes.example:app` also restricts callbacks to `/app` and its descendants:
 `/app/callback` matches, `/app-other/callback` does not. Dot segments are refused.
 
-The identifier is checked locally; the pod fetches no DID document for an app. Loopback identifiers and
+`/authorize` checks the identifier locally and fetches nothing. The pod reads an app's DID document
+only when the app [authenticates](#authenticating-a-didweb-app) at `/token`. Loopback identifiers and
 redirect exceptions for these clients require development configuration. See
 [DidWeb](../../../sempods-auth-core/src/main/kotlin/org/sempods/auth/core/DidWeb.kt) for the contract.
 
@@ -222,6 +223,29 @@ response carries it only where the request did.
 Pod tokens are RS256-signed; public keys are at `/_system/auth/jwks.json`.
 [PodTokenIssuer](../../src/main/kotlin/org/sempods/pods/oauth/PodTokenIssuer.kt) owns the claim contract.
 
+### Authenticating a `did:web` app
+
+A `did:web` app is a public client unless it sends a client assertion. It can send one with the
+Authorization Code and Refresh grants, under the [rules for a service's](service-clients.md#didweb-services):
+
+<!-- doc-example: illustrative; form checked against ClientAuthenticatedConnectionHttpTest -->
+```http
+POST {podUrl}/_system/auth/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=refresh_token
+&refresh_token=…
+&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer
+&client_assertion=eyJhbGciOiJFUzI1NiIsImtpZCI6ImRpZDp3ZWI6bm90ZXMuZXhhbXBsZSNrZXktMSJ9…
+```
+
+The pod checks every assertion it is sent. A refused one answers `invalid_client` and leaves the
+code or refresh token usable. `client_id` is optional beside an assertion. The code or refresh token
+of another client answers `invalid_grant`.
+
+An app that has authenticated once in a connection has to at every later refresh of it:
+[connections bound to the client's key](connections.md#connections-bound-to-the-clients-key).
+
 ## Protocol messages
 
 The pod reads and writes these messages at its HTTP edge (`api/pod/system/auth`) and, signing a
@@ -237,9 +261,9 @@ one on purpose, the second column says why.
 | Authorization request | SDK `AuthorizationRequest`; the address, `state` and `code_challenge` by hand, as sent, because the flow validates the first and returns `state` exactly | [PodAuthorizeMessages](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodAuthorizeMessages.kt) |
 | Code redirect | By hand: the SDK trims `state` and refuses a blank one | [PodAuthorizeResponses](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodAuthorizeResponses.kt) |
 | Authorization error redirect | By hand: the SDK cannot remove an `error_uri` the client's redirect already carries, and refuses the blank `state` this echoes | [PodOAuthErrorResponses](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodOAuthErrorResponses.kt) |
-| Token request: `authorization_code`, `refresh_token`, `client_credentials` with `client_secret_basic` or `private_key_jwt` | SDK `GrantType`, `AuthorizationCodeGrant`, `RefreshTokenGrant`, `ClientSecretBasic`; repeated parameters, the choice of grant and the assertion parameters by hand, where `TokenRequest.parse` holds a different profile | [PodTokenMessages](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodTokenMessages.kt) |
-| Client assertion and software statement of a `did:web` service | SDK `ClientAuthenticationVerifier`; the `did:web` issuer, algorithms, `kid`, one audience and a `jti` spent after the checks on top | [DidWebClientAuthentication](../../src/main/kotlin/org/sempods/pods/oauth/didweb/DidWebClientAuthentication.kt) |
-| A `did:web` service's DID document | Fetched behind the outbound guard, read by hand: `authentication` methods with a `publicKeyJwk` | [DidWebKeys](../../src/main/kotlin/org/sempods/pods/oauth/didweb/DidWebKeys.kt) |
+| Token request: `authorization_code` and `refresh_token`, alone or with `private_key_jwt`; `client_credentials` with `client_secret_basic` or `private_key_jwt` | SDK `GrantType`, `AuthorizationCodeGrant`, `RefreshTokenGrant`, `ClientSecretBasic`; repeated parameters, the choice of grant and the assertion parameters by hand, where `TokenRequest.parse` holds a different profile | [PodTokenMessages](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodTokenMessages.kt) |
+| Client assertion of a `did:web` service or app, and a service's software statement | SDK `ClientAuthenticationVerifier`; the `did:web` issuer, algorithms, `kid`, one audience and a `jti` spent after the checks on top | [DidWebClientAuthentication](../../src/main/kotlin/org/sempods/pods/oauth/didweb/DidWebClientAuthentication.kt) |
+| The DID document of a `did:web` service or app | Fetched behind the outbound guard, read by hand: `authentication` methods with a `publicKeyJwk` | [DidWebKeys](../../src/main/kotlin/org/sempods/pods/oauth/didweb/DidWebKeys.kt) |
 | The pod's signing keys (JWKS) | `JWKSet` | [SigningKeys](../../../sempods-auth-core/src/main/kotlin/org/sempods/auth/core/SigningKeys.kt) |
 | The pod's discovery documents | By hand: the map is the contract ([modularity](../../../docs/concepts/modularity.md)) | [PodOAuthMetadataEndpoint](../../src/main/kotlin/org/sempods/api/pod/system/auth/PodOAuthMetadataEndpoint.kt) |
 | The provider's discovery document | By hand: the members this client needs, read from its JSON, fetched over the pod's `HttpTransport` | [OidcProviderMetadata](../../../sempods-auth-core/src/main/kotlin/org/sempods/auth/core/OidcProviderMetadata.kt) |
@@ -386,7 +410,7 @@ deleting a context deletes its data. The catalogue reports such a context as `ma
 | Behavior | Deviates from | Tracked in |
 |---|---|---|
 | Pod access tokens carry no `aud` claim ([sharp edge](operations.md#sharp-edges)) | `SPS-MCP-038` | — |
-| A [`did:web` service](service-clients.md#didweb-services) registers, and the pod reads its DID document for its keys | `SPS-AUTH-003`, `SPS-AUTH-007` | [sempods-spec#154](https://github.com/sempods/sempods-spec/issues/154) |
+| A [`did:web` service](service-clients.md#didweb-services) registers, and the pod reads its DID document for its keys. It reads an app's where the [app authenticates](#authenticating-a-didweb-app) | `SPS-AUTH-003`, `SPS-AUTH-007` | [sempods-spec#154](https://github.com/sempods/sempods-spec/issues/154) |
 
 ## What lives elsewhere
 

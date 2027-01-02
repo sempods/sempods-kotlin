@@ -52,8 +52,10 @@ class DidWebClientAuthentication @Inject internal constructor(
   /**
    * Checks [jwt] against [audiences] and answers the `did:web` that signed it.
    *
-   * @param expectedClientId where given, the identifier the assertion has to be issued by — the
-   *   registration the caller is authenticating as.
+   * @param expectedClientId where given, the identifier the assertion has to be issued by: the one
+   *   this pod holds a registration, a code or a refresh token under. Without it, the assertion
+   *   brings an identifier the pod does not hold yet, which has to be one its routes can name
+   *   ([isAddressable]). An app's may carry a port and never stands in a route.
    */
   internal fun verify(jwt: String, audiences: Set<String>, expectedClientId: String? = null): DidWebAssertion {
     val signed = try {
@@ -76,8 +78,8 @@ class DidWebClientAuthentication @Inject internal constructor(
     if (DidWeb.targetOf(clientId) == null) {
       return DidWebAssertion.Refused("the assertion's subject is not a did:web identifier")
     }
-    // Before anything is read: an identifier no route could name is never one this pod holds.
-    if (!keys.isAddressable(clientId)) {
+    // Before anything is read, so that a registration refused for its form costs no outbound call.
+    if (expectedClientId == null && !keys.isAddressable(clientId)) {
       return DidWebAssertion.Refused(
         "a did:web with a port, a percent-encoded character or a segment of anything but letters, digits, " +
           "'.', '-' and '_' cannot be named in this pod's routes; use one without",

@@ -37,7 +37,8 @@ continues to govern adoption.
 `/token` charges an address budget before a finer address-and-client budget. The address is the
 rightmost `X-Forwarded-For` entry appended by the trusted reverse proxy. Without that header,
 `/token` has no rate limit. The client identity is the Basic username or the client assertion's
-`sub` for Client Credentials, and the form `client_id` for other grants. The pod is not part of either key, so cycling through pods or
+`sub` for Client Credentials. For other grants it is the form `client_id`, or the assertion's `sub`
+where the form names none. The pod is not part of either key, so cycling through pods or
 inventing client IDs cannot multiply the address budget.
 
 | Setting | Deployment default |
@@ -123,11 +124,14 @@ are not configurable. [CommonsHttpTransportTest](../../src/test/kotlin/org/sempo
 and [OidcHttpTimeoutsTest](../../../sempods-auth/src/test/kotlin/org/sempods/auth/oidc/OidcHttpTimeoutsTest.kt)
 verify them.
 
-Pod OAuth fetches one address a caller names: a
-[`did:web` service](service-clients.md#didweb-services)'s DID document. It goes through the outbound
-guard: public addresses only outside development, no redirects, 3 s connect, 5 s whole call,
-64 KiB, at most eight reads at once per process. Its five-minute cache holds at most 1,000
-documents per process. [OkHttpDidDocumentFetcher](../../src/main/kotlin/org/sempods/pods/oauth/didweb/OkHttpDidDocumentFetcher.kt)
+Pod OAuth fetches one address a caller names: the DID document of a
+[`did:web` service](service-clients.md#didweb-services), or of an
+[app that authenticates](oauth.md#authenticating-a-didweb-app). Any app can cause that read with a
+code of its own, an anonymous `public-read` one included; the `/token` budgets above bound it. The
+fetch goes through the outbound guard: public addresses only outside development, no redirects, 3 s
+connect, 5 s whole call, 64 KiB, at most eight reads at once per process. Its five-minute cache holds
+at most 1,000 documents per process.
+[OkHttpDidDocumentFetcher](../../src/main/kotlin/org/sempods/pods/oauth/didweb/OkHttpDidDocumentFetcher.kt)
 and [DidWebKeys](../../src/main/kotlin/org/sempods/pods/oauth/didweb/DidWebKeys.kt) own the figures.
 
 ## Service audit retention

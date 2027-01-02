@@ -1,10 +1,13 @@
 package org.sempods.pods.oauth.flows
 
 import org.sempods.pods.ServedModules
+import org.sempods.pods.oauth.didweb.ClientAssertionJtiStore
 import org.sempods.pods.oauth.didweb.DidWebClientAuthentication
+import org.sempods.pods.oauth.didweb.DidWebKeys
 import com.google.inject.Inject
 import com.mongodb.client.MongoDatabase
 import org.sempods.SempodsModule
+import org.sempods.api.pod.system.auth.DidWebService
 import org.sempods.auth.core.RefreshTokenStore
 import java.time.Instant
 import java.util.concurrent.Callable
@@ -149,7 +152,10 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     ) = exchange.refresh(hosted, token, clientId, scope)
   }
 
-  private fun exchangeUsing(store: PodRefreshTokenStore) = PodTokenExchange(
+  private fun exchangeUsing(
+    store: PodRefreshTokenStore,
+    didWebAuthentication: DidWebClientAuthentication = injector.getInstance(DidWebClientAuthentication::class.java),
+  ) = PodTokenExchange(
     authorizationCodeStore = authorizationCodeStore,
     refreshTokenStore = store,
     consentDecisionStore = consentDecisionStore,
@@ -159,7 +165,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     serviceClients = serviceClients,
     managementAuthorities = managementAuthorities,
     webIdUriDeriver = injector.getInstance(WebIdUriDeriver::class.java),
-    didWebAuthentication = injector.getInstance(DidWebClientAuthentication::class.java),
+    didWebAuthentication = didWebAuthentication,
     served = injector.getInstance(ServedModules::class.java),
   )
 
@@ -203,7 +209,7 @@ class PodTokenExchangeTest : SempodsStoreTest() {
     val generation = authorized.answer(durable = true)
     val existing = issued(authorized.redeem(authorized.code(generation)))
     val observedStore = spyk(refreshTokenStore)
-    every { observedStore.issueNewFamily(any(), any(), any(), any(), any(), any(), any()) } answers {
+    every { observedStore.issueNewFamily(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
       val issued = callOriginal()
       authorized.answer(durable = false)
       issued
@@ -611,6 +617,33 @@ class PodTokenExchangeTest : SempodsStoreTest() {
 
     val wrongClient = authorized.refresh(token, clientId = "did:web:other.example")
     assertEquals("refresh token does not belong to this client", refused(wrongClient).description)
+  }
+
+  @Test
+  fun `a document the pod cannot read, or has no room to, spends and ends nothing`() {
+    val authorized = Authorized()
+    val app = DidWebService(clientId) { }
+    val bound = refreshTokenStore.issueNewFamily(
+      pod = authorized.podId, podName = authorized.pod.name, clientId = clientId, webId = authorized.webId,
+      scopes = emptySet(), lifetime = PodRefreshTokenStore.Lifetime.DURABLE, clientAuthenticated = true,
+    )
+    val code = authorized.code(authorized.answer(durable = true))
+    fun answers(keys: DidWebKeys): List<PodTokenResult> {
+      val jtis = ClientAssertionJtiStore(injector.getInstance(MongoDatabase::class.java))
+      val exchange = exchangeUsing(refreshTokenStore, DidWebClientAuthentication(keys, jtis))
+      return listOf(
+        exchange.redeemCode(authorized.hosted, code, redirectUri, clientId, null, clientAssertion = app.assertion(authorized.pod)),
+        exchange.refresh(authorized.hosted, bound.plaintext, clientId, null, clientAssertion = app.assertion(authorized.pod)),
+      )
+    }
+
+    answers(DidWebKeys(fetcher = { error("unreachable") }, allowLoopbackHttp = false))
+      .forEach { assertEquals(OAuthErrorCode.INVALID_CLIENT, refused(it).code) }
+    answers(DidWebKeys(fetcher = { error("not read") }, allowLoopbackHttp = false, maxConcurrentReads = 0))
+      .forEach { assertIs<PodTokenResult.Busy>(it) }
+
+    assertNotNull(authorizationCodeStore.peek(code))
+    assertEquals(RefreshTokenStore.LookupState.ACTIVE, refreshTokenStore.lookup(bound.plaintext).state)
   }
 
   @Test

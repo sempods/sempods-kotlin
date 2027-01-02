@@ -153,6 +153,14 @@ class AuthorizationCodeStore(db: MongoDatabase, collectionName: String) {
   fun consume(code: String): Entry? = codes.consume(code)
 
   /**
+   * The entry, left redeemable. `null` where [consume] would answer it.
+   *
+   * For an exchange that checks something about the request before it spends the code, such as the
+   * client's authentication. Only [consume] redeems: of two requests that peek, one gets the code.
+   */
+  fun peek(code: String): Entry? = codes.peek(code)
+
+  /**
    * Whether a live code of [realm] and [clientId] carries [scope] and was issued to one of the
    * subjects [generations] names, under the [Entry.consentGeneration] it gives for that subject.
    *

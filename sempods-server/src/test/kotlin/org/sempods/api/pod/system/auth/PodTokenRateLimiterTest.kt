@@ -152,6 +152,16 @@ class PodTokenRateLimiterTest {
     assertTrue(limiter.tryAcquire(proxied, CREDENTIALS, null, basic("service-b")))
   }
 
+  @Test fun `a refresh that names its client in the assertion alone is keyed by the assertion's subject`() {
+    val app = DidWebServiceFixture.newService()
+    val limiter = limiter(1)
+
+    assertTrue(limiter.tryAcquire(proxied, REFRESH, null, null, app.sign("https://pod.example")))
+
+    assertFalse(limiter.tryAcquire(proxied, REFRESH, app.did, null), "the same client, named in the form")
+    assertTrue(limiter.tryAcquire(proxied, REFRESH, null, null), "no name at all is another budget")
+  }
+
   @Test fun `the grant decides which name identifies the caller, not which one is present`() {
     // Each branch of the endpoint reads exactly one of the two: `client_credentials` authenticates
     // the Basic username and never sees the form field, the others authenticate the form field and

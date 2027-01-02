@@ -168,7 +168,8 @@ internal fun buildAuthorizationServerMetadata(
     // (MCP, app integrations) cannot use it — but RFC 8414 §2 wants this list
     // to reflect what the token endpoint actually accepts, so we advertise it
     // honestly. A service authenticates with `client_secret_basic`, or with `private_key_jwt` where
-    // it registered under a `did:web` identifier.
+    // it registered under a `did:web` identifier. A `did:web` app may use `private_key_jwt` on the
+    // other two grants.
     "grant_types_supported" to listOf("authorization_code", "refresh_token", "client_credentials"),
     "scopes_supported" to served.scopesSupported,
     "code_challenge_methods_supported" to listOf("S256"),

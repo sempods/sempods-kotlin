@@ -163,7 +163,8 @@ The key has to be a `publicKeyJwk` method named under the document's `authentica
 assertion, and one for a service not registered on the pod, gets `invalid_client`. HTTP Basic and
 an assertion together are `invalid_request`.
 
-The pod reads the document only for a registered service or a registration, and keeps it for five
+The pod reads the document only for a registered service, a registration, or an
+[app](oauth.md#authenticating-a-didweb-app) whose code or refresh token it holds, and keeps it for five
 minutes. At most eight reads run at once. Past that, registration and token requests that need a read answer
 `429 slow_down` with `Retry-After`, and nothing about the service is decided. An assertion with a key the cached document does not name reads it again, at most once a
 minute, so a new key works within a minute of publishing it. A removed key stops working when the

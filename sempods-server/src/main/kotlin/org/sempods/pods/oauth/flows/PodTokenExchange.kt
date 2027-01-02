@@ -65,6 +65,8 @@ class PodTokenExchange @Inject internal constructor(
   /**
    * @param requestedGrants the grants the request's `authorization_details` name, or `null` where it
    *   sent none ([disagrees]).
+   * @param clientAssertion the JWT the client authenticates with, or `null` for a public client. It
+   *   binds the family this seeds (`PodRefreshTokenStore.Owner.clientAuthenticated`).
    */
   internal fun redeemCode(
     pod: HostedPod,
@@ -73,6 +75,7 @@ class PodTokenExchange @Inject internal constructor(
     clientId: String?,
     codeVerifier: String?,
     requestedGrants: Set<String>? = null,
+    clientAssertion: String? = null,
   ): PodTokenResult {
     val podName = pod.name
     val normalizedCode = code?.trim()?.takeIf { it.isNotBlank() }
@@ -83,6 +86,20 @@ class PodTokenExchange @Inject internal constructor(
     // an unauthenticated form parameter and never goes through that method.
     val normalizedClientId = clientId?.trim()?.takeIf(ClientId::isValid)
       ?: return PodTokenResult.Refused(OAuthErrorCode.INVALID_REQUEST, "missing or malformed client_id")
+
+    // Before the code is spent: whoever holds a code and not the client's key must not be able to
+    // use it up. An unknown code, and one issued to another client, costs no DID document read.
+    if (clientAssertion != null) {
+      val held = authorizationCodeStore.peek(normalizedCode)
+        ?: return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "invalid or expired authorization code")
+      if (held.clientId != normalizedClientId) {
+        return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "client_id mismatch")
+      }
+      if (held.realm != podName) {
+        return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "pod mismatch")
+      }
+      assertionRefusal(pod, "authorization_code", held.clientId, clientAssertion)?.let { return it }
+    }
 
     // Consume the authorization code (one-time use).
     val entry = authorizationCodeStore.consume(normalizedCode)
@@ -214,6 +231,7 @@ class PodTokenExchange @Inject internal constructor(
       scopes = featureScopes,
       lifetime = lifetime,
       consentGeneration = issuedUnder,
+      clientAuthenticated = clientAssertion != null,
     )
 
     // Signed before the check below and sent only if it passes. A sign-out moves the generation
@@ -418,21 +436,30 @@ class PodTokenExchange @Inject internal constructor(
     requestedGrants: Set<String>? = null,
   ): PodTokenResult {
     val client = serviceClients.find(pod.id, clientId)?.takeIf { it.authenticatesWithKeys }
-    val verified = client?.let {
-      didWebAuthentication.verify(assertion, audiences = tokenAudiences(pod), expectedClientId = it.clientId)
+      ?: return refuseClient(pod, "client_credentials", clientId, "no did:web service client by that identifier on this pod")
+    assertionRefusal(pod, "client_credentials", client.clientId, assertion)?.let { return it }
+    return issueServiceToken(pod, client, requestedScope, requestedGrants)
+  }
+
+  /**
+   * Why [assertion] does not authenticate [clientId], or `null` where it does. The same rules on
+   * every grant ([DidWebClientAuthentication]), and one `jti` is spent across all of them.
+   *
+   * @param clientId the client this pod holds the registration, code or refresh token under.
+   */
+  private fun assertionRefusal(pod: HostedPod, grantType: String, clientId: String, assertion: String): PodTokenResult? =
+    when (val verified = didWebAuthentication.verify(assertion, audiences = tokenAudiences(pod), expectedClientId = clientId)) {
+      is DidWebAssertion.Verified -> null
+      is DidWebAssertion.Refused -> refuseClient(pod, grantType, clientId, verified.reason)
+      DidWebAssertion.Busy -> PodTokenResult.Busy("the pod is reading too many DID documents at once; retry later")
     }
-    if (verified == DidWebAssertion.Busy) {
-      return PodTokenResult.Busy("the pod is reading too many DID documents at once; retry later")
+
+  private fun refuseClient(pod: HostedPod, grantType: String, clientId: String, reason: String): PodTokenResult.Refused {
+    logger.info {
+      "[oauth/token] $grantType client authentication refused: pod='${pod.name}', " +
+          "clientId='${LogSafeText.of(clientId)}', reason='${LogSafeText.of(reason)}'"
     }
-    if (verified !is DidWebAssertion.Verified) {
-      val reason = (verified as? DidWebAssertion.Refused)?.reason ?: "no did:web service client by that identifier on this pod"
-      logger.info {
-        "[oauth/token] client_credentials assertion refused: pod='${pod.name}', " +
-            "clientId='${LogSafeText.of(clientId)}', reason='${LogSafeText.of(reason)}'"
-      }
-      return PodTokenResult.Refused(OAuthErrorCode.INVALID_CLIENT, reason)
-    }
-    return issueServiceToken(pod, checkNotNull(client), requestedScope, requestedGrants)
+    return PodTokenResult.Refused(OAuthErrorCode.INVALID_CLIENT, reason)
   }
 
   /** What a client assertion may name as its audience: the token endpoint, or the issuer it belongs to. */
@@ -523,13 +550,18 @@ class PodTokenExchange @Inject internal constructor(
     )
   }
 
-  /** @param requestedGrants as in [redeemCode]. */
+  /**
+   * @param requestedGrants as in [redeemCode].
+   * @param clientAssertion the JWT the client authenticates with. The first valid one binds a family
+   *   the code exchange left unbound. A bound one is refused `invalid_client` without an assertion.
+   */
   internal fun refresh(
     pod: HostedPod,
     refreshToken: String?,
     clientId: String?,
     requestedScope: String?,
     requestedGrants: Set<String>? = null,
+    clientAssertion: String? = null,
   ): PodTokenResult {
     val podName = pod.name
     val normalizedToken = refreshToken?.trim()?.takeIf { it.isNotBlank() }
@@ -540,7 +572,27 @@ class PodTokenExchange @Inject internal constructor(
       ?: return PodTokenResult.Refused(OAuthErrorCode.INVALID_REQUEST, "missing or malformed client_id")
 
     val lookup = refreshTokenStore.lookup(normalizedToken)
-    val token = lookup.token
+    val presented = lookup.token
+
+    // Before the token's state has any effect: a spent token presented without the client's key
+    // must not end that client's connection, and neither must a refused assertion. An unknown token,
+    // and one of another pod or client, costs no DID document read.
+    if (presented != null && (clientAssertion != null || presented.owner.clientAuthenticated)) {
+      misplacedToken(pod, normalizedClientId, presented)?.let { return it }
+      val refusal = if (clientAssertion == null) {
+        refuseClient(pod, "refresh_token", presented.owner.clientId, "this connection requires a client assertion")
+      } else {
+        assertionRefusal(pod, "refresh_token", presented.owner.clientId, clientAssertion)
+      }
+      if (refusal != null) return refusal
+    }
+    // An assertion that got here is valid.
+    val token = if (presented != null && clientAssertion != null && !presented.owner.clientAuthenticated) {
+      refreshTokenStore.bindToClient(presented)
+    } else {
+      presented
+    }
+
     when (lookup.state) {
       // TODO: the line names the pod, the client and the token — and still cannot say *who* tried.
       //  On a miss the store returns no token, so there is no family id and no WebID, and the
@@ -589,22 +641,7 @@ class PodTokenExchange @Inject internal constructor(
     }
     token!!
 
-    // Bind the token to its original pod + client. Prevents a client from taking a refresh
-    // token issued for another pod/client and presenting it here.
-    if (token.owner.pod != pod.id) {
-      logger.warn {
-        "[oauth/token] refresh_token pod mismatch: tokenPod='${token.owner.podName}', requestPod='${podName}', " +
-            "clientId='$normalizedClientId'"
-      }
-      return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "refresh token does not belong to this pod")
-    }
-    if (token.owner.clientId != normalizedClientId) {
-      logger.warn {
-        "[oauth/token] refresh_token client mismatch: tokenClient='${token.owner.clientId}', " +
-            "requestClient='$normalizedClientId', pod='${podName}'"
-      }
-      return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "refresh token does not belong to this client")
-    }
+    misplacedToken(pod, normalizedClientId, token)?.let { return it }
 
     // Asked of the family's own generation, beside the revocation that the ending consent sweeps
     // through: a family inserted after that sweep is live, and has ended all the same.
@@ -745,6 +782,28 @@ class PodTokenExchange @Inject internal constructor(
       refreshToken = issuedRefresh.plaintext,
       grants = podGrantsFacade.contextGrants(pod, remainingGrants),
     )
+  }
+
+  /**
+   * The refusal for a token issued for another pod or to another client, or `null` where it belongs
+   * to both. Ends nothing.
+   */
+  private fun misplacedToken(pod: HostedPod, clientId: String, token: PodRefreshToken): PodTokenResult.Refused? {
+    if (token.owner.pod != pod.id) {
+      logger.warn {
+        "[oauth/token] refresh_token pod mismatch: tokenPod='${token.owner.podName}', requestPod='${pod.name}', " +
+            "clientId='$clientId'"
+      }
+      return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "refresh token does not belong to this pod")
+    }
+    if (token.owner.clientId != clientId) {
+      logger.warn {
+        "[oauth/token] refresh_token client mismatch: tokenClient='${token.owner.clientId}', " +
+            "requestClient='$clientId', pod='${pod.name}'"
+      }
+      return PodTokenResult.Refused(OAuthErrorCode.INVALID_GRANT, "refresh token does not belong to this client")
+    }
+    return null
   }
 
   private fun connectionEnded(pod: HostedPod, token: PodRefreshToken): Boolean =
