@@ -1,5 +1,5 @@
 [versions]
-awsSdk = "2.61.3"
+awsSdk = "2.61.7"
 coroutines = "1.11.0"
 jackson3 = "3.3.1"
 jena = "6.4.0"
@@ -93,7 +93,7 @@ mongodb = { module = "org.mongodb:mongodb-driver-sync", version.ref = "mongodb" 
 # without exporting the driver: `:sempods-commons-mongo` and `:sempods-auth-core` carry them in
 # public signatures, `:sempods-server` only in DAO bodies.
 bson = { module = "org.mongodb:bson", version.ref = "mongodb" }
-thymeleaf = "org.thymeleaf:thymeleaf:3.1.7.RELEASE"
+thymeleaf = "org.thymeleaf:thymeleaf:3.1.8.RELEASE"
 slf4jApi = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 slf4jJul = { module = "org.slf4j:jul-to-slf4j", version.ref = "slf4j" }
 
