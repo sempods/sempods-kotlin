@@ -210,7 +210,8 @@ class PodRefreshTokenStore internal constructor(
   /**
    * Marks every row of [token]'s family [Owner.clientAuthenticated], the spent ones included, and
    * answers [token] so marked, for its successor to inherit. A concurrent refresh that read its token
-   * before this can still issue an unmarked successor; the client's next refresh marks that as well.
+   * before this can still issue an unmarked successor, which renews without an assertion until the
+   * client's next refresh replaces it or ends the family.
    */
   internal fun bindToClient(token: PodRefreshToken): PodRefreshToken {
     tokens.updateMany(Filters.eq(Field.FAMILY_ID, token.familyId), Updates.set(FIELD_CLIENT_AUTHENTICATED, true))
