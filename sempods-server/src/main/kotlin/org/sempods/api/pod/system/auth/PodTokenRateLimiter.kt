@@ -107,8 +107,8 @@ class PodTokenRateLimiter(
    * @param clientId the submitted `client_id`, which the `client_credentials` grant does not send.
    * @param authorizationHeader the `Authorization` header, which is where `client_credentials`
    *   carries the client's name instead.
-   * @param clientAssertion the submitted `client_assertion`, which names the client of a
-   *   `client_credentials` request authenticating with `private_key_jwt`. A default with
+   * @param clientAssertion the submitted `client_assertion`, which names the client of a request
+   *   authenticating with `private_key_jwt` and sending no `client_id`. A default with
    *   [JvmOverloads], so the four-parameter method a compiled caller links against stays.
    */
   @JvmOverloads
@@ -165,8 +165,9 @@ class PodTokenRateLimiter(
    * the endpoint will actually read.
    *
    * `client_credentials` authenticates the username in the Basic header or the subject of a client
-   * assertion, and is keyed by those, never by the form field; the other grants register with `token_endpoint_auth_method=none` and authenticate
-   * the form `client_id`, ignoring any header. So each is keyed by the name its own branch uses,
+   * assertion, and is keyed by those, never by the form field; the other grants take the form
+   * `client_id`, or the subject of a client assertion sent without one, and ignore any Basic
+   * username. So each is keyed by the name its own branch uses,
    * and by that one only. Reading whichever happens to be present would give a caller *two* key
    * spaces to choose from: a `refresh_token` retry could invent Basic usernames, or a service
    * client could vary a form field nothing looks at, and either would draw a fresh per-client
@@ -183,7 +184,7 @@ class PodTokenRateLimiter(
     if (grantType?.trim() == CLIENT_CREDENTIALS_GRANT) {
       PodTokenMessages.clientCredentialsClientId(authorizationHeader, clientAssertion) ?: UNIDENTIFIED
     } else {
-      clientId?.trim()?.takeIf { it.isNotBlank() } ?: UNIDENTIFIED
+      PodTokenMessages.delegatedClientId(clientId, clientAssertion) ?: UNIDENTIFIED
     }
 
   companion object {

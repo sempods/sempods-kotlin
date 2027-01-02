@@ -146,7 +146,7 @@ internal class ConsentInterleavingTest : PodBrowserFlowTest() {
       val owned = Owned()
       val code = codeOf(submit(owned, setOf(owned.readScope)))
       val observed = spyk(refreshTokenStore)
-      every { observed.issueNewFamily(any(), any(), any(), any(), any(), any(), any()) } answers {
+      every { observed.issueNewFamily(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
         if (approvalFirst) approveAdministration(owned)
         callOriginal().also { if (!approvalFirst) approveAdministration(owned) }
       }

@@ -67,8 +67,8 @@ object DidWeb {
    * why the prefix is stated here rather than read off [baseUrl]: a base URL that carries a path is
    * still refused, because a caller passing one has said nothing about where it serves anything,
    * and an identifier whose document is not where the identifier says it is fails every party that
-   * dereferences it. A sempods pod does not (the origin match is the whole check), but `did:web`
-   * permits it.
+   * dereferences it. A sempods pod does where the client authenticates with a key at the token
+   * endpoint, and nowhere else.
    *
    * @throws IllegalArgumentException if [baseUrl] is not an absolute host-root http(s) URL, or a
    *   segment is not [SEGMENT_CHARS] or is a dot segment.

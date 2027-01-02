@@ -282,27 +282,48 @@ internal class DelegatedAccessFlow {
     return UrlUtil.queryParams(URI(location).rawQuery)
   }
 
-  /** The `authorization_code` exchange. A `null` [verifier] leaves `code_verifier` out. */
+  /**
+   * The `authorization_code` exchange. A `null` [verifier] leaves `code_verifier` out.
+   *
+   * @param assertion the client assertion the app authenticates with, or `null` for a public client.
+   * @param clientId the form's `client_id`; `null` leaves it out, as an assertion allows.
+   */
   fun exchangeCode(
     pod: PodDbo,
     app: App,
     code: String,
     verifier: String? = CODE_VERIFIER,
     details: String? = null,
+    assertion: String? = null,
+    clientId: String? = app.clientId,
   ): TestHttpResponse = postForm(
     "${podBase(pod)}/_system/auth/token",
     "grant_type=authorization_code&code=${enc(code)}&redirect_uri=${enc(app.redirectUri)}" +
-      "&client_id=${enc(app.clientId)}" + (verifier?.let { "&code_verifier=${enc(it)}" } ?: "") +
-      (details?.let { "&authorization_details=${enc(it)}" } ?: ""),
+      (verifier?.let { "&code_verifier=${enc(it)}" } ?: "") +
+      (details?.let { "&authorization_details=${enc(it)}" } ?: "") +
+      client(clientId, assertion),
   )
 
-  /** The `refresh_token` grant. */
-  fun refresh(pod: PodDbo, app: App, refreshToken: String, scope: String? = null, details: String? = null): TestHttpResponse = postForm(
+  /** The `refresh_token` grant; [assertion] and [clientId] as in [exchangeCode]. */
+  fun refresh(
+    pod: PodDbo,
+    app: App,
+    refreshToken: String,
+    scope: String? = null,
+    details: String? = null,
+    assertion: String? = null,
+    clientId: String? = app.clientId,
+  ): TestHttpResponse = postForm(
     "${podBase(pod)}/_system/auth/token",
-    "grant_type=refresh_token&refresh_token=${enc(refreshToken)}&client_id=${enc(app.clientId)}" +
+    "grant_type=refresh_token&refresh_token=${enc(refreshToken)}" +
       (scope?.let { "&scope=${enc(it)}" } ?: "") +
-      (details?.let { "&authorization_details=${enc(it)}" } ?: ""),
+      (details?.let { "&authorization_details=${enc(it)}" } ?: "") +
+      client(clientId, assertion),
   )
+
+  private fun client(clientId: String?, assertion: String?): String =
+    (clientId?.let { "&client_id=${enc(it)}" } ?: "") +
+      (assertion?.let { "&client_assertion_type=${enc(JWT_BEARER)}&client_assertion=${enc(it)}" } ?: "")
 
   private fun postForm(url: String, body: String): TestHttpResponse =
     http.preparePost(url)
@@ -319,6 +340,8 @@ internal class DelegatedAccessFlow {
     /** The PKCE pair from RFC 7636 appendix B. */
     const val CODE_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
     const val CODE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+    private const val JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
     /** The `authorization_details` asking for [grants]: one object for each anchor. */
     fun detailsOf(grants: Iterable<String>): String = JsonMappers.default().writeValueAsString(

@@ -64,6 +64,9 @@ response at the time of the retry. The amendment to `SPS-AUTH-033` is proposed i
 the current requirement to revoke on every reuse. Setting the period to zero retains strict reuse
 detection.
 
+On a [bound connection](#connections-bound-to-the-clients-key) all of this takes a valid client
+assertion: a request without one is refused first, and is no reuse.
+
 On `invalid_grant`, reconnect through authorization; do not retry indefinitely. Deleting a context
 removes its grants immediately and can also end a connection when that deletion removes its last
 delegation.
@@ -78,6 +81,27 @@ owns hashing and replay detection. The
 [pod refresh store](../../src/main/kotlin/org/sempods/pods/oauth/PodRefreshTokenStore.kt) owns lifetime
 and family-retirement rules. Deployments predating lifetime consent need the
 [delegation reset](operations.md#upgrading-old-delegations).
+
+## Connections bound to the client's key
+
+The first valid [client assertion](oauth.md#authenticating-a-didweb-app) a `did:web` app sends binds
+the connection to the app's key, whether it comes with the code exchange or with a later refresh.
+Suppose Notes sends one and somebody has stolen its refresh token. Without Notes' private key, that
+token renews nothing from then on.
+
+| Refresh of a bound connection | Answer |
+|---|---|
+| A valid assertion from the app | New tokens. The new refresh token is bound as well |
+| No assertion, or a refused one | `invalid_client` |
+| The pod reads too many DID documents at once | `429 slow_down` with `Retry-After` |
+
+Neither refusal ends the connection or spends the token, so try again with a fresh assertion. The pod
+also answers `invalid_client` while it cannot read the app's DID document. An assertion is accepted
+once, so the retry after a lost response needs a fresh one too.
+
+A bound connection stays bound. An app that stops sending assertions reconnects through
+authorization and exchanges that code without one. Its other connections are bound one by one, each
+by its own first valid assertion.
 
 ## New consent and multiple devices
 

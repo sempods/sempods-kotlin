@@ -333,6 +333,7 @@ class PodAuthEndpoint @Inject constructor(
         clientId = read.clientId,
         codeVerifier = read.codeVerifier,
         requestedGrants = read.grants,
+        clientAssertion = read.clientAssertion,
       )
 
       is PodTokenRead.Refresh -> podTokenExchange.refresh(
@@ -341,6 +342,7 @@ class PodAuthEndpoint @Inject constructor(
         clientId = read.clientId,
         requestedScope = read.scope,
         requestedGrants = read.grants,
+        clientAssertion = read.clientAssertion,
       )
 
       is PodTokenRead.ClientCredentials -> podTokenExchange.exchangeServiceClient(

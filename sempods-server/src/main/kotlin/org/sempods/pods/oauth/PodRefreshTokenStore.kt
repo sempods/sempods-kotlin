@@ -66,6 +66,10 @@ class PodRefreshTokenStore internal constructor(
    * @param consentGeneration the consent generation the connection began under
    *   (`PodConsentDecisionStore.Decision`), shared by every row of the family. Zero for a family
    *   issued before this field existed.
+   * @param clientAuthenticated whether the client has authenticated in this family, at the code
+   *   exchange or at a refresh since ([bindToClient]), shared by every row. Each refresh from then on
+   *   has to authenticate the client too. `false` for a public client's family and for one issued
+   *   before this field existed.
    */
   internal data class Owner(
     val pod: PodId,
@@ -74,6 +78,7 @@ class PodRefreshTokenStore internal constructor(
     val webId: String,
     val familyOrder: Long = 0,
     val consentGeneration: Long = 0,
+    val clientAuthenticated: Boolean = false,
   )
 
   private val tokens = db.getCollection(collectionName)
@@ -92,6 +97,7 @@ class PodRefreshTokenStore internal constructor(
       put(FIELD_WEB_ID, it.webId)
       put(FIELD_FAMILY_ORDER, it.familyOrder)
       put(FIELD_CONSENT_GENERATION, it.consentGeneration)
+      put(FIELD_CLIENT_AUTHENTICATED, it.clientAuthenticated)
     },
     clock = clock,
     readOwner = {
@@ -102,6 +108,7 @@ class PodRefreshTokenStore internal constructor(
         webId = getString(FIELD_WEB_ID),
         familyOrder = getLong(FIELD_FAMILY_ORDER) ?: 0L,
         consentGeneration = getLong(FIELD_CONSENT_GENERATION) ?: 0L,
+        clientAuthenticated = getBoolean(FIELD_CLIENT_AUTHENTICATED, false),
       )
     },
   )
@@ -170,6 +177,7 @@ class PodRefreshTokenStore internal constructor(
    * to it is how a caller would set one of the two numbers and forget the other.
    *
    * @param consentGeneration see [Owner.consentGeneration].
+   * @param clientAuthenticated see [Owner.clientAuthenticated].
    */
   internal fun issueNewFamily(
     pod: PodId,
@@ -179,6 +187,7 @@ class PodRefreshTokenStore internal constructor(
     scopes: Set<String>,
     lifetime: Lifetime,
     consentGeneration: Long = 0,
+    clientAuthenticated: Boolean = false,
   ): RefreshTokenStore.Issued<Owner> {
     val terms = termsOf(lifetime)
     return store.issueNewFamily(
@@ -189,12 +198,24 @@ class PodRefreshTokenStore internal constructor(
         webId = webId,
         familyOrder = nextFamilyOrder(),
         consentGeneration = consentGeneration,
+        clientAuthenticated = clientAuthenticated,
       ),
       scopes = scopes,
       kind = lifetime.kind,
       endsAt = clock().plus(terms.absolute),
       ttlSeconds = terms.idle.seconds,
     )
+  }
+
+  /**
+   * Marks every row of [token]'s family [Owner.clientAuthenticated], the spent ones included, and
+   * answers [token] so marked, for its successor to inherit. A concurrent refresh that read its token
+   * before this can still issue an unmarked successor, which renews without an assertion until the
+   * client's next refresh replaces it or ends the family.
+   */
+  internal fun bindToClient(token: PodRefreshToken): PodRefreshToken {
+    tokens.updateMany(Filters.eq(Field.FAMILY_ID, token.familyId), Updates.set(FIELD_CLIENT_AUTHENTICATED, true))
+    return token.copy(owner = token.owner.copy(clientAuthenticated = true))
   }
 
   /** One persistent counter per token collection; gaps from failed exchanges are harmless. */
@@ -531,5 +552,6 @@ class PodRefreshTokenStore internal constructor(
     const val FIELD_LAST_ISSUED = "lastIssued"
     const val FIELD_FAMILY_ORDER = "familyOrder"
     const val FIELD_CONSENT_GENERATION = "consentGeneration"
+    const val FIELD_CLIENT_AUTHENTICATED = "clientAuthenticated"
   }
 }

@@ -59,6 +59,16 @@ class AuthorizationCodeStoreTest {
   }
 
   @Test
+  fun `peek answers the entry and leaves the code redeemable`() {
+    val code = issue()
+
+    assertEquals("dyn:abc", assertNotNull(store.peek(code)).clientId)
+    assertNotNull(store.consume(code))
+
+    assertNull(store.peek(code), "a spent code is gone for both")
+  }
+
+  @Test
   fun `a code issued before the URI set existed still names its subject`() {
     // The rolling deploy this store keeps its wire format stable for: an old node issues the code,
     // a new one redeems it. An empty set here would refuse an owner who is one — the installation
